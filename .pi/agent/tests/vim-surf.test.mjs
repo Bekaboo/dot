@@ -16,6 +16,7 @@ import {
   findChat,
   handleKey,
   loadConfig,
+  matchingBracket,
   normalizeKey,
   paintRows,
   paragraphBackward,
@@ -98,6 +99,38 @@ describe("text", () => {
       row: 0,
       col: 4,
     });
+  });
+
+  test("% finds the bracket that matches the one under the cursor, counting nesting", () => {
+    const buffer = ["f(a, [b], c)"];
+    assert.deepEqual(matchingBracket(buffer, { row: 0, col: 1 }), {
+      row: 0,
+      col: 11,
+    });
+    assert.deepEqual(matchingBracket(buffer, { row: 0, col: 11 }), {
+      row: 0,
+      col: 1,
+    });
+    assert.deepEqual(matchingBracket(buffer, { row: 0, col: 5 }), {
+      row: 0,
+      col: 7,
+    });
+    assert.equal(
+      matchingBracket(buffer, { row: 0, col: 3 }),
+      null,
+      "not on a bracket",
+    );
+  });
+
+  test("% matches a bracket across rows, and an unclosed bracket goes nowhere", () => {
+    assert.deepEqual(
+      matchingBracket(["call(", "  arg", ")"], { row: 0, col: 4 }),
+      {
+        row: 2,
+        col: 0,
+      },
+    );
+    assert.equal(matchingBracket(["call(", "  arg"], { row: 0, col: 4 }), null);
   });
 
   test("} and { stop on the blank rows between blocks", () => {
@@ -504,6 +537,26 @@ describe("core", () => {
       { row: 2, col: 0 },
     );
     assert.deepEqual(run(top, "paragraphPrev").cursor, { row: 0, col: 0 });
+  });
+
+  test("matchBracket moves to the next bracket on the row and its partner", () => {
+    const state = createState(["a (b)", "c"], { height: 2, follow: false });
+    assert.deepEqual(run(state, "matchBracket").cursor, { row: 0, col: 4 });
+    const nested = createState(["f(g(h))"], { height: 2 });
+    assert.deepEqual(
+      run(nested, "lineStart", "matchBracket").cursor,
+      { row: 0, col: 6 },
+      "first bracket on the row",
+    );
+    assert.deepEqual(
+      run(nested, "lineEnd", "matchBracket").cursor,
+      { row: 0, col: 1 },
+      "the outer closing bracket matches the outer opening one",
+    );
+    assert.deepEqual(run(nested, "lineEnd", "left", "matchBracket").cursor, {
+      row: 0,
+      col: 3,
+    });
   });
 
   test("messageNext and messagePrev move between the messages the user sent", () => {

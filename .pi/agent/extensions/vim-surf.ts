@@ -171,6 +171,54 @@ export function paragraphBackward(lines: readonly string[], cur: Pos): Pos {
   return { row: 0, col: 0 };
 }
 
+const BRACKET_PAIRS: Record<string, string> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  ")": "(",
+  "]": "[",
+  "}": "{",
+};
+
+const OPENING_BRACKETS = new Set(["(", "[", "{"]);
+
+const isBracket = (char: string | undefined): char is string =>
+  char !== undefined && Object.hasOwn(BRACKET_PAIRS, char);
+
+/**
+ * Position of the bracket that matches the one under the cursor, counting
+ * nesting across the whole buffer; null when the cursor is not on a bracket or
+ * the bracket is unclosed.
+ */
+export function matchingBracket(
+  lines: readonly string[],
+  cur: Pos,
+): Pos | null {
+  const char = lines[cur.row]?.[cur.col];
+  if (!isBracket(char)) return null;
+  const partner = BRACKET_PAIRS[char];
+  const step = OPENING_BRACKETS.has(char) ? nextPos : prevPos;
+  let depth = 0;
+  for (let pos = step(lines, cur); pos !== null; pos = step(lines, pos)) {
+    const current = lines[pos.row]?.[pos.col];
+    if (current === char) depth++;
+    else if (current === partner) {
+      if (depth === 0) return pos;
+      depth--;
+    }
+  }
+  return null;
+}
+
+/** The first bracket on the row at or after `cur`; `%` uses it when the cursor is not on one. */
+function bracketAhead(lines: readonly string[], cur: Pos): Pos | null {
+  const line = lines[cur.row] ?? "";
+  for (let col = cur.col; col < line.length; col++) {
+    if (isBracket(line[col])) return { row: cur.row, col };
+  }
+  return null;
+}
+
 /** A query with an uppercase character is case-sensitive, vim's smartcase. */
 export function isCaseSensitive(query: string): boolean {
   return query !== query.toLowerCase();
@@ -328,6 +376,7 @@ type Action =
   | "halfUp"
   | "paragraphNext"
   | "paragraphPrev"
+  | "matchBracket"
   | "messageNext"
   | "messagePrev"
   | "search"
@@ -365,6 +414,7 @@ const ACTIONS: readonly Action[] = [
   "halfUp",
   "paragraphNext",
   "paragraphPrev",
+  "matchBracket",
   "messageNext",
   "messagePrev",
   "search",
@@ -403,6 +453,7 @@ export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
   halfUp: ["ctrl+u"],
   paragraphNext: ["}"],
   paragraphPrev: ["{"],
+  matchBracket: ["%"],
   messageNext: ["]]"],
   messagePrev: ["[["],
   search: ["/"],
@@ -1002,6 +1053,10 @@ function motion(
       return paragraphForward(lines, state.cursor);
     case "paragraphPrev":
       return paragraphBackward(lines, state.cursor);
+    case "matchBracket": {
+      const at = bracketAhead(lines, state.cursor);
+      return at === null ? null : (matchingBracket(lines, at) ?? at);
+    }
     case "fileEnd":
       return { row: lines.length - 1, col: 0 };
     case "fileStart":
