@@ -50,18 +50,18 @@ M.opts = {
       or vim.fn.isdirectory(path) == 1 and path
       or vim.fs.dirname(path)
   end,
-  ---Also keep a copy of the session in the working directory, where
-  ---tmux-resurrect's nvim strategy looks for it when it restores a pane
+  ---Also keep a copy of the session in the project root, where tmux-resurrect
+  ---looks for it when it restores a pane
   copy = {
     enabled = false,
-    ---Where to put the copy, or `nil` to keep none here
+    ---The project root to keep the copy in, or `nil` to keep none
     ---@type fun(): string?
     path = function()
-      local cwd = vim.fn.getcwd()
-      if fs.is_home_dir(cwd) or fs.root(cwd) == nil then
+      local root = fs.root(vim.fn.getcwd())
+      if root == nil or fs.is_home_dir(root) then
         return
       end
-      return vim.fs.joinpath(cwd, 'Session.vim')
+      return vim.fs.joinpath(root, 'Session.vim')
     end,
   },
   autoload = {
@@ -153,9 +153,9 @@ end
 ---Keep a copy of `session` where `M.opts.copy.path()` points
 ---
 ---tmux-resurrect restores an nvim pane by sourcing `Session.vim` from the
----pane's directory, and a pane follows nvim's, so the copy goes next to
----`getcwd()`. Nothing here reads it back: a copy left behind when nvim moves
----elsewhere is only ever used for a pane that is in that directory.
+---pane's directory, so the copy goes in the project root: the directory the
+---session is named after, and the one a pane for this project starts in.
+---Nothing here reads the copy back.
 ---@param session string path of the session file that was just written
 local function copy_session(session)
   if not M.opts.copy.enabled then
