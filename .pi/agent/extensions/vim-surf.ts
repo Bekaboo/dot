@@ -3,8 +3,14 @@
  *
  * Pi has no read-only way to move through the whole conversation with vim keys,
  * so this extension opens a full-screen overlay over the chat's own rendered
- * content: motions, message jumps, search, visual yank, links, expandable tool
- * output, live follow and the mouse wheel. Nothing is ever edited.
+ * content. Nothing is ever edited.
+ *
+ * Default keys, all of them replaceable in `vimSurf.keys`: `hjkl w b e 0 $
+ * gg G ctrl+d ctrl+u { } %` move, `]]` and `[[` jump between the messages you
+ * sent, `/ ? n N * #` search, `v V ctrl+v` select, `y`, `yy` and `Y` copy,
+ * `o` and `O` swap the ends, `y.` copies the code block under the cursor,
+ * `gx`, `gf` and `]f` open links and files, `ctrl+o` toggles tool output, and
+ * `i` or `esc` closes the reader. `vimSurf.open` is the shortcut that opens it.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -49,7 +55,7 @@ const SETTINGS_KEY = "vimSurf";
 const SETTINGS_FILE = "settings.json";
 
 /** Key that opens the reader when the settings say nothing. */
-export const DEFAULT_OPEN = "alt+a";
+export const DEFAULT_OPEN = "ctrl+q";
 
 interface Pos {
   row: number;
