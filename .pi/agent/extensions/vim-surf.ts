@@ -23,12 +23,14 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   getAgentDir,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   decodeKittyPrintable,
   type KeyId,
   parseKey,
+  sliceByColumn,
   stripTerminalSequences,
   type TUI,
   type TuiMouseEvent,
@@ -68,9 +70,9 @@ interface Range {
 }
 
 /** 0 = whitespace or end of row, 1 = punctuation, 2 = word character ([A-Za-z0-9_]). */
-export function charClass(ch: string | undefined): number {
+function charClass(ch: string | undefined): number {
   if (ch === undefined || /\s/.test(ch)) return 0;
-  return /\w/.test(ch) ? 2 : 1;
+  return /[\p{L}\p{N}_]/u.test(ch) ? 2 : 1;
 }
 
 /** Every row has a virtual newline after its last character. */
@@ -229,18 +231,18 @@ function bracketAhead(lines: readonly string[], cur: Pos): Pos | null {
 export function wordAt(lines: readonly string[], cur: Pos): string | null {
   const line = lines[cur.row] ?? "";
   let start = cur.col;
-  while (start < line.length && !/\w/.test(line[start])) start++;
+  while (start < line.length && !isWordChar(line[start])) start++;
   if (start >= line.length) return null;
   let end = start;
-  while (end < line.length && /\w/.test(line[end])) end++;
+  while (end < line.length && isWordChar(line[end])) end++;
   return line.slice(start, end);
 }
 
 const isWordChar = (char: string | undefined): boolean =>
-  char !== undefined && /\w/.test(char);
+  char !== undefined && /[\p{L}\p{N}_]/u.test(char);
 
 /** A query with an uppercase character is case-sensitive, vim's smartcase. */
-export function isCaseSensitive(query: string): boolean {
+function isCaseSensitive(query: string): boolean {
   return query !== query.toLowerCase();
 }
 
@@ -256,35 +258,36 @@ export function findInLine(
   wholeWord = false,
 ): Range[] {
   if (query === "") return [];
-  const sensitive = isCaseSensitive(query);
-  const needle = sensitive ? query : query.toLowerCase();
-  const haystack = sensitive ? line : line.toLowerCase();
+  const flags = isCaseSensitive(query) ? "gu" : "giu";
+  const pattern = new RegExp(escapeRegExp(query), flags);
   const out: Range[] = [];
-  for (
-    let at = haystack.indexOf(needle);
-    at !== -1;
-    at = haystack.indexOf(needle, at + 1)
-  ) {
+  for (const match of line.matchAll(pattern)) {
+    const start = match.index;
+    const end = start + match[0].length;
     const bounded =
-      !wholeWord ||
-      (!isWordChar(line[at - 1]) && !isWordChar(line[at + needle.length]));
-    if (bounded) out.push({ start: at, end: at + needle.length });
+      !wholeWord || (!isWordChar(line[start - 1]) && !isWordChar(line[end]));
+    if (bounded) out.push({ start, end });
   }
   return out;
 }
 
+/** A query is literal text, so its regex metacharacters must not act. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /** First match after (or before) the cursor, wrapping around the whole buffer. */
-export function searchFrom(
+function searchFrom(
   lines: readonly string[],
   cur: Pos,
   query: string,
   forward: boolean,
   wholeWord = false,
 ): Pos | null {
-  const count = lines.length;
-  for (let step = 0; step <= count; step++) {
+  const rowCount = lines.length;
+  for (let step = 0; step <= rowCount; step++) {
     const row =
-      (((cur.row + (forward ? step : -step)) % count) + count) % count;
+      (((cur.row + (forward ? step : -step)) % rowCount) + rowCount) % rowCount;
     const hits = findInLine(lines[row] ?? "", query, wholeWord).filter(
       (hit) => {
         if (step !== 0) return true;
@@ -299,29 +302,51 @@ export function searchFrom(
 
 const FENCE = /^\s*(```|~~~)/;
 
-/** The fenced code block that contains `row`, without its fences; null when the row is outside one. */
+/**
+ * The fenced code block that contains `row`, without its fences or the fence's
+ * indentation; null when the row is outside one. Fences come from the text
+ * itself, so a block Pi's Markdown renderer already drew (indented, fences
+ * dropped) is not found.
+ */
 export function codeBlockAt(
   lines: readonly string[],
   row: number,
 ): string | null {
   let open = -1;
   let marker = "";
+  let indent = "";
   for (let index = 0; index < lines.length; index++) {
-    const match = FENCE.exec(lines[index] ?? "");
+    const line = lines[index] ?? "";
+    const match = FENCE.exec(line);
     if (match === null) continue;
     if (open < 0) {
       open = index;
       marker = match[1];
+      indent = /^\s*/.exec(line)?.[0] ?? "";
       continue;
     }
     if (match[1] !== marker) continue;
-    if (row >= open && row <= index) {
-      return lines.slice(open + 1, index).join("\n");
-    }
+    if (row >= open && row <= index)
+      return fenceBody(lines, open, index, indent);
     open = -1;
   }
   // An unterminated block runs to the end of the buffer.
-  return open >= 0 && row >= open ? lines.slice(open + 1).join("\n") : null;
+  return open >= 0 && row >= open
+    ? fenceBody(lines, open, lines.length, indent)
+    : null;
+}
+
+/** The rows between two fences without the fence's own indentation, so pasted code keeps its columns. */
+function fenceBody(
+  lines: readonly string[],
+  open: number,
+  close: number,
+  indent: string,
+): string {
+  return lines
+    .slice(open + 1, close)
+    .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
+    .join("\n");
 }
 
 const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/g;
@@ -394,89 +419,11 @@ export function fileAt(line: string, col: number): FileRef | null {
   return parts[2] === undefined ? { path } : { path, line: Number(parts[2]) };
 }
 
-/** Everything the reader can do. Settings name these ids directly. */
-type Action =
-  | "down"
-  | "up"
-  | "left"
-  | "right"
-  | "wordNext"
-  | "wordPrev"
-  | "wordEnd"
-  | "lineStart"
-  | "lineEnd"
-  | "fileStart"
-  | "fileEnd"
-  | "halfDown"
-  | "halfUp"
-  | "paragraphNext"
-  | "paragraphPrev"
-  | "matchBracket"
-  | "messageNext"
-  | "messagePrev"
-  | "search"
-  | "searchBack"
-  | "searchNext"
-  | "searchPrev"
-  | "searchWord"
-  | "searchWordBack"
-  | "select"
-  | "selectLine"
-  | "selectBlock"
-  | "yank"
-  | "yankLine"
-  | "yankToEnd"
-  | "swapEnds"
-  | "yankCode"
-  | "openUrl"
-  | "openFile"
-  | "expand"
-  | "close"
-  | "cancel";
-
-/** Action ids in settings order, used for the defaults and for error messages. */
-const ACTIONS: readonly Action[] = [
-  "down",
-  "up",
-  "left",
-  "right",
-  "wordNext",
-  "wordPrev",
-  "wordEnd",
-  "lineStart",
-  "lineEnd",
-  "fileStart",
-  "fileEnd",
-  "halfDown",
-  "halfUp",
-  "paragraphNext",
-  "paragraphPrev",
-  "matchBracket",
-  "messageNext",
-  "messagePrev",
-  "search",
-  "searchBack",
-  "searchNext",
-  "searchPrev",
-  "searchWord",
-  "searchWordBack",
-  "select",
-  "selectLine",
-  "selectBlock",
-  "yank",
-  "yankLine",
-  "yankToEnd",
-  "swapEnds",
-  "yankCode",
-  "openUrl",
-  "openFile",
-  "expand",
-  "close",
-  "cancel",
-];
-
-/** Vim's keys, plus the terminal's own arrows, home/end and page keys. */
-export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
+/**
+ * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
+ * `vimSurf.keys` are this object's keys.
+ */
+export const DEFAULT_KEYS = {
   down: ["j", "down"],
   up: ["k", "up"],
   left: ["h", "left"],
@@ -514,7 +461,12 @@ export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
   expand: ["ctrl+o"],
   close: ["i"],
   cancel: ["escape"],
-};
+} as const satisfies Record<string, readonly string[]>;
+
+/** Everything the reader can do, in settings order. */
+export type Action = keyof typeof DEFAULT_KEYS;
+
+const ACTIONS = Object.keys(DEFAULT_KEYS) as Action[];
 
 /** Token sequences are joined with a separator no key can contain. */
 const SEP = "\u0000";
@@ -560,8 +512,9 @@ const NAMED_KEYS: ReadonlyMap<string, string> = new Map([
   ),
 ]);
 
+/** One character the user can see: a single grapheme that is not a control character. */
 const isPrintable = (text: string): boolean =>
-  [...text].length === 1 && /^[\x20-\x7e]$/.test(text);
+  [...text].length === 1 && !/\p{C}/u.test(text);
 
 /**
  * Canonical key id for a settings value, or undefined when no key matches.
@@ -591,6 +544,10 @@ export function canonicalKeyId(raw: string): string | undefined {
         ? rest.toLowerCase()
         : NAMED_KEYS.get(rest.toLowerCase());
   if (base === undefined) return undefined;
+  // Vim spells shift+letter as the uppercase letter, and so does the token set.
+  if (seen.size === 1 && seen.has("shift") && /^[a-z]$/.test(base)) {
+    return base.toUpperCase();
+  }
   return [...MODIFIERS.filter((modifier) => seen.has(modifier)), base].join(
     "+",
   );
@@ -704,13 +661,12 @@ interface KeyOptions {
 export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
   if (data === "") return [];
   const key = options.decodePrintable?.(data) ?? options.parseKey?.(data);
-  if (key !== undefined) {
-    // Vim spells shift+letter as the uppercase letter.
-    const shifted = /^shift\+([a-z])$/.exec(key);
-    return [shifted ? shifted[1].toUpperCase() : key === " " ? "space" : key];
-  }
+  // pi-tui's ids and the settings' ids meet in one canonical spelling.
+  if (key !== undefined) return [canonicalKeyId(key) ?? key];
+  // A single character pi-tui does not name (non-ASCII) and pasted text: one
+  // token per code point. Escape sequences fail `isPrintable` and stay dropped.
   const chars = [...data];
-  return chars.length > 1 && chars.every(isPrintable)
+  return chars.every(isPrintable)
     ? chars.map((ch) => (ch === " " ? "space" : ch))
     : [];
 }
@@ -731,10 +687,15 @@ export function readConfig(settings: unknown): Config {
   const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
   if (raw === undefined) return { open: [DEFAULT_OPEN], keys: compileKeys() };
   if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
-  return {
-    open: openKeys(raw.open),
-    keys: compileKeys(isRecord(raw.keys) ? raw.keys : {}),
-  };
+  for (const name of Object.keys(raw)) {
+    if (name !== "open" && name !== "keys") {
+      throw new Error(`${SETTINGS_KEY}.${name}: not a setting (open, keys)`);
+    }
+  }
+  const keys = raw.keys ?? {};
+  if (!isRecord(keys))
+    throw new Error(`${SETTINGS_KEY}.keys must be an object`);
+  return { open: openKeys(raw.open), keys: compileKeys(keys) };
 }
 
 /**
@@ -831,6 +792,12 @@ interface CreateOptions {
   follow?: boolean;
 }
 
+/**
+ * Start a reader on `lines`.
+ *
+ * @param lines - Transcript rows.
+ * @param options - Buffer metadata, viewport height and whether to open following.
+ */
 export function createState(
   lines: readonly string[],
   options: CreateOptions = {},
@@ -886,13 +853,19 @@ export function setLines(
 }
 
 /** Put the cursor on the start of `row`, clamped to the buffer. */
-export function jumpTo(state: State, row: number): State {
+function jumpTo(state: State, row: number): State {
   return move(state, {
     row: clamp(Math.floor(row), 0, lastRow(state)),
     col: 0,
   });
 }
 
+/**
+ * Resize the viewport, keeping the cursor visible.
+ *
+ * @param state - Reader state.
+ * @param height - Rows the transcript may use.
+ */
 export function setHeight(state: State, height: number): State {
   return scroll({ ...state, height: Math.max(1, Math.floor(height)) });
 }
@@ -914,6 +887,11 @@ interface Slice {
   rows: SliceRow[];
 }
 
+/**
+ * The rows on screen with their cursor, selection and match columns.
+ *
+ * @param state - Reader state.
+ */
 export function visibleSlice(state: State): Slice {
   const query = state.searchQuery ?? "";
   const bounds = selectionBounds(state);
@@ -952,6 +930,14 @@ function selectionOnRow(text: string, row: number, bounds: Bounds): Range {
   };
 }
 
+/**
+ * Handle one key token: hold it for a sequence, type into the search prompt, or
+ * run the action it completes.
+ *
+ * @param state - Reader state.
+ * @param token - Key token, as `normalizeKey` produces it.
+ * @param keymap - Compiled keys.
+ */
 export function handleKey(
   state: State,
   token: string,
@@ -959,13 +945,38 @@ export function handleKey(
 ): HandleResult {
   if (state.mode === "search") return handleSearchKey(state, token);
   const visual = state.mode !== "normal";
+  const held = state.pending.length > 0;
   const resolution = resolveKeys(keymap, state.pending, token, visual);
   if (resolution.action === undefined) {
     return { state: { ...state, pending: resolution.pending } };
   }
+  // Esc drops keys held for a sequence instead of closing the reader.
+  if (held && resolution.action === "cancel") {
+    return { state: { ...state, pending: [] } };
+  }
   return runAction({ ...state, pending: [] }, resolution.action);
 }
 
+export /** Open the search prompt, remembering the mode to return to and the direction. */
+function openSearch(state: State, forward: boolean): HandleResult {
+  return {
+    state: {
+      ...state,
+      mode: "search",
+      searchInput: "",
+      searchForward: forward,
+      searchReturn: state.mode,
+    },
+  };
+}
+
+/**
+ * Run one action against the reader state.
+ *
+ * @param state - Current reader state.
+ * @param action - Action to run, as the keymap names it.
+ * @returns The next state and the side effect expected, if any.
+ */
 export function runAction(state: State, action: Action): HandleResult {
   switch (action) {
     case "close":
@@ -987,6 +998,9 @@ export function runAction(state: State, action: Action): HandleResult {
         effect: { type: "copy", text: state.lines[state.cursor.row] ?? "" },
       };
     case "yankToEnd":
+      // `Y` copies to the end of the row, except in a selection, where vim
+      // copies the lines it covers.
+      if (state.mode !== "normal") return yankSelection(state, true);
       return {
         state,
         effect: {
@@ -1024,13 +1038,7 @@ export function runAction(state: State, action: Action): HandleResult {
           effect: { type: "notice", text: "No file under cursor" },
         };
       }
-      return {
-        state,
-        effect:
-          ref.line === undefined
-            ? { type: "open-file", path: ref.path }
-            : { type: "open-file", path: ref.path, line: ref.line },
-      };
+      return { state, effect: { type: "open-file", ...ref } };
     }
     case "halfDown":
       return { state: scrollHalf(state, 1) };
@@ -1041,27 +1049,8 @@ export function runAction(state: State, action: Action): HandleResult {
     case "messagePrev":
       return { state: move(state, messageStart(state, false)) };
     case "search":
-      return {
-        state: {
-          ...state,
-          mode: "search",
-          searchInput: "",
-          searchForward: true,
-          searchReturn: state.mode,
-          searchWholeWord: false,
-        },
-      };
     case "searchBack":
-      return {
-        state: {
-          ...state,
-          mode: "search",
-          searchInput: "",
-          searchForward: false,
-          searchReturn: state.mode,
-          searchWholeWord: false,
-        },
-      };
+      return openSearch(state, action === "search");
     case "searchNext":
       return repeatSearch(state, true);
     case "searchPrev":
@@ -1081,6 +1070,7 @@ function motion(
 ): (Pos & { want?: number }) | null {
   const lines = state.lines.length > 0 ? state.lines : [""];
   const { row, col } = state.cursor;
+  const line = lines[row] ?? "";
   const vertical = (target: number): Pos & { want: number } => {
     const want = state.wantCol ?? col;
     const targetRow = clamp(target, 0, lines.length - 1);
@@ -1088,9 +1078,9 @@ function motion(
   };
   switch (action) {
     case "left":
-      return { row, col: Math.max(0, col - 1) };
+      return { row, col: clusterStep(line, col, -1) };
     case "right":
-      return { row, col: clampCol(state, row, col + 1) };
+      return { row, col: clusterStep(line, col, 1) };
     case "down":
       return vertical(row + 1);
     case "up":
@@ -1098,7 +1088,7 @@ function motion(
     case "lineStart":
       return { row, col: 0 };
     case "lineEnd":
-      return { row, col: clampCol(state, row, MAX_COL), want: MAX_COL };
+      return { row, col: lastCluster(line), want: MAX_COL };
     case "wordNext":
       return wordForward(lines, state.cursor);
     case "wordPrev":
@@ -1111,7 +1101,7 @@ function motion(
       return paragraphBackward(lines, state.cursor);
     case "matchBracket": {
       const at = bracketAhead(lines, state.cursor);
-      return at === null ? null : (matchingBracket(lines, at) ?? at);
+      return at === null ? null : matchingBracket(lines, at);
     }
     case "fileEnd":
       return { row: lines.length - 1, col: 0 };
@@ -1144,6 +1134,8 @@ function scrollHalf(state: State, direction: 1 | -1): State {
 export function scrollBy(state: State, delta: number): State {
   if (delta === 0) return state;
   const top = clamp(state.top + Math.trunc(delta), 0, maxTop(state));
+  // Nothing moved: the buffer fits or is already at an end, so leave the cursor alone.
+  if (top === state.top) return state;
   const atEnd = delta > 0 && top === maxTop(state);
   const bottom = Math.min(top + state.height - 1, lastRow(state));
   const row = atEnd ? lastRow(state) : clamp(state.cursor.row, top, bottom);
@@ -1193,7 +1185,9 @@ interface Bounds {
   /** Bottom-right end of the selection. */
   end: Pos;
   linewise: boolean;
-  /** A rectangle between the two ends, not a run of characters. */
+  /** A rectangle between the two ends, not a run of characters. Its columns
+   * are character offsets, so a row of wide characters is selected narrower
+   * than the same rectangle over narrow ones. */
   block: boolean;
 }
 
@@ -1208,7 +1202,8 @@ function select(state: State, mode: Mode): HandleResult {
   if (state.mode === mode)
     return { state: { ...state, mode: "normal", anchor: null } };
   const anchor = state.mode === "normal" ? state.cursor : state.anchor;
-  return { state: { ...state, mode, anchor } };
+  // Output that keeps arriving must not drag the cursor and grow the selection.
+  return { state: { ...state, mode, anchor, following: false } };
 }
 
 /** The selected range, ordered so `start` is the top-left end; null outside a visual mode. */
@@ -1244,12 +1239,13 @@ function selectionBounds(state: State): Bounds | null {
 }
 
 /** `y`: copy the selection, drop it and put the cursor on its first character. */
-function yankSelection(state: State): HandleResult {
+function yankSelection(state: State, asLines?: boolean): HandleResult {
   const bounds = selectionBounds(state);
   const done: State = { ...state, mode: "normal", anchor: null };
   if (bounds === null) return { state: done };
+  const wholeLines = asLines ?? bounds.linewise;
   const rows = state.lines.slice(bounds.start.row, bounds.end.row + 1);
-  const text = bounds.linewise
+  const text = wholeLines
     ? rows.join("\n")
     : rows
         .map((line, index) => {
@@ -1257,12 +1253,14 @@ function yankSelection(state: State): HandleResult {
           return line.slice(range.start, range.end);
         })
         .join("\n");
-  const cursor = bounds.linewise
-    ? { row: bounds.start.row, col: 0 }
-    : bounds.start;
+  const cursor = wholeLines ? { row: bounds.start.row, col: 0 } : bounds.start;
   return { state: move(done, cursor), effect: { type: "copy", text } };
 }
 
+/**
+ * Type into the search prompt. Enter runs the query, Esc leaves it and
+ * backspace edits it; those three are prompt controls, not keymap actions.
+ */
 function handleSearchKey(state: State, token: string): HandleResult {
   const leave = (current: State): State => ({
     ...current,
@@ -1276,16 +1274,15 @@ function handleSearchKey(state: State, token: string): HandleResult {
     return { state: { ...state, searchInput: input } };
   }
   if (token === "enter") {
-    const query =
-      state.searchInput !== "" ? state.searchInput : state.searchQuery;
-    // `/` and `?` search the literal query, not a whole-word one left by `*`.
+    const typed = state.searchInput !== "";
+    const query = typed ? state.searchInput : state.searchQuery;
     const done = leave(state);
     if (query === null || query === "") return { state: done };
-    return runSearch(
-      { ...done, searchQuery: query },
-      query,
-      state.searchForward,
-    );
+    // A typed query is literal; an empty Enter repeats the last search as it was.
+    const ready = typed
+      ? { ...done, searchQuery: query, searchWholeWord: false }
+      : done;
+    return runSearch(ready, query, state.searchForward);
   }
   const char = token === "space" ? " " : token;
   if ([...char].length === 1) {
@@ -1350,7 +1347,11 @@ function runSearch(
           state.searchWholeWord,
         )
       : null;
-  if (hit === null) return { state };
+  if (hit === null)
+    return {
+      state,
+      effect: { type: "notice", text: `Pattern not found: ${query}` },
+    };
   return { state: move(state, hit) };
 }
 
@@ -1369,6 +1370,32 @@ function clampCol(
   col: number,
 ): number {
   return clamp(col, 0, Math.max(0, (state.lines[row]?.length ?? 0) - 1));
+}
+
+/** Offsets where the graphemes of `line` start. */
+function clusterStarts(line: string): number[] {
+  const starts: number[] = [];
+  let at = 0;
+  for (const { segment } of GRAPHEMES.segment(line)) {
+    starts.push(at);
+    at += segment.length;
+  }
+  return starts;
+}
+
+/** Start of the grapheme one step from the cursor, so a combining mark or emoji moves as one cell. */
+function clusterStep(line: string, col: number, step: 1 | -1): number {
+  const starts = clusterStarts(line);
+  if (starts.length === 0) return 0;
+  const found = starts.findIndex((start) => start >= col);
+  const index = found < 0 ? starts.length - 1 : found;
+  return starts[clamp(index + step, 0, starts.length - 1)];
+}
+
+/** Start of the last grapheme of `line`. */
+function lastCluster(line: string): number {
+  const starts = clusterStarts(line);
+  return starts.length === 0 ? 0 : starts[starts.length - 1];
 }
 
 function clampTop(state: State): State {
@@ -1423,10 +1450,10 @@ const isContainer = (value: unknown): value is ChatLike =>
  * the header block, the messages and the tail are all here.
  */
 export function findChat(tui: unknown): ChatLike | undefined {
-  const scroll = (
+  const scrollView = (
     tui as { getPrimaryScrollView?(): unknown }
   ).getPrimaryScrollView?.();
-  const child = (scroll as { child?: unknown } | undefined)?.child;
+  const child = (scrollView as { child?: unknown } | undefined)?.child;
   return isContainer(child) ? child : undefined;
 }
 
@@ -1501,12 +1528,21 @@ interface PaintStyle {
   match(text: string): string;
 }
 
-/** Reverse video for the cursor, a dark band for the selection, underline for matches. */
+/** Fallback colours when no theme is at hand: reverse video, underline. */
 export const DEFAULT_STYLE: PaintStyle = {
   cursor: (text) => `\x1b[7m${text}\x1b[27m`,
   selection: (text) => `\x1b[48;5;236m${text}\x1b[49m`,
   match: (text) => `\x1b[4m${text}\x1b[24m`,
 };
+
+/** The reader's colours from Pi's theme, so a light theme keeps the selection readable. */
+function themed(theme: Theme): PaintStyle {
+  return {
+    cursor: (text) => theme.inverse(text),
+    selection: (text) => theme.bg("selectedBg", text),
+    match: (text) => theme.bg("searchMatchBg", text),
+  };
+}
 
 /** pi-tui lays cards out counting a tab as 3 columns, so the reader draws it that way. */
 const TAB = "   ";
@@ -1557,11 +1593,8 @@ function kindAt(row: SliceRow, offset: number, units: number): Kind {
     : "plain";
 }
 
-export function paintRow(
-  row: SliceRow,
-  width: number,
-  style: PaintStyle,
-): string {
+/** One row of exactly `width` columns, with the cursor, selection and matches painted. */
+function paintRow(row: SliceRow, width: number, style: PaintStyle): string {
   let out = "";
   let run = "";
   let kind: Kind = "plain";
@@ -1583,10 +1616,6 @@ export function paintRow(
     put(cell.text, kindAt(row, offset, cell.units));
     used += cell.width;
     offset += cell.units;
-  }
-  if (row.text === "" && row.selection !== undefined && used < width) {
-    put(" ", "selection");
-    used += 1;
   }
   if (row.text === "" && row.selection !== undefined && used < width) {
     put(" ", "selection");
@@ -1632,6 +1661,7 @@ interface SurfDeps {
   style?: PaintStyle;
 }
 
+/** The overlay component: the reader state, the chat it reads and the effects it runs. */
 export class SurfView implements Component {
   /** Wheel events come here instead of scrolling the chat underneath. */
   readonly capturesViewportInput = true;
@@ -1646,7 +1676,7 @@ export class SurfView implements Component {
   constructor(deps: SurfDeps) {
     this.deps = deps;
     this.style = deps.style ?? DEFAULT_STYLE;
-    this.state = this.read(deps.columns(), this.height());
+    this.state = this.read(deps.columns(), this.height(), undefined);
   }
 
   handleInput(data: string): void {
@@ -1676,7 +1706,7 @@ export class SurfView implements Component {
 
   render(width: number): string[] {
     const search = this.state.mode === "search" ? 1 : 0;
-    this.state = this.read(width, this.height() - search);
+    this.state = this.read(width, this.height() - search, this.state);
     const rows = paintRows(
       visibleSlice(this.state),
       width,
@@ -1685,10 +1715,16 @@ export class SurfView implements Component {
     );
     if (search === 0) return rows;
     const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
+    // A query wider than the row shows its tail, where the cursor is.
+    const total = visibleWidth(prompt);
+    const text =
+      total > width
+        ? sliceByColumn(prompt, total - width + 1, Math.max(0, width - 1))
+        : prompt;
     const row: SliceRow = {
       row: -1,
-      text: prompt,
-      cursorCol: prompt.length,
+      text,
+      cursorCol: text.length,
       matches: [],
     };
     rows.push(paintRow(row, width, this.style));
@@ -1698,7 +1734,7 @@ export class SurfView implements Component {
   invalidate(): void {}
 
   private height(): number {
-    return Math.max(1, this.deps.rows() - 1);
+    return Math.max(1, this.deps.rows());
   }
 
   /**
@@ -1707,19 +1743,25 @@ export class SurfView implements Component {
    * @param width - Width the chat renders at.
    * @param height - Rows left for the transcript, after the search prompt.
    */
-  private read(width: number, height: number): State {
+  /**
+   * Re-read the chat and fold it into the reader state.
+   *
+   * @param width - Width the chat renders at.
+   * @param height - Rows left for the transcript, after the search prompt.
+   * @param current - State to carry over; undefined builds the first one.
+   */
+  private read(
+    width: number,
+    height: number,
+    current: State | undefined,
+  ): State {
     const transcript = this.transcript(width);
     this.child = transcript?.child ?? [];
     const lines = transcript?.lines ?? [
       "(Pi's chat layout is unknown to vim-surf)",
     ];
-    let next = this.state
-      ? setLines(
-          this.state,
-          lines,
-          transcript?.meta ?? [],
-          transcript?.user ?? [],
-        )
+    let next = current
+      ? setLines(current, lines, transcript?.meta ?? [], transcript?.user ?? [])
       : createState(lines, {
           lineMeta: transcript?.meta,
           userMessages: transcript?.user,
@@ -1771,7 +1813,9 @@ export class SurfView implements Component {
     const child = this.child[this.state.cursor.row];
     const result = this.deps.toggleBlock(child);
     if (result === null) {
+      this.keepChild = child ?? null;
       this.deps.notify(this.deps.toggleAll(), "info");
+      this.deps.requestRender();
       return;
     }
     this.keepChild = child ?? null;
@@ -1838,7 +1882,13 @@ interface OpenDeps {
   tui: TUI;
 }
 
-/** Open a URL or a file from a `gx` / `gf` key; throws with a message the reader shows. */
+/**
+ * Open a URL or a file from a `gx` / `gf` key; throws with a message the reader shows.
+ *
+ * A file goes to `$VISUAL`/`$EDITOR` when one is set, split on whitespace, with
+ * the line as `+line`: the vi family's syntax. Editors that take
+ * `path:line` instead are reached through a wrapper script in the variable.
+ */
 async function openTarget(target: OpenTarget, deps: OpenDeps): Promise<void> {
   if (target.type === "open-url") {
     const app = opener(process.platform);
@@ -1877,43 +1927,48 @@ export default function vimSurf(pi: ExtensionAPI): void {
 
   const open = async (ctx: ExtensionContext): Promise<void> => {
     if (ctx.mode !== "tui") return;
-    await ctx.ui.custom<void>(
-      (tui, _theme, _keybindings, done) => {
-        const unsubscribers = [pi.on("message_end", () => tui.requestRender())];
-        return new SurfView({
-          rows: () => tui.terminal.rows,
-          columns: () => tui.terminal.columns,
-          chat: () => findChat(tui),
-          keymap: config.keys,
-          normalize: (data) => normalizeKey(data, KEY_OPTIONS),
-          copy: (text) => copyToClipboard(text),
-          open: (target) =>
-            openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
-          toggleBlock: (child) => {
-            const chat = findChat(tui);
-            return child === undefined || chat === undefined
-              ? null
-              : toggleBlock(chat, child);
-          },
-          toggleAll: () => {
-            const expanded = !ctx.ui.getToolsExpanded();
-            ctx.ui.setToolsExpanded(expanded);
-            return expanded
-              ? "All tool output expanded"
-              : "All tool output collapsed";
-          },
-          notify: (text, level) => ctx.ui.notify(text, level),
-          requestRender: () => tui.requestRender(),
-          close: () => {
-            for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
-            done(undefined);
-            // Force a full repaint so the overlay's last frame leaves no stale cells.
-            tui.requestRender(true);
-          },
-        });
-      },
-      { overlay: true, overlayOptions: OVERLAY },
-    );
+    const unsubscribers: Array<() => void> = [];
+    try {
+      await ctx.ui.custom<void>(
+        (tui, theme, _keybindings, done) => {
+          unsubscribers.push(pi.on("message_end", () => tui.requestRender()));
+          return new SurfView({
+            rows: () => tui.terminal.rows,
+            columns: () => tui.terminal.columns,
+            chat: () => findChat(tui),
+            keymap: config.keys,
+            normalize: (data) => normalizeKey(data, KEY_OPTIONS),
+            copy: (text) => copyToClipboard(text),
+            open: (target) =>
+              openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
+            toggleBlock: (child) => {
+              const chat = findChat(tui);
+              return child === undefined || chat === undefined
+                ? null
+                : toggleBlock(chat, child);
+            },
+            toggleAll: () => {
+              const expanded = !ctx.ui.getToolsExpanded();
+              ctx.ui.setToolsExpanded(expanded);
+              return expanded
+                ? "All tool output expanded"
+                : "All tool output collapsed";
+            },
+            notify: (text, level) => ctx.ui.notify(text, level),
+            style: themed(theme),
+            requestRender: () => tui.requestRender(),
+            close: () => {
+              done(undefined);
+              // Force a full repaint so the overlay's last frame leaves no stale cells.
+              tui.requestRender(true);
+            },
+          });
+        },
+        { overlay: true, overlayOptions: OVERLAY },
+      );
+    } finally {
+      for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
+    }
   };
 
   for (const key of config.open) {

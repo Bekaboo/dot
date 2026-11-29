@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 
 import { decodeKittyPrintable, parseKey } from "@earendil-works/pi-tui";
 
-import {
+import vimSurf, {
   canonicalKeyId,
   codeBlockAt,
   compileKeys,
   createState,
   DEFAULT_KEYS,
   DEFAULT_OPEN,
-  DEFAULT_STYLE,
   fileAt,
   findChat,
   findInLine,
@@ -198,6 +199,29 @@ describe("blocks and references", () => {
     assert.equal(wordAt(buffer, { row: 0, col: 17 }), null);
   });
 
+  test("non-ASCII text is a word of its own and a searchable query", () => {
+    assert.equal(wordAt(["中文 ab"], { row: 0, col: 0 }), "中文");
+    assert.deepEqual(findInLine("漢字 x 漢字", "漢字"), [
+      { start: 0, end: 2 },
+      { start: 5, end: 7 },
+    ]);
+    assert.deepEqual(normalizeKey("漢", KEY_OPTIONS), ["漢"]);
+    assert.deepEqual(normalizeKey("é", KEY_OPTIONS), ["é"]);
+  });
+
+  test("case folding never shifts the match offsets", () => {
+    // "İ".toLowerCase() is two code units, which would move every later offset.
+    assert.deepEqual(findInLine("İx x", "x"), [
+      { start: 1, end: 2 },
+      { start: 3, end: 4 },
+    ]);
+  });
+
+  test("a fenced block loses the fence's own indentation", () => {
+    const buffer = ["  ```sh", "  make test", "  ```"];
+    assert.equal(codeBlockAt(buffer, 1), "make test");
+  });
+
   test("a URL is found under the cursor and loses the punctuation after it", () => {
     const line =
       "see https://example.com/a?b=1, and (https://example.com/b) too";
@@ -236,6 +260,26 @@ describe("keys", () => {
     assert.equal(parseKeySpec("ctrl+ctrl+d"), undefined);
   });
 
+  test("modifier order and shift+letter mean the same on both sides", () => {
+    assert.equal(canonicalKeyId("shift+ctrl+a"), "ctrl+shift+a");
+    assert.equal(canonicalKeyId("shift+g"), "G");
+    const keys = compileKeys({ down: "ctrl+shift+a", fileEnd: "shift+g" });
+    const ctrlShiftA = normalizeKey("\x1b[97;6u", {
+      parseKey: () => "shift+ctrl+a",
+    });
+    assert.deepEqual(ctrlShiftA, ["ctrl+shift+a"]);
+    assert.equal(
+      handleKey(createState(["row"], { height: 1 }), ctrlShiftA[0], keys).state
+        .mode,
+      "normal",
+    );
+    assert.deepEqual(
+      resolveKeys(keys, [], "G"),
+      { action: "fileEnd", pending: [] },
+      "shift+g is G",
+    );
+  });
+
   test("key ids normalize modifier order and named-key spelling", () => {
     assert.equal(canonicalKeyId("shift+ctrl+p"), "ctrl+shift+p");
     assert.equal(canonicalKeyId("alt+pageup"), "alt+pageUp");
@@ -244,20 +288,26 @@ describe("keys", () => {
     assert.equal(canonicalKeyId("cmd+a"), undefined);
   });
 
-  test("the defaults cover every action with vim's own keys", () => {
-    assert.deepEqual(DEFAULT_KEYS.down, ["j", "down"]);
-    assert.deepEqual(resolveKeys(keymap, [], "j"), {
-      action: "down",
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(keymap, [], "i"), {
-      action: "close",
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(keymap, [], "escape"), {
-      action: "cancel",
-      pending: [],
-    });
+  test("every action's default keys reach that action", () => {
+    for (const [action, specs] of Object.entries(DEFAULT_KEYS)) {
+      for (const spec of specs) {
+        const tokens = parseKeySpec(spec);
+        // A single key runs at once in a visual mode, which is how `y` fires.
+        let pending = [];
+        let reached;
+        for (const token of tokens) {
+          const resolution = resolveKeys(
+            keymap,
+            pending,
+            token,
+            tokens.length === 1,
+          );
+          pending = resolution.pending;
+          reached = resolution.action ?? reached;
+        }
+        assert.equal(reached, action, `${action} on ${spec}`);
+      }
+    }
   });
 
   test("a sequence waits for its last key and then runs one action", () => {
@@ -407,6 +457,14 @@ describe("config", () => {
     assert.throws(
       () => readConfig({ vimSurf: { keys: { jump: "j" } } }),
       /vimSurf\.keys\.jump: not an action/,
+    );
+    assert.throws(
+      () => readConfig({ vimSurf: { keys: [] } }),
+      /vimSurf\.keys must be an object/,
+    );
+    assert.throws(
+      () => readConfig({ vimSurf: { keyz: {} } }),
+      /vimSurf\.keyz: not a setting/,
     );
   });
 
@@ -611,17 +669,92 @@ describe("core", () => {
     assert.deepEqual(runAction(selected, "close").effect, { type: "close" });
   });
 
-  test("a held sequence is dropped when the next action starts over", () => {
-    const held = handleKey(open(), "g", keymap).state;
-    assert.deepEqual(held.pending, ["g"]);
-    assert.deepEqual(handleKey(held, "g", keymap).state.cursor, {
+  test("a held sequence is dropped when the next key starts over", () => {
+    const custom = compileKeys({ fileStart: ["zz"], up: ["u"] });
+    const held = handleKey(open(), "z", custom).state;
+    assert.deepEqual(held.pending, ["z"]);
+    assert.deepEqual(handleKey(held, "z", custom).state.cursor, {
       row: 0,
       col: 0,
     });
-    assert.deepEqual(handleKey(held, "k", keymap).state.cursor, {
+    assert.deepEqual(handleKey(held, "u", custom).state.cursor, {
       row: 3,
       col: 0,
     });
+  });
+
+  test("esc drops held keys instead of closing the reader", () => {
+    const custom = compileKeys({ fileStart: ["zz"] });
+    const held = handleKey(open(), "z", custom).state;
+    const escaped = handleKey(held, "escape", custom);
+    assert.equal(escaped.effect, undefined);
+    assert.deepEqual(escaped.state.pending, []);
+    assert.equal(escaped.state.mode, "normal");
+  });
+
+  test("horizontal motions step by grapheme, not by code unit", () => {
+    const state = createState(["e\u0301x", "👍x"], {
+      height: 2,
+      follow: false,
+    });
+    assert.deepEqual(run(state, "right").cursor, { row: 0, col: 2 });
+    assert.deepEqual(run(state, "right", "left").cursor, { row: 0, col: 0 });
+    assert.deepEqual(run(state, "lineEnd").cursor, { row: 0, col: 2 });
+    assert.deepEqual(run(state, "down", "right").cursor, { row: 1, col: 2 });
+  });
+
+  test("a wheel that cannot scroll leaves the cursor alone", () => {
+    const state = createState(["a", "b"], { height: 10, follow: false });
+    assert.deepEqual(scrollBy(state, 1), state);
+    assert.deepEqual(scrollBy(state, -1), state);
+  });
+
+  test("% does not move when the bracket under the cursor never closes", () => {
+    const state = createState(["x ( y"], { height: 2, follow: false });
+    assert.deepEqual(run(state, "right", "right", "matchBracket").cursor, {
+      row: 0,
+      col: 2,
+    });
+  });
+
+  test("a search that finds nothing says so", () => {
+    const found = handleKey(
+      find(run(open(5), "fileStart"), "nothing"),
+      "enter",
+    );
+    assert.deepEqual(found.effect, {
+      type: "notice",
+      text: "Pattern not found: nothing",
+    });
+  });
+
+  test("Y in a selection copies whole lines", () => {
+    const selected = run(
+      createState(["alpha beta"], { height: 2 }),
+      "select",
+      "right",
+      "right",
+    );
+    const copied = runAction(selected, "yankToEnd");
+    assert.deepEqual(copied.effect, { type: "copy", text: "alpha beta" });
+    assert.equal(copied.state.mode, "normal");
+  });
+
+  test("* survives a cancelled search prompt", () => {
+    const buffer = ["cat concatenate cat"];
+    const starred = runAction(
+      createState(buffer, { height: 2, follow: false }),
+      "searchWord",
+    ).state;
+    const prompt = runAction(starred, "search").state;
+    assert.equal(
+      prompt.searchWholeWord,
+      true,
+      "the flag is not touched until enter",
+    );
+    const cancelled = handleKey(prompt, "escape", keymap).state;
+    assert.equal(cancelled.searchWholeWord, true);
+    assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
   });
 
   test("the wheel scrolls without moving a visible cursor, and follows at the end", () => {
@@ -1063,6 +1196,13 @@ describe("chat", () => {
   });
 });
 
+/** Styles that mark a run with brackets, so paint tests never pin escape bytes. */
+const MARK_STYLE = {
+  cursor: (text) => `[${text}]`,
+  selection: (text) => `{${text}}`,
+  match: (text) => `<${text}>`,
+};
+
 describe("paint", () => {
   /**
    * One painted row.
@@ -1071,7 +1211,7 @@ describe("paint", () => {
    * @param cursorCol - Cursor column, or undefined for none.
    * @param width - Row width.
    */
-  const paint = (text, cursorCol, width) =>
+  const paint = (text, cursorCol, width, matches = []) =>
     paintRows(
       {
         top: 0,
@@ -1080,24 +1220,24 @@ describe("paint", () => {
           {
             row: 0,
             text,
-            matches: [],
+            matches,
             ...(cursorCol === undefined ? {} : { cursorCol }),
           },
         ],
       },
       width,
       1,
-      DEFAULT_STYLE,
+      MARK_STYLE,
     )[0];
 
-  test("the cursor cell is inverted and the row is padded to the width", () => {
-    assert.equal(paint("abc", 1, 5), "a\x1b[7mb\x1b[27mc  ");
-    assert.equal(paint("abc", 0, 3), "\x1b[7ma\x1b[27mbc");
+  test("the cursor cell is marked and the row is padded to the width", () => {
+    assert.equal(paint("abc", 1, 5), "a[b]c  ");
+    assert.equal(paint("abc", 0, 3), "[a]bc");
   });
 
-  test("a cursor on the end of the row draws an inverted space", () => {
-    assert.equal(paint("abc", 3, 5), "abc\x1b[7m \x1b[27m ");
-    assert.equal(paint("", 0, 2), "\x1b[7m \x1b[27m ");
+  test("a cursor on the end of the row draws a marked space", () => {
+    assert.equal(paint("abc", 3, 5), "abc[ ] ");
+    assert.equal(paint("", 0, 2), "[ ] ");
   });
 
   test("pi-tui widths decide the layout, tabs count 3 columns", () => {
@@ -1109,47 +1249,56 @@ describe("paint", () => {
 
   test("a combining mark stays in one cell", () => {
     const e = "e\u0301";
-    assert.equal(paint(`a${e}b`, 1, 3), `a\x1b[7m${e}\x1b[27mb`);
+    assert.equal(paint(`a${e}b`, 1, 3), `a[${e}]b`);
   });
 
-  test("search matches are underlined", () => {
+  test("search matches are marked", () => {
+    assert.equal(
+      paint("a match and match", undefined, 17, [
+        { start: 2, end: 7 },
+        { start: 12, end: 17 },
+      ]),
+      "a <match> and <match>",
+    );
+  });
+
+  test("a selection is marked, and an empty selected row keeps one cell", () => {
+    const slice = (text, selection) => ({
+      top: 0,
+      total: 1,
+      rows: [{ row: 0, text, selection, matches: [] }],
+    });
+    assert.equal(
+      paintRows(slice("abc", { start: 0, end: 2 }), 3, 1, MARK_STYLE)[0],
+      "{ab}c",
+    );
+    assert.equal(
+      paintRows(slice("", { start: 0, end: 1 }), 3, 1, MARK_STYLE)[0].trimEnd(),
+      "{ }",
+      "one cell, not two",
+    );
+  });
+
+  test("the cursor wins over the selection, which wins over a match", () => {
     const slice = {
       top: 0,
       total: 1,
       rows: [
         {
           row: 0,
-          text: "a match and match",
-          matches: [
-            { start: 2, end: 7 },
-            { start: 12, end: 17 },
-          ],
+          text: "abc",
+          cursorCol: 1,
+          selection: { start: 0, end: 3 },
+          matches: [{ start: 0, end: 3 }],
         },
       ],
     };
-    assert.equal(
-      paintRows(slice, 17, 1, DEFAULT_STYLE)[0].split("\x1b[4m").length - 1,
-      2,
-    );
-  });
-
-  test("the selection is drawn as a band", () => {
-    const slice = {
-      top: 0,
-      total: 1,
-      rows: [
-        { row: 0, text: "abc", selection: { start: 0, end: 2 }, matches: [] },
-      ],
-    };
-    assert.equal(
-      paintRows(slice, 3, 1, DEFAULT_STYLE)[0],
-      "\x1b[48;5;236mab\x1b[49mc",
-    );
+    assert.equal(paintRows(slice, 3, 1, MARK_STYLE)[0], "{a}[b]{c}");
   });
 
   test("blank rows fill the height", () => {
     assert.deepEqual(
-      paintRows({ top: 0, total: 0, rows: [] }, 3, 2, DEFAULT_STYLE),
+      paintRows({ top: 0, total: 0, rows: [] }, 3, 2, MARK_STYLE),
       ["   ", "   "],
     );
   });
@@ -1164,11 +1313,15 @@ describe("view", () => {
   /**
    * Mount the overlay on a fake chat.
    *
-   * @param rendered - Lines of one chat block.
+   * @param children - Chat blocks, each a `render()` function or several.
    * @param overrides - Dependencies to replace, such as the clipboard.
    */
-  function mount(rendered, overrides = {}) {
-    const chat = { render: () => [], children: [block(rendered)] };
+  function mount(children, overrides = {}) {
+    const several =
+      Array.isArray(children) &&
+      !children.every((child) => typeof child === "string");
+    const blocks = several ? children : [block(children)];
+    const chat = { render: () => [], children: blocks };
     const closed = [];
     const view = new SurfView({
       rows: () => 4,
@@ -1181,33 +1334,26 @@ describe("view", () => {
       toggleBlock: () => null,
       toggleAll: () => "All tool output toggled",
       notify: () => {},
+      style: MARK_STYLE,
       requestRender: () => {},
       close: () => closed.push(true),
       ...overrides,
     });
-    return { view, closed };
+    return { view, chat, closed };
   }
 
   test("renders the chat rows with the cursor on the last line", () => {
     const { view } = mount(["one", "two"]);
     const rows = view.render(20);
-    assert.equal(
-      rows.length,
-      3,
-      "two rows of chat and the padding to the view height",
-    );
-    assert.match(
-      rows[1],
-      /\x1b\[7mt\x1b\[27mwo/,
-      "the cursor starts on the last row",
-    );
+    assert.equal(rows.length, 4, "the overlay fills the terminal");
+    assert.match(rows[1], /^\[t\]wo/, "the cursor starts on the last row");
     assert.equal(rows[2].trim(), "");
   });
 
   test("actions move the cursor and close the overlay", () => {
     const { view, closed } = mount(["one", "two"]);
     view.perform("up");
-    assert.match(view.render(20)[0], /\x1b\[7mo\x1b\[27mne/);
+    assert.match(view.render(20)[0], /^\[o\]ne/);
     view.perform("close");
     assert.equal(closed.length, 1);
   });
@@ -1272,31 +1418,19 @@ describe("view", () => {
     assert.deepEqual(notices, [["No code block", "warning"]]);
   });
 
-  test("expand toggles the block under the cursor and keeps it on screen", () => {
+  test("expand toggles the block under the cursor and keeps it in view", () => {
     let expanded = false;
-    const before = { render: () => ["a1", "a2"] };
     const target = {
       render: () => (expanded ? ["b1", "b2", "b3"] : ["b1", "b2"]),
     };
-    const chat = { render: () => [], children: [before, target] };
     const notices = [];
-    const view = new SurfView({
-      rows: () => 4,
-      columns: () => 20,
-      chat: () => chat,
-      keymap,
-      normalize: (data) => normalizeKey(data, KEY_OPTIONS),
-      copy: async () => {},
-      open: async () => {},
+    const { view } = mount([block(["a1", "a2"]), target], {
       toggleBlock: (child) => {
         if (child !== 1) return null;
         expanded = !expanded;
         return expanded ? "expanded" : "collapsed";
       },
-      toggleAll: () => "All tool output toggled",
       notify: (text, level) => notices.push([text, level]),
-      requestRender: () => {},
-      close: () => {},
     });
     view.render(20);
     view.perform("expand");
@@ -1304,7 +1438,7 @@ describe("view", () => {
     assert.deepEqual(notices, [["Expanded block", "info"]]);
     assert.match(
       rows.join("\n"),
-      /\x1b\[7mb\x1b\[27m1/,
+      /\[b\]1/,
       "the cursor sits on the block's first row",
     );
   });
@@ -1320,19 +1454,114 @@ describe("view", () => {
     assert.deepEqual(notices, [["All tool output collapsed", "info"]]);
   });
 
-  test("typing shows the search prompt on the last row", () => {
+  test("typing shows the search prompt on the last row and keeps its tail", () => {
     const { view } = mount(["one", "two", "one"]);
     view.perform("search");
     view.handleInput("o");
     const rows = view.render(20);
-    assert.equal(rows.length, 3, "two transcript rows and the prompt");
-    assert.match(rows[2], /^\/o\x1b\[7m /);
+    assert.equal(
+      rows.length,
+      4,
+      "the transcript and the prompt share the screen",
+    );
+    assert.match(rows[3], /^\/o\[ \]/);
+
+    view.handleInput("123456789012345678901");
+    const long = view.render(20)[3];
+    assert.doesNotMatch(
+      long,
+      /^\//,
+      "a long query drops its head, not its end",
+    );
+    assert.match(
+      long,
+      /901\[ \]$/,
+      "the end of the query stays beside the cursor",
+    );
   });
 
   test("the wheel scrolls the reader and the next frame shows the new top", () => {
     const { view } = mount(["a", "b", "c", "d", "e", "f"]);
-    assert.match(view.render(20)[0], /^d/, "starts at the end of the chat");
+    assert.match(view.render(20)[0], /^c/, "starts at the end of the chat");
     view.handleMouse({ type: "wheel", wheelDelta: -2 });
-    assert.match(view.render(20)[0], /^b/, "two rows up");
+    assert.match(view.render(20)[0], /^a/, "two rows up");
+  });
+});
+
+describe("entry", () => {
+  const chat = { render: () => [], children: [{ render: () => ["hello"] }] };
+  const theme = { inverse: (text) => text, bg: (_color, text) => text };
+
+  test("registers the open key and the command, and mounts the reader in a TUI", async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), "vim-surf-"));
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    try {
+      const shortcuts = new Map();
+      const commands = new Map();
+      const listeners = new Set();
+      vimSurf({
+        registerShortcut: (key, options) => shortcuts.set(key, options),
+        registerCommand: (name, options) => commands.set(name, options),
+        on: (_event, handler) => {
+          listeners.add(handler);
+          return () => listeners.delete(handler);
+        },
+      });
+      assert.deepEqual([...shortcuts.keys()], [DEFAULT_OPEN]);
+      const command = commands.get("surf");
+      assert.ok(command, "the command exists for hosts without the shortcut");
+
+      // Outside the TUI nothing opens.
+      let mounts = 0;
+      await command.handler("", {
+        mode: "rpc",
+        ui: {
+          custom: () => {
+            mounts += 1;
+            return Promise.resolve(undefined);
+          },
+        },
+      });
+      assert.equal(mounts, 0);
+
+      // In the TUI the overlay mounts, paints the chat and closes cleanly.
+      let component;
+      let finish;
+      const tui = {
+        terminal: { rows: 6, columns: 30 },
+        requestRender: () => {},
+        getPrimaryScrollView: () => ({ child: chat }),
+      };
+      const opening = command.handler("", {
+        mode: "tui",
+        cwd: agentDir,
+        ui: {
+          custom: (factory) => {
+            const mounted = new Promise((resolve) => {
+              finish = resolve;
+            });
+            component = factory(tui, theme, {}, finish);
+            return mounted;
+          },
+          notify: () => {},
+          getToolsExpanded: () => false,
+          setToolsExpanded: () => {},
+        },
+      });
+      assert.ok(
+        component instanceof SurfView,
+        "the overlay component is mounted",
+      );
+      assert.equal(listeners.size, 1, "live output is watched while open");
+      assert.equal(component.render(30).length, 6, "one row per terminal row");
+      component.perform("close");
+      await opening;
+      assert.equal(listeners.size, 0, "closing releases the listener");
+    } finally {
+      if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previous;
+      rmSync(agentDir, { recursive: true, force: true });
+    }
   });
 });
