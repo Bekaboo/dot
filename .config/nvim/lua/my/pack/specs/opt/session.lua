@@ -27,6 +27,9 @@ return {
       session.setup({
         autoload = { enabled = false },
         autoremove = { enabled = false },
+        -- Save a copy of session file under cwd s.t. tmux-resurrect can find
+        -- it and restore nvim session
+        copy = { enabled = true },
       })
 
       vim.keymap.set('n', '<Leader>w', function()

@@ -50,6 +50,20 @@ M.opts = {
       or vim.fn.isdirectory(path) == 1 and path
       or vim.fs.dirname(path)
   end,
+  ---Also keep a copy of the session in the working directory, where
+  ---tmux-resurrect's nvim strategy looks for it when it restores a pane
+  copy = {
+    enabled = false,
+    ---Where to put the copy, or `nil` to keep none here
+    ---@type fun(): string?
+    path = function()
+      local cwd = vim.fn.getcwd()
+      if fs.is_home_dir(cwd) or fs.root(cwd) == nil then
+        return
+      end
+      return vim.fs.joinpath(cwd, 'Session.vim')
+    end,
+  },
   autoload = {
     enabled = true,
     events = { 'UIEnter' },
@@ -136,6 +150,24 @@ function M.get(path)
   return vim.fs.joinpath(session_dir, M.dir2session(M.opts.root(path) or path))
 end
 
+---Keep a copy of `session` where `M.opts.copy.path()` points
+---
+---tmux-resurrect restores an nvim pane by sourcing `Session.vim` from the
+---pane's directory, and a pane follows nvim's, so the copy goes next to
+---`getcwd()`. Nothing here reads it back: a copy left behind when nvim moves
+---elsewhere is only ever used for a pane that is in that directory.
+---@param session string path of the session file that was just written
+local function copy_session(session)
+  if not M.opts.copy.enabled then
+    return
+  end
+
+  local path = M.opts.copy.path()
+  if path then
+    vim.uv.fs_copyfile(session, path)
+  end
+end
+
 ---Save current session
 ---@param session? string path to session file to save to
 ---@return string path to the saved session
@@ -149,6 +181,8 @@ function M.save(session)
     bang = true,
     mods = { silent = true, emsg_silent = true },
   })
+
+  copy_session(session)
 
   return session
 end
