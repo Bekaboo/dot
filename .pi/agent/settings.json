@@ -2,10 +2,15 @@
   "lastChangelogVersion": "1.7.0",
   "fullscreenScrollbar": "hidden",
   "showHardwareCursor": true,
+  "vimEditor": {
+    "indicator": "none",
+    "clipboard": "unnamedplus"
+  },
   "packages": [
     "npm:pi-intercom@^0.18.1",
     "npm:pi-agent-browser-native@^0.9.46",
     "npm:speak-like-you-eat@^1.6.1",
-    "npm:pi-free@^2.9.0"
+    "npm:pi-free@^2.9.0",
+    "npm:pi-vim-editor@^0.10.1"
   ]
 }
