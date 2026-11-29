@@ -296,31 +296,31 @@ view_zoom_in=Meta+=,Meta+=,Zoom In
 view_zoom_out=none,Meta+-,Zoom Out
 
 [kwin][$InverseAction]
-Cycle Overview Opposite=Cycle Overview
+Cycle Overview=Cycle Overview Opposite
 Increase Opacity=Decrease Opacity
-Switch One Desktop Down=Switch One Desktop Up
-Switch One Desktop to the Left=Switch One Desktop to the Right
-Switch Window Down=Switch Window Up
-Switch Window Left=Switch Window Right
+Switch One Desktop Up=Switch One Desktop Down
+Switch One Desktop to the Right=Switch One Desktop to the Left
+Switch Window Right=Switch Window Left
+Switch Window Up=Switch Window Down
 Switch to Next Desktop=Switch to Previous Desktop
-Switch to Next Screen=Switch to Previous Screen
-Switch to Screen Above=Switch to Screen Below
+Switch to Previous Screen=Switch to Next Screen
+Switch to Screen Below=Switch to Screen Above
 Switch to Screen to the Right=Switch to Screen to the Left
 Walk Through Windows (Reverse)=Walk Through Windows
 Walk Through Windows Alternative (Reverse)=Walk Through Windows Alternative
-Walk Through Windows of Current Application=Walk Through Windows of Current Application (Reverse)
+Walk Through Windows of Current Application (Reverse)=Walk Through Windows of Current Application
 Walk Through Windows of Current Application Alternative (Reverse)=Walk Through Windows of Current Application Alternative
 Window Grow Horizontal=Window Shrink Horizontal
-Window Lower=Window Raise
+Window Grow Vertical=Window Shrink Vertical
 Window One Desktop Down=Window One Desktop Up
-Window One Desktop to the Right=Window One Desktop to the Left
+Window One Desktop to the Left=Window One Desktop to the Right
 Window One Screen Up=Window One Screen Down
-Window One Screen to the Left=Window One Screen to the Right
+Window One Screen to the Right=Window One Screen to the Left
+Window Pack Down=Window Pack Up
 Window Pack Left=Window Pack Right
-Window Pack Up=Window Pack Down
-Window Shrink Vertical=Window Grow Vertical
-Window to Next Desktop=Window to Previous Desktop
-Window to Next Screen=Window to Previous Screen
+Window Raise=Window Lower
+Window to Previous Desktop=Window to Next Desktop
+Window to Previous Screen=Window to Next Screen
 
 [mediacontrol]
 _k_friendly_name=Media Controller
