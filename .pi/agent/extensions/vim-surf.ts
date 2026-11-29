@@ -51,9 +51,6 @@ const SETTINGS_FILE = "settings.json";
 /** Key that opens the reader when the settings say nothing. */
 export const DEFAULT_OPEN = "alt+a";
 
-// ---------------------------------------------------------------------------
-// Text: word and paragraph motions, literal smartcase search
-
 interface Pos {
   row: number;
   col: number;
@@ -314,9 +311,6 @@ export function fileAt(line: string, col: number): FileRef | null {
   return parts[2] === undefined ? { path } : { path, line: Number(parts[2]) };
 }
 
-// ---------------------------------------------------------------------------
-// Keys: terminal input to tokens, settings to actions
-
 /** Everything the reader can do. Settings name these ids directly. */
 type Action =
   | "down"
@@ -349,6 +343,7 @@ type Action =
   | "yankCode"
   | "openUrl"
   | "openFile"
+  | "expand"
   | "close"
   | "cancel";
 
@@ -384,6 +379,7 @@ const ACTIONS: readonly Action[] = [
   "yankCode",
   "openUrl",
   "openFile",
+  "expand",
   "close",
   "cancel",
 ];
@@ -420,6 +416,7 @@ export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
   yankCode: ["y."],
   openUrl: ["gx"],
   openFile: ["gf", "]f"],
+  expand: ["ctrl+o"],
   close: ["i"],
   cancel: ["escape"],
 };
@@ -653,9 +650,6 @@ export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
     : [];
 }
 
-// ---------------------------------------------------------------------------
-// Settings
-
 interface Config {
   /** Key ids registered with Pi to open the reader; empty leaves only `/surf`. */
   readonly open: readonly string[];
@@ -720,9 +714,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// ---------------------------------------------------------------------------
-// State machine: pure, no I/O, side effects come back as data
-
 type Mode = "normal" | "search" | "visual" | "visual-line";
 
 type OpenTarget =
@@ -733,6 +724,7 @@ type Effect =
   | { type: "close" }
   | { type: "copy"; text: string }
   | { type: "notice"; text: string }
+  | { type: "expand" }
   | OpenTarget;
 
 interface State {
@@ -825,6 +817,14 @@ export function setLines(
   });
 }
 
+/** Put the cursor on the start of `row`, clamped to the buffer. */
+export function jumpTo(state: State, row: number): State {
+  return move(state, {
+    row: clamp(Math.floor(row), 0, lastRow(state)),
+    col: 0,
+  });
+}
+
 export function setHeight(state: State, height: number): State {
   return scroll({ ...state, height: Math.max(1, Math.floor(height)) });
 }
@@ -885,10 +885,10 @@ export function handleKey(
   if (resolution.action === undefined) {
     return { state: { ...state, pending: resolution.pending } };
   }
-  return run({ ...state, pending: [] }, resolution.action);
+  return runAction({ ...state, pending: [] }, resolution.action);
 }
 
-function run(state: State, action: Action): HandleResult {
+export function runAction(state: State, action: Action): HandleResult {
   switch (action) {
     case "close":
       return { state, effect: { type: "close" } };
@@ -932,6 +932,11 @@ function run(state: State, action: Action): HandleResult {
         ? { state, effect: { type: "notice", text: "No URL under cursor" } }
         : { state, effect: { type: "open-url", url } };
     }
+    case "expand":
+      // Expanding collapses rows under the selection, so it only acts outside one.
+      return state.mode === "normal"
+        ? { state, effect: { type: "expand" } }
+        : { state };
     case "openFile": {
       const ref = fileAt(state.lines[state.cursor.row] ?? "", state.cursor.col);
       if (ref === null) {
@@ -1091,9 +1096,6 @@ function move(state: State, pos: Pos & { want?: number }): State {
   return scroll({ ...next, following: next.cursor.row === lastRow(next) });
 }
 
-// ---------------------------------------------------------------------------
-// Selection
-
 interface Bounds {
   start: Pos;
   end: Pos;
@@ -1146,9 +1148,6 @@ function yankSelection(state: State): HandleResult {
     : bounds.start;
   return { state: move(done, cursor), effect: { type: "copy", text } };
 }
-
-// ---------------------------------------------------------------------------
-// Search input
 
 function handleSearchKey(state: State, token: string): HandleResult {
   const leave = (current: State): State => ({
@@ -1203,9 +1202,6 @@ function runSearch(
   return { state: move(state, hit) };
 }
 
-// ---------------------------------------------------------------------------
-// Buffer helpers
-
 const clamp = (n: number, low: number, high: number): number =>
   Math.max(low, Math.min(high, n));
 
@@ -1235,9 +1231,6 @@ function scroll(state: State): State {
     top = state.cursor.row - state.height + 1;
   return clampTop({ ...state, top });
 }
-
-// ---------------------------------------------------------------------------
-// The chat's rendered content
 
 interface ChatTranscript {
   lines: string[];
@@ -1349,9 +1342,6 @@ export function toggleBlock(
   block.setExpanded(next);
   return next ? "expanded" : "collapsed";
 }
-
-// ---------------------------------------------------------------------------
-// Painting
 
 interface PaintStyle {
   cursor(text: string): string;
@@ -1468,9 +1458,6 @@ export function paintRows(
   return rows;
 }
 
-// ---------------------------------------------------------------------------
-// The overlay component
-
 interface SurfDeps {
   rows(): number;
   columns(): number;
@@ -1480,6 +1467,10 @@ interface SurfDeps {
   normalize(data: string): string[];
   copy(text: string): Promise<void>;
   open(target: OpenTarget): Promise<void>;
+  /** Toggle the chat block at `child`, or report that it cannot be toggled. */
+  toggleBlock(child: number | undefined): "expanded" | "collapsed" | null;
+  /** Toggle every tool output, Pi's own ctrl+o; returns the status text. */
+  toggleAll(): string;
   notify(text: string, level: "info" | "warning" | "error"): void;
   requestRender(): void;
   close(): void;
@@ -1490,6 +1481,10 @@ export class SurfView implements Component {
   /** Wheel events come here instead of scrolling the chat underneath. */
   readonly capturesViewportInput = true;
   private state: State;
+  /** Chat child index per transcript row, from the last read. */
+  private child: number[] = [];
+  /** Block whose first row the cursor returns to after the next read. */
+  private keepChild: number | null = null;
   private readonly deps: SurfDeps;
   private readonly style: PaintStyle;
 
@@ -1501,11 +1496,20 @@ export class SurfView implements Component {
 
   handleInput(data: string): void {
     for (const token of this.deps.normalize(data)) {
-      const result = handleKey(this.state, token, this.deps.keymap);
-      this.state = result.state;
-      if (result.effect) this.apply(result.effect);
+      this.dispatch(handleKey(this.state, token, this.deps.keymap));
     }
     this.deps.requestRender();
+  }
+
+  /** Run one action, as if its key had been pressed. */
+  perform(action: Action): void {
+    this.dispatch(runAction(this.state, action));
+    this.deps.requestRender();
+  }
+
+  private dispatch(result: HandleResult): void {
+    this.state = result.state;
+    if (result.effect) this.apply(result.effect);
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -1550,10 +1554,11 @@ export class SurfView implements Component {
    */
   private read(width: number, height: number): State {
     const transcript = this.transcript(width);
+    this.child = transcript?.child ?? [];
     const lines = transcript?.lines ?? [
       "(Pi's chat layout is unknown to vim-surf)",
     ];
-    const next = this.state
+    let next = this.state
       ? setLines(
           this.state,
           lines,
@@ -1565,6 +1570,12 @@ export class SurfView implements Component {
           userMessages: transcript?.user,
           height,
         });
+    // A toggled block keeps the cursor on its first row, wherever it moved.
+    if (this.keepChild !== null) {
+      const row = this.child.indexOf(this.keepChild);
+      this.keepChild = null;
+      if (row >= 0) next = jumpTo(next, row);
+    }
     return setHeight(next, height);
   }
 
@@ -1583,6 +1594,9 @@ export class SurfView implements Component {
       case "notice":
         this.deps.notify(effect.text, "warning");
         return;
+      case "expand":
+        this.expand();
+        return;
       case "copy":
         void this.deps
           .copy(effect.text)
@@ -1597,14 +1611,27 @@ export class SurfView implements Component {
     }
   }
 
+  /** ctrl+o: the block under the cursor, or every tool output when the row has no block. */
+  private expand(): void {
+    const child = this.child[this.state.cursor.row];
+    const result = this.deps.toggleBlock(child);
+    if (result === null) {
+      this.deps.notify(this.deps.toggleAll(), "info");
+      return;
+    }
+    this.keepChild = child ?? null;
+    this.deps.notify(
+      result === "expanded" ? "Expanded block" : "Collapsed block",
+      "info",
+    );
+    this.deps.requestRender();
+  }
+
   private fail(prefix: string, error: unknown): void {
     const reason = error instanceof Error ? error.message : String(error);
     this.deps.notify(`${prefix}: ${reason}`, "error");
   }
 }
-
-// ---------------------------------------------------------------------------
-// Opening URLs and files
 
 /** Detached desktop opener; resolves once the process has started. */
 function launch(command: string, args: string[]): Promise<void> {
@@ -1676,9 +1703,6 @@ async function openTarget(target: OpenTarget, deps: OpenDeps): Promise<void> {
   await launch(app.command, [...app.args, path]);
 }
 
-// ---------------------------------------------------------------------------
-// Extension entry
-
 const KEY_OPTIONS: KeyOptions = {
   parseKey,
   decodePrintable: decodeKittyPrintable,
@@ -1710,6 +1734,19 @@ export default function vimSurf(pi: ExtensionAPI): void {
           copy: (text) => copyToClipboard(text),
           open: (target) =>
             openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
+          toggleBlock: (child) => {
+            const chat = findChat(tui);
+            return child === undefined || chat === undefined
+              ? null
+              : toggleBlock(chat, child);
+          },
+          toggleAll: () => {
+            const expanded = !ctx.ui.getToolsExpanded();
+            ctx.ui.setToolsExpanded(expanded);
+            return expanded
+              ? "All tool output expanded"
+              : "All tool output collapsed";
+          },
           notify: (text, level) => ctx.ui.notify(text, level),
           requestRender: () => tui.requestRender(),
           close: () => {

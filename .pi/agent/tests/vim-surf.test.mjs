@@ -23,6 +23,7 @@ import {
   readChat,
   readConfig,
   resolveKeys,
+  runAction,
   SurfView,
   scrollBy,
   setHeight,
@@ -36,19 +37,6 @@ import {
 } from "../extensions/vim-surf.ts";
 
 const keymap = compileKeys();
-
-/**
- * Press key tokens in order.
- *
- * @param state - Reader state to start from.
- * @param tokens - Key tokens, as `normalizeKey` would produce them.
- */
-function press(state, ...tokens) {
-  return tokens.reduce(
-    (current, token) => handleKey(current, token, keymap).state,
-    state,
-  );
-}
 
 const lines = ["hello there", "answer one here", "", "question two", "tail"];
 const lineMeta = [0, 1, 1, 2, 2];
@@ -379,6 +367,37 @@ describe("config", () => {
 });
 
 describe("core", () => {
+  /**
+   * Run actions in order, as their keys would.
+   *
+   * @param state - Reader state to start from.
+   * @param actions - Action ids from the keymap.
+   */
+  const run = (state, ...actions) =>
+    actions.reduce(
+      (current, action) => runAction(current, action).state,
+      state,
+    );
+
+  /**
+   * Type text into the search prompt, one character per key.
+   *
+   * @param state - State of a reader in search mode.
+   * @param text - Characters to type.
+   */
+  const type = (state, text) =>
+    [...text].reduce(
+      (current, char) => handleKey(current, char, keymap).state,
+      state,
+    );
+
+  /** Open the search prompt with the action, then type the query into it. */
+  const find = (state, text, forward = true) =>
+    type(run(state, forward ? "search" : "searchBack"), text);
+
+  /** Enter in the search prompt runs the query. */
+  const enter = (state) => handleKey(state, "enter", keymap).state;
+
   test("opens on the last row and follows live output", () => {
     const state = open();
     assert.equal(state.cursor.row, 4);
@@ -386,89 +405,156 @@ describe("core", () => {
     assert.equal(state.following, true);
   });
 
-  test("j and k move by a row and remember the column", () => {
-    const state = press(open(5), "g", "g", "l", "l", "l", "l", "l");
+  test("down and up move by a row and remember the column", () => {
+    const state = run(
+      open(5),
+      "fileStart",
+      "right",
+      "right",
+      "right",
+      "right",
+      "right",
+    );
     assert.deepEqual(state.cursor, { row: 0, col: 5 });
-    const down = press(state, "j");
-    assert.deepEqual(down.cursor, { row: 1, col: 5 });
-    const clamped = press(down, "j");
-    assert.deepEqual(clamped.cursor, { row: 2, col: 0 });
-    assert.deepEqual(press(clamped, "k").cursor, { row: 1, col: 5 });
+    const down = run(state, "down");
+    assert.deepEqual(
+      down.cursor,
+      { row: 1, col: 5 },
+      "same column on a long row",
+    );
+    const clamped = run(down, "down");
+    assert.deepEqual(
+      clamped.cursor,
+      { row: 2, col: 0 },
+      "an empty row clamps the column",
+    );
+    assert.deepEqual(
+      run(clamped, "up").cursor,
+      { row: 1, col: 5 },
+      "up restores the wanted column",
+    );
   });
 
-  test("h, l, 0 and $ stay on the row", () => {
+  test("left, right, lineStart and lineEnd stay on the row", () => {
     const state = open(2);
-    assert.deepEqual(press(state, "0").cursor, { row: 4, col: 0 });
-    assert.deepEqual(press(state, "0", "l", "l").cursor, { row: 4, col: 2 });
-    assert.deepEqual(press(state, "0", "h").cursor, { row: 4, col: 0 });
-    assert.deepEqual(press(state, "$").cursor, { row: 4, col: 3 });
-    assert.deepEqual(press(state, "$", "l").cursor, { row: 4, col: 3 });
+    assert.deepEqual(run(state, "lineStart").cursor, { row: 4, col: 0 });
+    assert.deepEqual(run(state, "lineStart", "right", "right").cursor, {
+      row: 4,
+      col: 2,
+    });
+    assert.deepEqual(run(state, "lineStart", "left").cursor, {
+      row: 4,
+      col: 0,
+    });
+    assert.deepEqual(run(state, "lineEnd").cursor, { row: 4, col: 3 });
+    assert.deepEqual(run(state, "lineEnd", "right").cursor, { row: 4, col: 3 });
   });
 
-  test("w, b and e walk words", () => {
-    const top = press(open(), "g", "g");
-    assert.deepEqual(press(top, "w").cursor, { row: 0, col: 6 });
-    assert.deepEqual(press(top, "w", "w").cursor, { row: 1, col: 0 });
-    assert.deepEqual(press(top, "e").cursor, { row: 0, col: 4 });
-    assert.deepEqual(press(top, "w", "w", "b").cursor, { row: 0, col: 6 });
-    assert.deepEqual(press(top, "w", "b").cursor, { row: 0, col: 0 });
+  test("wordNext, wordPrev and wordEnd walk words", () => {
+    const top = run(open(), "fileStart");
+    assert.deepEqual(run(top, "wordNext").cursor, { row: 0, col: 6 });
+    assert.deepEqual(run(top, "wordNext", "wordNext").cursor, {
+      row: 1,
+      col: 0,
+    });
+    assert.deepEqual(run(top, "wordEnd").cursor, { row: 0, col: 4 });
+    assert.deepEqual(run(top, "wordNext", "wordNext", "wordPrev").cursor, {
+      row: 0,
+      col: 6,
+    });
+    assert.deepEqual(run(top, "wordNext", "wordPrev").cursor, {
+      row: 0,
+      col: 0,
+    });
   });
 
-  test("gg goes to the top and G to the last row, following again", () => {
-    const top = press(open(), "g", "g");
+  test("fileStart goes to the top and fileEnd to the last row, following again", () => {
+    const top = run(open(), "fileStart");
     assert.deepEqual(top.cursor, { row: 0, col: 0 });
     assert.equal(top.following, false);
-    const bottom = press(top, "G");
+    const bottom = run(top, "fileEnd");
     assert.deepEqual(bottom.cursor, { row: 4, col: 0 });
     assert.equal(bottom.following, true);
   });
 
-  test("ctrl+d and ctrl+u move by half a page", () => {
+  test("halfDown and halfUp move by half a page", () => {
     const long = Array.from({ length: 30 }, (_, index) => `line ${index}`);
     const state = createState(long, { height: 10, follow: false });
     assert.deepEqual([state.cursor.row, state.top], [0, 0]);
-    const down = press(state, "ctrl+d");
+    const down = run(state, "halfDown");
     assert.deepEqual([down.cursor.row, down.top], [5, 5]);
-    const up = press(down, "ctrl+u");
+    const up = run(down, "halfUp");
     assert.deepEqual([up.cursor.row, up.top], [0, 0]);
-    assert.equal(press(state, "ctrl+u").cursor.row, 0);
+    assert.equal(run(state, "halfUp").cursor.row, 0);
   });
 
-  test("} and { jump between the blank rows that separate blocks", () => {
-    const top = press(open(5), "g", "g");
-    assert.deepEqual(press(top, "}").cursor, { row: 2, col: 0 });
-    assert.deepEqual(press(top, "}", "}").cursor, { row: 4, col: 0 });
-    assert.deepEqual(press(top, "}", "}", "{").cursor, { row: 2, col: 0 });
-    assert.deepEqual(press(top, "{").cursor, { row: 0, col: 0 });
-  });
-
-  test("]] and [[ move between the messages the user sent", () => {
-    const top = press(open(), "g", "g");
-    assert.deepEqual(press(top, "]").cursor, { row: 0, col: 0 });
-    assert.deepEqual(press(top, "]", "]").cursor, { row: 3, col: 0 });
-    assert.deepEqual(press(top, "]", "]", "]", "]").cursor, { row: 4, col: 0 });
-    assert.deepEqual(press(top, "]", "]", "[", "[").cursor, { row: 0, col: 0 });
-    assert.deepEqual(press(top, "[", "[").cursor, { row: 0, col: 0 });
-  });
-
-  test("i closes, and Esc closes too after cancelling held keys", () => {
-    assert.deepEqual(handleKey(open(), "i", keymap).effect, { type: "close" });
-    assert.deepEqual(handleKey(open(), "escape", keymap).effect, {
-      type: "close",
+  test("paragraphNext and paragraphPrev jump between the blank rows", () => {
+    const top = run(open(5), "fileStart");
+    assert.deepEqual(run(top, "paragraphNext").cursor, { row: 2, col: 0 });
+    assert.deepEqual(run(top, "paragraphNext", "paragraphNext").cursor, {
+      row: 4,
+      col: 0,
     });
+    assert.deepEqual(
+      run(top, "paragraphNext", "paragraphNext", "paragraphPrev").cursor,
+      { row: 2, col: 0 },
+    );
+    assert.deepEqual(run(top, "paragraphPrev").cursor, { row: 0, col: 0 });
+  });
+
+  test("messageNext and messagePrev move between the messages the user sent", () => {
+    const top = run(open(), "fileStart");
+    assert.deepEqual(run(top, "messageNext").cursor, { row: 3, col: 0 });
+    assert.deepEqual(
+      run(top, "messageNext", "messageNext").cursor,
+      { row: 4, col: 0 },
+      "past the last one: the end",
+    );
+    assert.deepEqual(
+      run(top, "messageNext", "messageNext", "messagePrev").cursor,
+      { row: 3, col: 0 },
+    );
+    assert.deepEqual(
+      run(top, "messagePrev").cursor,
+      { row: 0, col: 0 },
+      "before the first one stays",
+    );
+  });
+
+  test("close closes; cancel closes outside a selection and clears it inside", () => {
+    assert.deepEqual(runAction(open(), "close").effect, { type: "close" });
+    assert.deepEqual(runAction(open(), "cancel").effect, { type: "close" });
+    const selected = run(open(), "select");
+    const cancelled = runAction(selected, "cancel");
+    assert.equal(cancelled.effect, undefined);
+    assert.equal(cancelled.state.mode, "normal");
+    assert.equal(cancelled.state.anchor, null);
+    assert.deepEqual(runAction(selected, "close").effect, { type: "close" });
+  });
+
+  test("a held sequence is dropped when the next action starts over", () => {
     const held = handleKey(open(), "g", keymap).state;
-    assert.equal(held.pending.length, 1);
-    assert.deepEqual(handleKey(held, "escape", keymap).effect, {
-      type: "close",
+    assert.deepEqual(held.pending, ["g"]);
+    assert.deepEqual(handleKey(held, "g", keymap).state.cursor, {
+      row: 0,
+      col: 0,
+    });
+    assert.deepEqual(handleKey(held, "k", keymap).state.cursor, {
+      row: 3,
+      col: 0,
     });
   });
 
   test("the wheel scrolls without moving a visible cursor, and follows at the end", () => {
-    const state = press(open(3), "g", "g", "j", "j");
+    const state = run(open(3), "fileStart", "down", "down");
     assert.deepEqual([state.cursor.row, state.top], [2, 0]);
     const scrolled = scrollBy(state, 1);
     assert.equal(scrolled.top, 1);
-    assert.equal(scrolled.cursor.row, 2);
+    assert.equal(
+      scrolled.cursor.row,
+      2,
+      "the cursor is still visible: it stays",
+    );
     assert.equal(scrolled.following, false);
     const end = scrollBy(scrolled, 10);
     assert.equal(end.cursor.row, 4);
@@ -485,7 +571,7 @@ describe("core", () => {
     );
     assert.deepEqual(following.cursor, { row: 5, col: 0 });
     assert.equal(following.following, true);
-    const scrolled = press(open(2), "g", "g");
+    const scrolled = run(open(2), "fileStart");
     const kept = setLines(
       scrolled,
       [...lines, "new tail"],
@@ -498,7 +584,7 @@ describe("core", () => {
   });
 
   test("the slice marks the cursor row and reports the buffer size", () => {
-    const slice = visibleSlice(press(open(2), "g", "g"));
+    const slice = visibleSlice(run(open(2), "fileStart"));
     assert.equal(slice.top, 0);
     assert.equal(slice.total, 5);
     assert.deepEqual(
@@ -510,77 +596,123 @@ describe("core", () => {
     );
   });
 
-  test("v selects characters and y copies them, leaving the cursor at the start", () => {
-    const state = press(
+  test("search with enter jumps to the next match and keeps the query", () => {
+    const found = enter(find(run(open(5), "fileStart"), "tail"));
+    assert.equal(found.mode, "normal");
+    assert.equal(found.searchQuery, "tail");
+    assert.deepEqual(found.cursor, { row: 4, col: 0 });
+  });
+
+  test("cancel leaves search without moving", () => {
+    const typing = find(run(open(5), "fileStart"), "tail");
+    assert.equal(typing.mode, "search");
+    assert.equal(typing.searchInput, "tail");
+    const left = handleKey(typing, "escape", keymap).state;
+    assert.equal(left.mode, "normal");
+    assert.equal(left.searchInput, "");
+    assert.deepEqual(left.cursor, { row: 0, col: 0 });
+  });
+
+  test("searchNext and searchPrev repeat the search and wrap around", () => {
+    const buffer = ["alpha beta", "gamma alpha"];
+    const start = createState(buffer, { height: 2 });
+    const found = enter(find(start, "alpha"));
+    assert.deepEqual(
+      found.cursor,
+      { row: 1, col: 6 },
+      "the next match, not the one under the cursor",
+    );
+    assert.deepEqual(
+      run(found, "searchNext").cursor,
+      { row: 0, col: 0 },
+      "wraps to the top",
+    );
+    assert.deepEqual(run(found, "searchNext", "searchNext").cursor, {
+      row: 1,
+      col: 6,
+    });
+    assert.deepEqual(
+      run(found, "searchPrev").cursor,
+      { row: 0, col: 0 },
+      "searchPrev goes the other way",
+    );
+    assert.deepEqual(run(found, "searchPrev", "searchPrev").cursor, {
+      row: 1,
+      col: 6,
+    });
+  });
+
+  test("an uppercase query is case-sensitive", () => {
+    const state = enter(find(run(open(5), "fileStart"), "HELLO", false));
+    assert.equal(state.searchQuery, "HELLO");
+    assert.deepEqual(state.cursor, { row: 0, col: 0 });
+    assert.deepEqual(run(state, "searchNext").cursor, { row: 0, col: 0 });
+  });
+
+  test("select extends a characterwise selection and yank copies it", () => {
+    const state = run(
       createState(["alpha beta"], { height: 2 }),
-      "v",
-      "l",
-      "l",
+      "select",
+      "right",
+      "right",
     );
     assert.equal(state.mode, "visual");
-    const copied = handleKey(state, "y", keymap);
+    const copied = runAction(state, "yank");
     assert.deepEqual(copied.effect, { type: "copy", text: "alp" });
     assert.equal(copied.state.mode, "normal");
     assert.equal(copied.state.anchor, null);
     assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
   });
 
-  test("V copies whole rows", () => {
-    const state = press(
+  test("selectLine copies whole rows", () => {
+    const state = run(
       createState(["one", "two", "three"], { height: 3, follow: false }),
-      "V",
-      "j",
+      "selectLine",
+      "down",
     );
-    const copied = handleKey(state, "y", keymap);
+    const copied = runAction(state, "yank");
     assert.deepEqual(copied.effect, { type: "copy", text: "one\ntwo" });
     assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
   });
 
-  test("Y copies to the end of the row and yy the whole row", () => {
-    const state = press(createState(["alpha beta"], { height: 2 }), "l", "l");
-    assert.deepEqual(handleKey(state, "Y", keymap).effect, {
+  test("yankToEnd copies to the end of the row and yankLine the whole row", () => {
+    const state = run(
+      createState(["alpha beta"], { height: 2 }),
+      "right",
+      "right",
+    );
+    assert.deepEqual(runAction(state, "yankToEnd").effect, {
       type: "copy",
       text: "pha beta",
     });
-    const half = handleKey(state, "y", keymap).state;
-    assert.deepEqual(half.pending, ["y"], "y waits for yy");
-    assert.deepEqual(handleKey(half, "y", keymap).effect, {
+    assert.deepEqual(runAction(state, "yankLine").effect, {
       type: "copy",
       text: "alpha beta",
     });
   });
 
-  test("o swaps the two ends of the selection", () => {
-    const state = press(
+  test("swapEnds swaps the two ends of the selection", () => {
+    const state = run(
       createState(["alpha beta"], { height: 2 }),
-      "v",
-      "l",
-      "l",
+      "select",
+      "right",
+      "right",
     );
-    const swapped = press(state, "o");
+    const swapped = run(state, "swapEnds");
     assert.deepEqual(swapped.cursor, { row: 0, col: 0 });
     assert.deepEqual(swapped.anchor, { row: 0, col: 2 });
-    assert.deepEqual(handleKey(swapped, "y", keymap).effect, {
+    assert.deepEqual(runAction(swapped, "yank").effect, {
       type: "copy",
       text: "alp",
     });
-    assert.deepEqual(press(state, "O").cursor, { row: 0, col: 0 });
-  });
-
-  test("Esc leaves the selection without closing; i still closes", () => {
-    const state = press(createState(["a"], { height: 2 }), "v");
-    const left = handleKey(state, "escape", keymap);
-    assert.equal(left.effect, undefined);
-    assert.equal(left.state.mode, "normal");
-    assert.deepEqual(handleKey(state, "i", keymap).effect, { type: "close" });
   });
 
   test("the slice carries the selected columns of every row", () => {
-    const state = press(
+    const state = run(
       createState(["abc", "def"], { height: 3, follow: false }),
-      "v",
-      "j",
-      "l",
+      "select",
+      "down",
+      "right",
     );
     assert.deepEqual(
       visibleSlice(state).rows.map((row) => row.selection),
@@ -591,99 +723,57 @@ describe("core", () => {
     );
   });
 
-  test("y. copies the code block under the cursor, or says there is none", () => {
+  test("yankCode copies the code block under the cursor, or says there is none", () => {
     const buffer = ["```js", "let a = 1;", "```", "text"];
     const state = createState(buffer, { height: 4, follow: false });
-    const inside = press(state, "j");
-    assert.deepEqual(handleKey(press(inside, "y"), ".", keymap).effect, {
+    assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
       type: "copy",
       text: "let a = 1;",
     });
-    const outside = press(state, "j", "j", "j");
-    assert.deepEqual(handleKey(press(outside, "y"), ".", keymap).effect, {
-      type: "notice",
-      text: "No code block",
-    });
+    assert.deepEqual(
+      runAction(run(state, "down", "down", "down"), "yankCode").effect,
+      {
+        type: "notice",
+        text: "No code block",
+      },
+    );
   });
 
-  test("gx opens the URL under the cursor, and says when there is none", () => {
+  test("openUrl opens the URL under the cursor, and says when there is none", () => {
     const state = createState(["see https://example.com/x now"], { height: 2 });
-    const onUrl = press(state, "l", "l", "l", "l");
-    assert.deepEqual(handleKey(press(onUrl, "g"), "x", keymap).effect, {
+    const onUrl = run(state, "right", "right", "right", "right");
+    assert.deepEqual(runAction(onUrl, "openUrl").effect, {
       type: "open-url",
       url: "https://example.com/x",
     });
-    assert.deepEqual(handleKey(press(state, "0", "g"), "x", keymap).effect, {
+    assert.deepEqual(runAction(run(state, "lineStart"), "openUrl").effect, {
       type: "notice",
       text: "No URL under cursor",
     });
   });
 
-  test("gf and ]f open the file under the cursor at its line", () => {
-    const state = createState(["at src/core.ts:42 here"], { height: 2 });
-    const hit = press(state, "l", "l", "l");
-    const expected = { type: "open-file", path: "src/core.ts", line: 42 };
-    assert.deepEqual(handleKey(press(hit, "g"), "f", keymap).effect, expected);
-    assert.deepEqual(handleKey(press(hit, "]"), "f", keymap).effect, expected);
-    assert.deepEqual(handleKey(press(state, "0", "g"), "f", keymap).effect, {
+  test("openFile opens the file under the cursor at its line", () => {
+    const state = run(
+      createState(["at src/core.ts:42 here"], { height: 2 }),
+      "right",
+      "right",
+      "right",
+    );
+    assert.deepEqual(runAction(state, "openFile").effect, {
+      type: "open-file",
+      path: "src/core.ts",
+      line: 42,
+    });
+    assert.deepEqual(runAction(run(state, "lineStart"), "openFile").effect, {
       type: "notice",
       text: "No file under cursor",
     });
   });
 
-  test("Esc leaves search without moving; enter jumps to the first match", () => {
-    const top = press(open(5), "g", "g");
-    const typing = press(top, "/", "t", "a", "i", "l");
-    assert.equal(typing.mode, "search");
-    assert.equal(typing.searchInput, "tail");
-    const left = press(typing, "escape");
-    assert.equal(left.mode, "normal");
-    assert.deepEqual(left.cursor, { row: 0, col: 0 });
-    const found = press(typing, "enter");
-    assert.equal(found.mode, "normal");
-    assert.equal(found.searchQuery, "tail");
-    assert.deepEqual(found.cursor, { row: 4, col: 0 });
-  });
-
-  test("n and N repeat the search in both directions and wrap around", () => {
-    const buffer = ["alpha beta", "gamma alpha"];
-    const start = createState(buffer, { height: 2 });
-    const found = press(start, "/", "a", "l", "p", "h", "a", "enter");
-    assert.deepEqual(
-      found.cursor,
-      { row: 1, col: 6 },
-      "the next match, not the one under the cursor",
-    );
-    assert.deepEqual(
-      press(found, "n").cursor,
-      { row: 0, col: 0 },
-      "wraps to the top",
-    );
-    assert.deepEqual(press(found, "n", "n").cursor, { row: 1, col: 6 });
-    assert.deepEqual(
-      press(found, "N").cursor,
-      { row: 0, col: 0 },
-      "N goes the other way",
-    );
-    assert.deepEqual(press(found, "N", "N").cursor, { row: 1, col: 6 });
-  });
-
-  test("an uppercase query is case-sensitive", () => {
-    const state = press(
-      open(5),
-      "g",
-      "g",
-      "?",
-      "H",
-      "E",
-      "L",
-      "L",
-      "O",
-      "enter",
-    );
-    assert.deepEqual(state.cursor, { row: 0, col: 0 });
-    assert.deepEqual(state.searchQuery, "HELLO");
-    assert.deepEqual(press(state, "n").cursor, { row: 0, col: 0 });
+  test("expand asks to toggle a block, outside a visual mode only", () => {
+    const state = open();
+    assert.deepEqual(runAction(state, "expand").effect, { type: "expand" });
+    assert.equal(runAction(run(state, "select"), "expand").effect, undefined);
   });
 });
 
@@ -861,6 +951,7 @@ describe("view", () => {
    * Mount the overlay on a fake chat.
    *
    * @param rendered - Lines of one chat block.
+   * @param overrides - Dependencies to replace, such as the clipboard.
    */
   function mount(rendered, overrides = {}) {
     const chat = { render: () => [], children: [block(rendered)] };
@@ -872,6 +963,9 @@ describe("view", () => {
       keymap,
       normalize: (data) => normalizeKey(data),
       copy: async () => {},
+      open: async () => {},
+      toggleBlock: () => null,
+      toggleAll: () => "All tool output toggled",
       notify: () => {},
       requestRender: () => {},
       close: () => closed.push(true),
@@ -896,21 +990,24 @@ describe("view", () => {
     assert.equal(rows[2].trim(), "");
   });
 
-  test("keys move the cursor and close the overlay", () => {
+  test("actions move the cursor and close the overlay", () => {
     const { view, closed } = mount(["one", "two"]);
-    view.handleInput("k");
+    view.perform("up");
     assert.match(view.render(20)[0], /\x1b\[7mo\x1b\[27mne/);
-    view.handleInput("i");
+    view.perform("close");
     assert.equal(closed.length, 1);
   });
 
-  test("y copies the selection through the clipboard", async () => {
+  test("yank copies the selection through the clipboard", async () => {
     const copied = [];
     const { view } = mount(["alpha"], {
       copy: async (text) => copied.push(text),
     });
-    view.handleInput("vlly");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    view.perform("select");
+    view.perform("right");
+    view.perform("right");
+    view.perform("yank");
+    await tick();
     assert.deepEqual(copied, ["alp"]);
   });
 
@@ -922,19 +1019,19 @@ describe("view", () => {
       },
       notify: (text, level) => notices.push([text, level]),
     });
-    view.handleInput("vlly");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    view.perform("yankLine");
+    await tick();
     assert.deepEqual(notices, [["Copy failed: no clipboard", "error"]]);
   });
 
-  test("gx hands the URL to the opener, and a failure is reported", async () => {
+  test("openUrl hands the URL to the opener, and a failure is reported", async () => {
     const opened = [];
     const notices = [];
     const { view } = mount(["https://example.com/x"], {
       open: async (target) => opened.push(target),
       notify: (text, level) => notices.push([text, level]),
     });
-    view.handleInput("gx");
+    view.perform("openUrl");
     await tick();
     assert.deepEqual(opened, [
       { type: "open-url", url: "https://example.com/x" },
@@ -947,23 +1044,71 @@ describe("view", () => {
       },
       notify: (text, level) => notices.push([text, level]),
     });
-    failing.view.handleInput("gx");
+    failing.view.perform("openUrl");
     await tick();
     assert.deepEqual(notices, [["Open failed: no browser", "error"]]);
   });
 
-  test("a key with no target warns instead of doing nothing", () => {
+  test("an action with no target warns instead of doing nothing", () => {
     const notices = [];
     const { view } = mount(["nothing here"], {
       notify: (text, level) => notices.push([text, level]),
     });
-    view.handleInput("y.");
+    view.perform("yankCode");
     assert.deepEqual(notices, [["No code block", "warning"]]);
   });
 
-  test("the search prompt takes the last row while typing", () => {
+  test("expand toggles the block under the cursor and keeps it on screen", () => {
+    let expanded = false;
+    const before = { render: () => ["a1", "a2"] };
+    const target = {
+      render: () => (expanded ? ["b1", "b2", "b3"] : ["b1", "b2"]),
+    };
+    const chat = { render: () => [], children: [before, target] };
+    const notices = [];
+    const view = new SurfView({
+      rows: () => 4,
+      columns: () => 20,
+      chat: () => chat,
+      keymap,
+      normalize: (data) => normalizeKey(data),
+      copy: async () => {},
+      open: async () => {},
+      toggleBlock: (child) => {
+        if (child !== 1) return null;
+        expanded = !expanded;
+        return expanded ? "expanded" : "collapsed";
+      },
+      toggleAll: () => "All tool output toggled",
+      notify: (text, level) => notices.push([text, level]),
+      requestRender: () => {},
+      close: () => {},
+    });
+    view.render(20);
+    view.perform("expand");
+    const rows = view.render(20);
+    assert.deepEqual(notices, [["Expanded block", "info"]]);
+    assert.match(
+      rows.join("\n"),
+      /\x1b\[7mb\x1b\[27m1/,
+      "the cursor sits on the block's first row",
+    );
+  });
+
+  test("expand without a block under the cursor toggles all tool output", () => {
+    const notices = [];
+    const { view } = mount(["a", "b"], {
+      toggleBlock: () => null,
+      toggleAll: () => "All tool output collapsed",
+      notify: (text, level) => notices.push([text, level]),
+    });
+    view.perform("expand");
+    assert.deepEqual(notices, [["All tool output collapsed", "info"]]);
+  });
+
+  test("typing shows the search prompt on the last row", () => {
     const { view } = mount(["one", "two", "one"]);
-    view.handleInput("/");
+    view.perform("search");
     view.handleInput("o");
     const rows = view.render(20);
     assert.equal(rows.length, 3, "two transcript rows and the prompt");
