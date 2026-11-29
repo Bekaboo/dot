@@ -8,3 +8,6 @@
 
 # Coding agent (qoder, claude code, etc.) personal preferences files
 *.local.md
+
+# Session file tmux-resurrect sources to restore an nvim pane
+Session.vim
