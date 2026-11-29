@@ -336,6 +336,7 @@ type Action =
   | "searchPrev"
   | "select"
   | "selectLine"
+  | "selectBlock"
   | "yank"
   | "yankLine"
   | "yankToEnd"
@@ -372,6 +373,7 @@ const ACTIONS: readonly Action[] = [
   "searchPrev",
   "select",
   "selectLine",
+  "selectBlock",
   "yank",
   "yankLine",
   "yankToEnd",
@@ -409,6 +411,7 @@ export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
   searchPrev: ["N"],
   select: ["v"],
   selectLine: ["V"],
+  selectBlock: ["ctrl+v"],
   yank: ["y"],
   yankLine: ["yy"],
   yankToEnd: ["Y"],
@@ -714,7 +717,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-type Mode = "normal" | "search" | "visual" | "visual-line";
+type Mode = "normal" | "search" | "visual" | "visual-line" | "visual-block";
 
 type OpenTarget =
   | { type: "open-url"; url: string }
@@ -865,6 +868,12 @@ export function visibleSlice(state: State): Slice {
 
 /** The selected columns of one row, end exclusive. Empty rows report one cell. */
 function selectionOnRow(text: string, row: number, bounds: Bounds): Range {
+  if (bounds.block) {
+    return {
+      start: Math.min(bounds.start.col, text.length),
+      end: Math.min(bounds.end.col + 1, text.length),
+    };
+  }
   if (bounds.linewise) return { start: 0, end: Math.max(1, text.length) };
   const start = row === bounds.start.row ? bounds.start.col : 0;
   const end = row === bounds.end.row ? bounds.end.col + 1 : text.length;
@@ -899,7 +908,8 @@ export function runAction(state: State, action: Action): HandleResult {
       return { state, effect: { type: "close" } };
     case "select":
     case "selectLine":
-      return select(state, action === "select" ? "visual" : "visual-line");
+    case "selectBlock":
+      return select(state, SELECT_MODES[action]);
     case "yank":
       return yankSelection(state);
     case "yankLine":
@@ -1097,10 +1107,20 @@ function move(state: State, pos: Pos & { want?: number }): State {
 }
 
 interface Bounds {
+  /** Top-left end of the selection. */
   start: Pos;
+  /** Bottom-right end of the selection. */
   end: Pos;
   linewise: boolean;
+  /** A rectangle between the two ends, not a run of characters. */
+  block: boolean;
 }
+
+const SELECT_MODES: Record<"select" | "selectLine" | "selectBlock", Mode> = {
+  select: "visual",
+  selectLine: "visual-line",
+  selectBlock: "visual-block",
+};
 
 /** Start a visual mode, or leave it when it is already on; the anchor stays put when switching between them. */
 function select(state: State, mode: Mode): HandleResult {
@@ -1113,10 +1133,24 @@ function select(state: State, mode: Mode): HandleResult {
 /** The selected range, ordered so `start` is the top-left end; null outside a visual mode. */
 function selectionBounds(state: State): Bounds | null {
   const mode = state.mode === "search" ? state.searchReturn : state.mode;
-  if ((mode !== "visual" && mode !== "visual-line") || state.anchor === null)
+  if (mode === "normal" || mode === "search" || state.anchor === null)
     return null;
   const anchor = state.anchor;
   const cursor = state.cursor;
+  if (mode === "visual-block") {
+    return {
+      start: {
+        row: Math.min(anchor.row, cursor.row),
+        col: Math.min(anchor.col, cursor.col),
+      },
+      end: {
+        row: Math.max(anchor.row, cursor.row),
+        col: Math.max(anchor.col, cursor.col),
+      },
+      linewise: false,
+      block: true,
+    };
+  }
   const anchorFirst =
     anchor.row < cursor.row ||
     (anchor.row === cursor.row && anchor.col <= cursor.col);
@@ -1124,6 +1158,7 @@ function selectionBounds(state: State): Bounds | null {
     start: anchorFirst ? anchor : cursor,
     end: anchorFirst ? cursor : anchor,
     linewise: mode === "visual-line",
+    block: false,
   };
 }
 
@@ -1133,16 +1168,26 @@ function yankSelection(state: State): HandleResult {
   const done: State = { ...state, mode: "normal", anchor: null };
   if (bounds === null) return { state: done };
   const rows = state.lines.slice(bounds.start.row, bounds.end.row + 1);
-  const text = bounds.linewise
-    ? rows.join("\n")
-    : rows
-        .map((line, index) => {
-          const row = bounds.start.row + index;
-          const from = row === bounds.start.row ? bounds.start.col : 0;
-          const to = row === bounds.end.row ? bounds.end.col + 1 : line.length;
-          return line.slice(from, to);
-        })
-        .join("\n");
+  const text = bounds.block
+    ? rows
+        .map((line) =>
+          line.slice(
+            Math.min(bounds.start.col, line.length),
+            Math.min(bounds.end.col + 1, line.length),
+          ),
+        )
+        .join("\n")
+    : bounds.linewise
+      ? rows.join("\n")
+      : rows
+          .map((line, index) => {
+            const row = bounds.start.row + index;
+            const from = row === bounds.start.row ? bounds.start.col : 0;
+            const to =
+              row === bounds.end.row ? bounds.end.col + 1 : line.length;
+            return line.slice(from, to);
+          })
+          .join("\n");
   const cursor = bounds.linewise
     ? { row: bounds.start.row, col: 0 }
     : bounds.start;

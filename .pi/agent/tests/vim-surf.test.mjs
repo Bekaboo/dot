@@ -707,6 +707,52 @@ describe("core", () => {
     });
   });
 
+  test("selectBlock selects a rectangle and yank copies each row's slice", () => {
+    const buffer = ["abcdef", "ghijkl", "mnopqr"];
+    const state = run(
+      createState(buffer, { height: 3, follow: false }),
+      "selectBlock",
+      "down",
+      "right",
+      "right",
+    );
+    assert.equal(state.mode, "visual-block");
+    assert.deepEqual(
+      visibleSlice(state).rows.map((row) => row.selection),
+      [{ start: 0, end: 3 }, { start: 0, end: 3 }, undefined],
+      "only the rows between the two ends are selected",
+    );
+    const copied = runAction(state, "yank");
+    assert.deepEqual(copied.effect, { type: "copy", text: "abc\nghi" });
+    assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
+  });
+
+  test("selectBlock clips each row to its own length", () => {
+    const state = run(
+      createState(["abcdef", "ghi", "jklmno"], { height: 3, follow: false }),
+      "right",
+      "selectBlock",
+      "down",
+      "down",
+      "right",
+      "right",
+      "right",
+    );
+    assert.deepEqual(
+      visibleSlice(state).rows.map((row) => row.selection),
+      [
+        { start: 1, end: 5 },
+        { start: 1, end: 3 },
+        { start: 1, end: 5 },
+      ],
+      "the short row keeps its own length",
+    );
+    assert.deepEqual(runAction(state, "yank").effect, {
+      type: "copy",
+      text: "bcde\nhi\nklmn",
+    });
+  });
+
   test("the slice carries the selected columns of every row", () => {
     const state = run(
       createState(["abc", "def"], { height: 3, follow: false }),
