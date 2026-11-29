@@ -1,0 +1,1348 @@
+/**
+ * Vim-style reader over the conversation.
+ *
+ * Pi has no read-only way to move through the whole conversation with vim keys,
+ * so this extension opens a full-screen overlay over the chat's own rendered
+ * content: motions, message jumps, search, visual yank, links, expandable tool
+ * output, live follow and the mouse wheel. Nothing is ever edited.
+ *
+ * Every key comes from `vimSurf.keys` in settings.json, one key id (`ctrl+d`),
+ * a vim-style sequence (`gg`, `]]`, `y.`) or a list of either per action. The
+ * shortcut that opens the reader is `vimSurf.open`; a bad value throws while Pi
+ * loads the extension, so a typo is visible instead of silent.
+ *
+ * The reader draws plain text: it renders the chat's own blocks at its own
+ * width, strips their colors and paints only the cursor, the selection and the
+ * search matches. Pi exposes no public path to the chat, so the transcript is
+ * reached through the private ScrollView that Pi's own footer uses.
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+  type ExtensionAPI,
+  type ExtensionContext,
+  getAgentDir,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  decodeKittyPrintable,
+  type KeyId,
+  parseKey,
+  stripTerminalSequences,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+
+/** Slash command that opens the reader, for hosts without the shortcut. */
+const COMMAND = "surf";
+
+const DESCRIPTION = "Read the conversation with vim keys";
+
+/** Full screen: the reader is a snapshot of the chat and hides the prompt until it closes. */
+const OVERLAY = {
+  width: "100%",
+  maxHeight: "100%",
+  margin: { top: 0, right: 0, bottom: 0, left: 0 },
+  anchor: "top-left",
+} as const;
+
+/** Settings object that holds the reader's configuration. */
+const SETTINGS_KEY = "vimSurf";
+
+const SETTINGS_FILE = "settings.json";
+
+/** Key that opens the reader when the settings say nothing. */
+export const DEFAULT_OPEN = "alt+a";
+
+// ---------------------------------------------------------------------------
+// Text: word and paragraph motions, literal smartcase search
+
+interface Pos {
+  row: number;
+  col: number;
+}
+
+interface Range {
+  start: number;
+  end: number;
+}
+
+/** 0 = whitespace or end of row, 1 = punctuation, 2 = word character ([A-Za-z0-9_]). */
+export function charClass(ch: string | undefined): number {
+  if (ch === undefined || /\s/.test(ch)) return 0;
+  return /\w/.test(ch) ? 2 : 1;
+}
+
+/** Every row has a virtual newline after its last character. */
+function nextPos(lines: readonly string[], pos: Pos): Pos | null {
+  if (pos.col < (lines[pos.row]?.length ?? 0)) {
+    return { row: pos.row, col: pos.col + 1 };
+  }
+  if (pos.row + 1 < lines.length) return { row: pos.row + 1, col: 0 };
+  return null;
+}
+
+function prevPos(lines: readonly string[], pos: Pos): Pos | null {
+  if (pos.col > 0) return { row: pos.row, col: pos.col - 1 };
+  if (pos.row > 0)
+    return { row: pos.row - 1, col: lines[pos.row - 1]?.length ?? 0 };
+  return null;
+}
+
+function lastPos(lines: readonly string[]): Pos {
+  const row = Math.max(0, lines.length - 1);
+  return { row, col: Math.max(0, (lines[row]?.length ?? 0) - 1) };
+}
+
+const classAt = (lines: readonly string[], pos: Pos): number =>
+  charClass(lines[pos.row]?.[pos.col]);
+
+const isEmptyRow = (lines: readonly string[], row: number): boolean =>
+  (lines[row] ?? "").length === 0;
+
+const isBlankRow = (lines: readonly string[], row: number): boolean =>
+  (lines[row] ?? "").trim() === "";
+
+/**
+ * Start of the next word. Empty rows are stops of their own, like vim's; from
+ * one the cursor moves on to the next word instead of staying put.
+ */
+export function wordForward(lines: readonly string[], cur: Pos): Pos {
+  let pos: Pos | null = cur;
+  const cls = classAt(lines, cur);
+  if (cls !== 0) {
+    while (pos !== null && classAt(lines, pos) === cls)
+      pos = nextPos(lines, pos);
+  } else if (isEmptyRow(lines, cur.row)) {
+    pos = nextPos(lines, cur);
+  }
+  for (;;) {
+    if (pos === null) return lastPos(lines);
+    if (isEmptyRow(lines, pos.row) || classAt(lines, pos) !== 0) return pos;
+    pos = nextPos(lines, pos);
+  }
+}
+
+/** Last character of the next word: the current word when the cursor sits inside it. */
+export function wordEnd(lines: readonly string[], cur: Pos): Pos {
+  let pos = nextPos(lines, cur);
+  if (pos === null) return cur;
+  while (pos !== null && classAt(lines, pos) === 0) pos = nextPos(lines, pos);
+  if (pos === null) return lastPos(lines);
+  const cls = classAt(lines, pos);
+  for (;;) {
+    const next = nextPos(lines, pos);
+    if (next === null || next.row !== pos.row || classAt(lines, next) !== cls) {
+      return pos;
+    }
+    pos = next;
+  }
+}
+
+/** Start of the word before the cursor, skipping the whitespace in between. */
+export function wordBackward(lines: readonly string[], cur: Pos): Pos {
+  let pos = prevPos(lines, cur);
+  while (
+    pos !== null &&
+    classAt(lines, pos) === 0 &&
+    !isEmptyRow(lines, pos.row)
+  ) {
+    pos = prevPos(lines, pos);
+  }
+  if (pos === null) return { row: 0, col: 0 };
+  if (isEmptyRow(lines, pos.row)) return { row: pos.row, col: 0 };
+  const cls = classAt(lines, pos);
+  for (;;) {
+    const prev = prevPos(lines, pos);
+    if (prev === null || prev.row !== pos.row || classAt(lines, prev) !== cls) {
+      return pos;
+    }
+    pos = prev;
+  }
+}
+
+/** `}`: the next blank row, which is what separates blocks in the chat; the last row when there is none. */
+export function paragraphForward(lines: readonly string[], cur: Pos): Pos {
+  for (let row = cur.row + 1; row < lines.length; row++) {
+    if (isBlankRow(lines, row)) return { row, col: 0 };
+  }
+  return { row: Math.max(0, lines.length - 1), col: 0 };
+}
+
+/** `{`: the previous blank row, or the first row. */
+export function paragraphBackward(lines: readonly string[], cur: Pos): Pos {
+  for (let row = cur.row - 1; row >= 0; row--) {
+    if (isBlankRow(lines, row)) return { row, col: 0 };
+  }
+  return { row: 0, col: 0 };
+}
+
+/** A query with an uppercase character is case-sensitive, vim's smartcase. */
+export function isCaseSensitive(query: string): boolean {
+  return query !== query.toLowerCase();
+}
+
+/** Every occurrence of `query` in `line`, left to right. */
+export function findInLine(line: string, query: string): Range[] {
+  if (query === "") return [];
+  const sensitive = isCaseSensitive(query);
+  const needle = sensitive ? query : query.toLowerCase();
+  const haystack = sensitive ? line : line.toLowerCase();
+  const out: Range[] = [];
+  for (
+    let at = haystack.indexOf(needle);
+    at !== -1;
+    at = haystack.indexOf(needle, at + 1)
+  ) {
+    out.push({ start: at, end: at + needle.length });
+  }
+  return out;
+}
+
+/** First match after (or before) the cursor, wrapping around the whole buffer. */
+export function searchFrom(
+  lines: readonly string[],
+  cur: Pos,
+  query: string,
+  forward: boolean,
+): Pos | null {
+  const count = lines.length;
+  for (let step = 0; step <= count; step++) {
+    const row =
+      (((cur.row + (forward ? step : -step)) % count) + count) % count;
+    const hits = findInLine(lines[row] ?? "", query).filter((hit) => {
+      if (step !== 0) return true;
+      return forward ? hit.start > cur.col : hit.start < cur.col;
+    });
+    const hit = forward ? hits[0] : hits[hits.length - 1];
+    if (hit !== undefined) return { row, col: hit.start };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Keys: terminal input to tokens, settings to actions
+
+/** Everything the reader can do. Settings name these ids directly. */
+type Action =
+  | "down"
+  | "up"
+  | "left"
+  | "right"
+  | "wordNext"
+  | "wordPrev"
+  | "wordEnd"
+  | "lineStart"
+  | "lineEnd"
+  | "fileStart"
+  | "fileEnd"
+  | "halfDown"
+  | "halfUp"
+  | "paragraphNext"
+  | "paragraphPrev"
+  | "messageNext"
+  | "messagePrev"
+  | "search"
+  | "searchBack"
+  | "searchNext"
+  | "searchPrev"
+  | "close"
+  | "cancel";
+
+/** Action ids in settings order, used for the defaults and for error messages. */
+const ACTIONS: readonly Action[] = [
+  "down",
+  "up",
+  "left",
+  "right",
+  "wordNext",
+  "wordPrev",
+  "wordEnd",
+  "lineStart",
+  "lineEnd",
+  "fileStart",
+  "fileEnd",
+  "halfDown",
+  "halfUp",
+  "paragraphNext",
+  "paragraphPrev",
+  "messageNext",
+  "messagePrev",
+  "search",
+  "searchBack",
+  "searchNext",
+  "searchPrev",
+  "close",
+  "cancel",
+];
+
+/** Vim's keys, plus the terminal's own arrows, home/end and page keys. */
+export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
+  down: ["j", "down"],
+  up: ["k", "up"],
+  left: ["h", "left"],
+  right: ["l", "right"],
+  wordNext: ["w"],
+  wordPrev: ["b"],
+  wordEnd: ["e"],
+  lineStart: ["0", "home"],
+  lineEnd: ["$", "end"],
+  fileStart: ["gg"],
+  fileEnd: ["G"],
+  halfDown: ["ctrl+d"],
+  halfUp: ["ctrl+u"],
+  paragraphNext: ["}"],
+  paragraphPrev: ["{"],
+  messageNext: ["]]"],
+  messagePrev: ["[["],
+  search: ["/"],
+  searchBack: ["?"],
+  searchNext: ["n"],
+  searchPrev: ["N"],
+  close: ["i"],
+  cancel: ["escape"],
+};
+
+/** Token sequences are joined with a separator no key can contain. */
+const SEP = "\u0000";
+
+interface Keymap {
+  /** Whole key sequences, keyed by their joined tokens. */
+  readonly actions: ReadonlyMap<string, Action>;
+  /** Every proper prefix of a longer sequence. */
+  readonly prefixes: ReadonlySet<string>;
+}
+
+interface Resolution {
+  readonly action?: Action;
+  /** Keys held back while a longer sequence is still possible. */
+  readonly pending: readonly string[];
+}
+
+const MODIFIER_PREFIX = /^(ctrl|shift|alt|super)\+/i;
+
+const MODIFIERS = ["ctrl", "shift", "alt", "super"] as const;
+
+/** Named keys, keyed by lowercase spelling, valued by the token they produce. */
+const NAMED_KEYS: ReadonlyMap<string, string> = new Map([
+  ["escape", "escape"],
+  ["esc", "escape"],
+  ["enter", "enter"],
+  ["return", "enter"],
+  ["tab", "tab"],
+  ["space", "space"],
+  ["backspace", "backspace"],
+  ["delete", "delete"],
+  ["home", "home"],
+  ["end", "end"],
+  ["pageup", "pageUp"],
+  ["pagedown", "pageDown"],
+  ["up", "up"],
+  ["down", "down"],
+  ["left", "left"],
+  ["right", "right"],
+  ...Array.from(
+    { length: 12 },
+    (_, index) => [`f${index + 1}`, `f${index + 1}`] as const,
+  ),
+]);
+
+const isPrintable = (text: string): boolean =>
+  [...text].length === 1 && /^[\x20-\x7e]$/.test(text);
+
+/**
+ * Canonical key id for a settings value, or undefined when no key matches.
+ * Single uppercase characters stay as they are: vim's `G` and `V` are
+ * shift+letter, and the reader's tokens keep that spelling.
+ */
+export function canonicalKeyId(raw: string): string | undefined {
+  const text = raw.trim();
+  if (text === "") return undefined;
+  if (isPrintable(text)) return text === " " ? "space" : text;
+  let rest = text;
+  const seen = new Set<string>();
+  for (
+    let match = MODIFIER_PREFIX.exec(rest);
+    match;
+    match = MODIFIER_PREFIX.exec(rest)
+  ) {
+    const modifier = match[1].toLowerCase();
+    if (seen.has(modifier)) return undefined;
+    seen.add(modifier);
+    rest = rest.slice(match[0].length);
+  }
+  const base =
+    rest === " "
+      ? "space"
+      : rest.length === 1
+        ? rest.toLowerCase()
+        : NAMED_KEYS.get(rest.toLowerCase());
+  if (base === undefined) return undefined;
+  return [...MODIFIERS.filter((modifier) => seen.has(modifier)), base].join(
+    "+",
+  );
+}
+
+/**
+ * Tokens one key spec stands for: `"ctrl+d"` and `"G"` are one token, `"gg"`
+ * two. Undefined when a character or a name is not a key.
+ */
+export function parseKeySpec(spec: string): readonly string[] | undefined {
+  const key = canonicalKeyId(spec);
+  if (key !== undefined) return [key];
+  const chars = [...spec.trim()];
+  // `+` is a modifier separator, so a sequence never contains one:
+  // `ctrl+ctrld` is a typo, not eight keys.
+  if (chars.length < 2 || chars.includes("+")) return undefined;
+  return chars.every(isPrintable) ? chars : undefined;
+}
+
+/**
+ * Compile `vimSurf.keys` over the defaults.
+ *
+ * @param overrides - The `vimSurf.keys` object; each entry replaces that action's keys.
+ * @throws Error naming the offending property: unknown action, invalid key, or
+ *   two actions on one sequence.
+ */
+export function compileKeys(overrides: Record<string, unknown> = {}): Keymap {
+  for (const name of Object.keys(overrides)) {
+    if (!ACTIONS.includes(name as Action)) {
+      throw new Error(
+        `vimSurf.keys.${name}: not an action (${ACTIONS.join(", ")})`,
+      );
+    }
+  }
+  const sequences = new Map<string, Action>();
+  const prefixes = new Set<string>();
+  for (const action of ACTIONS) {
+    const value =
+      overrides[action] === undefined
+        ? DEFAULT_KEYS[action]
+        : overrides[action];
+    for (const spec of specsOf(value, `vimSurf.keys.${action}`)) {
+      const tokens = parseKeySpec(spec);
+      if (tokens === undefined) {
+        throw new Error(
+          `vimSurf.keys.${action}: ${JSON.stringify(spec)} is not a key`,
+        );
+      }
+      const joined = tokens.join(SEP);
+      const owner = sequences.get(joined);
+      if (owner === action) continue;
+      if (owner !== undefined) {
+        throw new Error(
+          `vimSurf.keys.${action}: ${JSON.stringify(spec)} is already bound to ${owner}`,
+        );
+      }
+      sequences.set(joined, action);
+      for (let length = 1; length < tokens.length; length++) {
+        prefixes.add(tokens.slice(0, length).join(SEP));
+      }
+    }
+  }
+  return { actions: sequences, prefixes };
+}
+
+/** A settings value: one key spec, or a list of them for the same action. */
+function specsOf(value: unknown, name: string): readonly string[] {
+  if (typeof value === "string") return [value];
+  if (
+    Array.isArray(value) &&
+    value.every((entry) => typeof entry === "string")
+  ) {
+    return value;
+  }
+  throw new Error(`${name}: expected a key or a list of keys`);
+}
+
+/**
+ * Feed one key token to the keymap: complete an action, hold the keys for a
+ * longer sequence, or drop them. Keys that matched nothing start over, so `gg`
+ * typed first and then `j` still moves down.
+ */
+export function resolveKeys(
+  keymap: Keymap,
+  pending: readonly string[],
+  token: string,
+): Resolution {
+  const tokens = [...pending, token];
+  const joined = tokens.join(SEP);
+  const action = keymap.actions.get(joined);
+  if (action !== undefined && !keymap.prefixes.has(joined)) {
+    return { action, pending: [] };
+  }
+  if (keymap.prefixes.has(joined)) return { pending: tokens };
+  if (pending.length > 0) return resolveKeys(keymap, [], token);
+  return { pending: [] };
+}
+
+/** Raw bytes of keys that `parseKey` leaves alone, plus pasted text. */
+const RAW: Record<string, string> = {
+  "\x1b": "escape",
+  "\r": "enter",
+  "\n": "enter",
+  "\x7f": "backspace",
+  "\x08": "backspace",
+  "\x04": "ctrl+d",
+  "\x15": "ctrl+u",
+  "\x0f": "ctrl+o",
+  "\x16": "ctrl+v",
+  " ": "space",
+  "\x1b[A": "up",
+  "\x1b[B": "down",
+  "\x1b[C": "right",
+  "\x1b[D": "left",
+  "\x1bOA": "up",
+  "\x1bOB": "down",
+  "\x1bOC": "right",
+  "\x1bOD": "left",
+  "\x1b[H": "home",
+  "\x1b[F": "end",
+};
+
+interface KeyOptions {
+  /** pi-tui `parseKey`: a key id such as "ctrl+d" or "escape". */
+  parseKey?(data: string): string | undefined;
+  /** pi-tui `decodeKittyPrintable`: the character of a Kitty CSI-u sequence. */
+  decodePrintable?(data: string): string | undefined;
+}
+
+/** One chunk of terminal input as reader tokens; pasted text is one token per character. */
+export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
+  if (data === "") return [];
+  const decoded = options.decodePrintable?.(data);
+  if (decoded !== undefined && isPrintable(decoded)) {
+    return [decoded === " " ? "space" : decoded];
+  }
+  if (isPrintable(data)) return [data === " " ? "space" : data];
+  const parsed = options.parseKey?.(data);
+  if (parsed !== undefined) {
+    const shifted = /^shift\+([a-z])$/.exec(parsed);
+    return [shifted ? shifted[1].toUpperCase() : parsed];
+  }
+  const raw = RAW[data];
+  if (raw !== undefined) return [raw];
+  const chars = [...data];
+  return chars.length > 1 && chars.every(isPrintable)
+    ? chars.map((ch) => (ch === " " ? "space" : ch))
+    : [];
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+
+interface Config {
+  /** Key ids registered with Pi to open the reader; empty leaves only `/surf`. */
+  readonly open: readonly string[];
+  readonly keys: Keymap;
+}
+
+/**
+ * Read and validate the `vimSurf` settings.
+ *
+ * @param settings - Parsed `settings.json`.
+ * @throws Error naming the offending property when a value is not a key id.
+ */
+export function readConfig(settings: unknown): Config {
+  const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
+  if (raw === undefined) return { open: [DEFAULT_OPEN], keys: compileKeys() };
+  if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
+  return {
+    open: openKeys(raw.open),
+    keys: compileKeys(isRecord(raw.keys) ? raw.keys : {}),
+  };
+}
+
+/**
+ * Read `<agentDir>/settings.json`. The file is read directly because Pi refuses
+ * action calls while extensions load, and the open keys must be known before
+ * the shortcut is registered.
+ *
+ * @param agentDir - Pi's agent directory, normally `~/.pi/agent`.
+ * @param readFile - Reads a file, or returns undefined when there is none.
+ */
+export function loadConfig(
+  agentDir: string,
+  readFile: (path: string) => string | undefined,
+): Config {
+  const raw = readFile(join(agentDir, SETTINGS_FILE));
+  if (raw === undefined) return readConfig({});
+  let settings: unknown;
+  try {
+    settings = JSON.parse(raw);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`${SETTINGS_FILE} is not valid JSON: ${reason}`);
+  }
+  return readConfig(settings);
+}
+
+function openKeys(value: unknown): readonly string[] {
+  if (value === undefined) return [DEFAULT_OPEN];
+  const list = Array.isArray(value) ? value : [value];
+  return list.map((entry) => {
+    const key = typeof entry === "string" ? canonicalKeyId(entry) : undefined;
+    if (key === undefined) {
+      throw new Error(
+        `${SETTINGS_KEY}.open: ${JSON.stringify(entry)} is not a key`,
+      );
+    }
+    return key;
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ---------------------------------------------------------------------------
+// State machine: pure, no I/O, side effects come back as data
+
+type Mode = "normal" | "search";
+
+type Effect = { type: "close" };
+
+interface State {
+  readonly lines: readonly string[];
+  /** Message index per row; a change between two rows marks a new message. */
+  readonly lineMeta: readonly number[];
+  /** Per message index: true when the user sent it. */
+  readonly userMessages: readonly boolean[];
+  readonly cursor: Pos;
+  /** Column a vertical motion aims for; null means the cursor column. */
+  readonly wantCol: number | null;
+  readonly top: number;
+  readonly height: number;
+  readonly mode: Mode;
+  /** Keys held back while a longer key sequence is still possible. */
+  readonly pending: readonly string[];
+  readonly searchInput: string;
+  readonly searchQuery: string | null;
+  readonly searchForward: boolean;
+  readonly following: boolean;
+}
+
+interface HandleResult {
+  state: State;
+  effect?: Effect;
+}
+
+interface CreateOptions {
+  lineMeta?: readonly number[];
+  userMessages?: readonly boolean[];
+  height?: number;
+  /** Open on the last row following live output (default true). */
+  follow?: boolean;
+}
+
+export function createState(
+  lines: readonly string[],
+  options: CreateOptions = {},
+): State {
+  const state: State = {
+    lines: [...lines],
+    lineMeta: [...(options.lineMeta ?? [])],
+    userMessages: [...(options.userMessages ?? [])],
+    cursor: { row: 0, col: 0 },
+    wantCol: null,
+    top: 0,
+    height: Math.max(1, options.height ?? 20),
+    mode: "normal",
+    pending: [],
+    searchInput: "",
+    searchQuery: null,
+    searchForward: true,
+    following: false,
+  };
+  return (options.follow ?? true)
+    ? move(state, { row: lastRow(state), col: 0 })
+    : state;
+}
+
+/** Replace the buffer (live output). A following reader stays on the new last row. */
+export function setLines(
+  state: State,
+  lines: readonly string[],
+  lineMeta: readonly number[],
+  userMessages: readonly boolean[],
+): State {
+  const next: State = {
+    ...state,
+    lines: [...lines],
+    lineMeta: [...lineMeta],
+    userMessages: [...userMessages],
+  };
+  if (state.following) {
+    return scroll({
+      ...next,
+      cursor: { row: lastRow(next), col: 0 },
+      wantCol: null,
+    });
+  }
+  const row = clamp(state.cursor.row, 0, lastRow(next));
+  return clampTop({
+    ...next,
+    cursor: { row, col: clampCol(next, row, state.cursor.col) },
+  });
+}
+
+export function setHeight(state: State, height: number): State {
+  return scroll({ ...state, height: Math.max(1, Math.floor(height)) });
+}
+
+interface SliceRow {
+  row: number;
+  text: string;
+  /** Column of the cursor on this row (UTF-16 offset). */
+  cursorCol?: number;
+  /** Occurrences of the current search query. */
+  matches: Range[];
+}
+
+interface Slice {
+  top: number;
+  total: number;
+  rows: SliceRow[];
+}
+
+export function visibleSlice(state: State): Slice {
+  const query = state.searchQuery ?? "";
+  const rows: SliceRow[] = [];
+  const end = Math.min(state.lines.length, state.top + state.height);
+  for (let row = state.top; row < end; row++) {
+    const text = state.lines[row] ?? "";
+    const slice: SliceRow = { row, text, matches: findInLine(text, query) };
+    if (row === state.cursor.row) slice.cursorCol = state.cursor.col;
+    rows.push(slice);
+  }
+  return { top: state.top, total: state.lines.length, rows };
+}
+
+export function handleKey(
+  state: State,
+  token: string,
+  keymap: Keymap,
+): HandleResult {
+  if (state.mode === "search") return handleSearchKey(state, token);
+  const resolution = resolveKeys(keymap, state.pending, token);
+  if (resolution.action === undefined) {
+    return { state: { ...state, pending: resolution.pending } };
+  }
+  return run({ ...state, pending: [] }, resolution.action);
+}
+
+function run(state: State, action: Action): HandleResult {
+  switch (action) {
+    case "close":
+    case "cancel":
+      return { state, effect: { type: "close" } };
+    case "halfDown":
+      return { state: scrollHalf(state, 1) };
+    case "halfUp":
+      return { state: scrollHalf(state, -1) };
+    case "messageNext":
+      return { state: move(state, messageStart(state, true)) };
+    case "messagePrev":
+      return { state: move(state, messageStart(state, false)) };
+    case "search":
+      return {
+        state: {
+          ...state,
+          mode: "search",
+          searchInput: "",
+          searchForward: true,
+        },
+      };
+    case "searchBack":
+      return {
+        state: {
+          ...state,
+          mode: "search",
+          searchInput: "",
+          searchForward: false,
+        },
+      };
+    case "searchNext":
+      return repeatSearch(state, true);
+    case "searchPrev":
+      return repeatSearch(state, false);
+  }
+  const pos = motion(state, action);
+  return pos === null ? { state } : { state: move(state, pos) };
+}
+
+function motion(
+  state: State,
+  action: Action,
+): (Pos & { want?: number }) | null {
+  const lines = state.lines.length > 0 ? state.lines : [""];
+  const { row, col } = state.cursor;
+  const vertical = (target: number): Pos & { want: number } => {
+    const want = state.wantCol ?? col;
+    const targetRow = clamp(target, 0, lines.length - 1);
+    return { row: targetRow, col: clampCol(state, targetRow, want), want };
+  };
+  switch (action) {
+    case "left":
+      return { row, col: Math.max(0, col - 1) };
+    case "right":
+      return { row, col: clampCol(state, row, col + 1) };
+    case "down":
+      return vertical(row + 1);
+    case "up":
+      return vertical(row - 1);
+    case "lineStart":
+      return { row, col: 0 };
+    case "lineEnd":
+      return { row, col: clampCol(state, row, MAX_COL), want: MAX_COL };
+    case "wordNext":
+      return wordForward(lines, state.cursor);
+    case "wordPrev":
+      return wordBackward(lines, state.cursor);
+    case "wordEnd":
+      return wordEnd(lines, state.cursor);
+    case "paragraphNext":
+      return paragraphForward(lines, state.cursor);
+    case "paragraphPrev":
+      return paragraphBackward(lines, state.cursor);
+    case "fileEnd":
+      return { row: lines.length - 1, col: 0 };
+    case "fileStart":
+      return { row: 0, col: 0 };
+  }
+  return null;
+}
+
+/** Wider than any row, so `$` and `j` from `$` land on the last character. */
+const MAX_COL = Number.MAX_SAFE_INTEGER;
+
+/** ctrl+d / ctrl+u: move the viewport and the cursor by half a page. */
+function scrollHalf(state: State, direction: 1 | -1): State {
+  const half = Math.max(1, Math.floor(state.height / 2));
+  const top = clamp(state.top + direction * half, 0, maxTop(state));
+  const row = clamp(state.cursor.row + direction * half, 0, lastRow(state));
+  const want = state.wantCol ?? state.cursor.col;
+  return move(
+    { ...state, top },
+    { row, col: clampCol(state, row, want), want },
+  );
+}
+
+/**
+ * Mouse wheel: scroll the viewport by `delta` rows (negative scrolls up). The
+ * cursor stays where it is while it is visible and moves to the nearest visible
+ * row otherwise; scrolling past the last row follows live output again.
+ */
+export function scrollBy(state: State, delta: number): State {
+  if (delta === 0) return state;
+  const top = clamp(state.top + Math.trunc(delta), 0, maxTop(state));
+  const atEnd = delta > 0 && top === maxTop(state);
+  const bottom = Math.min(top + state.height - 1, lastRow(state));
+  const row = atEnd ? lastRow(state) : clamp(state.cursor.row, top, bottom);
+  if (row === state.cursor.row) {
+    return { ...state, top, following: row === lastRow(state) };
+  }
+  const want = state.wantCol ?? state.cursor.col;
+  return {
+    ...state,
+    top,
+    cursor: { row, col: clampCol(state, row, want) },
+    wantCol: want,
+    following: row === lastRow(state),
+  };
+}
+
+/** Start of the next (or previous) message the user sent; forward past the last one goes to the end. */
+function messageStart(state: State, forward: boolean): Pos {
+  const isUserStart = (row: number): boolean =>
+    (row === 0 || state.lineMeta[row] !== state.lineMeta[row - 1]) &&
+    state.userMessages[state.lineMeta[row]] === true;
+  const here = Math.min(state.cursor.row, lastRow(state));
+  if (forward) {
+    for (let row = here + 1; row < state.lines.length; row++) {
+      if (isUserStart(row)) return { row, col: 0 };
+    }
+    return { row: lastRow(state), col: 0 };
+  }
+  for (let row = here - 1; row >= 0; row--) {
+    if (isUserStart(row)) return { row, col: 0 };
+  }
+  return state.cursor;
+}
+
+function move(state: State, pos: Pos & { want?: number }): State {
+  const next: State = {
+    ...state,
+    cursor: { row: pos.row, col: pos.col },
+    wantCol: pos.want === undefined ? null : pos.want,
+  };
+  return scroll({ ...next, following: next.cursor.row === lastRow(next) });
+}
+
+// ---------------------------------------------------------------------------
+// Search input
+
+function handleSearchKey(state: State, token: string): HandleResult {
+  const leave = (current: State): State => ({
+    ...current,
+    mode: "normal",
+    searchInput: "",
+  });
+  if (token === "escape") return { state: leave(state) };
+  if (token === "backspace") {
+    if (state.searchInput === "") return { state: leave(state) };
+    const input = [...state.searchInput].slice(0, -1).join("");
+    return { state: { ...state, searchInput: input } };
+  }
+  if (token === "enter") {
+    const query =
+      state.searchInput !== "" ? state.searchInput : state.searchQuery;
+    const done = leave(state);
+    if (query === null || query === "") return { state: done };
+    return runSearch(
+      { ...done, searchQuery: query },
+      query,
+      state.searchForward,
+    );
+  }
+  const char = token === "space" ? " " : token;
+  if ([...char].length === 1) {
+    return { state: { ...state, searchInput: state.searchInput + char } };
+  }
+  return { state };
+}
+
+function repeatSearch(state: State, same: boolean): HandleResult {
+  const query = state.searchQuery;
+  if (query === null) return { state };
+  return runSearch(
+    state,
+    query,
+    same ? state.searchForward : !state.searchForward,
+  );
+}
+
+function runSearch(
+  state: State,
+  query: string,
+  forward: boolean,
+): HandleResult {
+  const hit =
+    state.lines.length > 0
+      ? searchFrom(state.lines, state.cursor, query, forward)
+      : null;
+  if (hit === null) return { state };
+  return { state: move(state, hit) };
+}
+
+// ---------------------------------------------------------------------------
+// Buffer helpers
+
+const clamp = (n: number, low: number, high: number): number =>
+  Math.max(low, Math.min(high, n));
+
+const lastRow = (state: Pick<State, "lines">): number =>
+  Math.max(0, state.lines.length - 1);
+
+const maxTop = (state: State): number =>
+  Math.max(0, state.lines.length - state.height);
+
+function clampCol(
+  state: Pick<State, "lines">,
+  row: number,
+  col: number,
+): number {
+  return clamp(col, 0, Math.max(0, (state.lines[row]?.length ?? 0) - 1));
+}
+
+function clampTop(state: State): State {
+  return { ...state, top: clamp(state.top, 0, maxTop(state)) };
+}
+
+/** Scroll the viewport just enough to keep the cursor visible. */
+function scroll(state: State): State {
+  let top = state.top;
+  if (state.cursor.row < top) top = state.cursor.row;
+  if (state.cursor.row >= top + state.height)
+    top = state.cursor.row - state.height + 1;
+  return clampTop({ ...state, top });
+}
+
+// ---------------------------------------------------------------------------
+// The chat's rendered content
+
+interface ChatTranscript {
+  lines: string[];
+  /** Message index per row; a change between two rows marks a new message. */
+  meta: number[];
+  /** Per message index: true when the user sent it. */
+  user: boolean[];
+  /** Chat child index per row. */
+  child: number[];
+}
+
+interface ChatLike {
+  children: unknown[];
+}
+
+/** The text of a rendered line without escapes and without pi-tui's right padding. */
+export function plain(line: string): string {
+  return stripTerminalSequences(line).trimEnd();
+}
+
+const isComponent = (
+  value: unknown,
+): value is { render(width: number): string[] } =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as { render?: unknown }).render === "function";
+
+const isContainer = (value: unknown): value is ChatLike =>
+  typeof value === "object" &&
+  value !== null &&
+  Array.isArray((value as { children?: unknown }).children);
+
+/**
+ * The transcript container of Pi's chat.
+ *
+ * `getPrimaryScrollView()` is the same private anchor Pi's own footer uses for
+ * the scroll position; its `child` is exactly the content the chat scrolls, so
+ * the header block, the messages and the tail are all here.
+ */
+export function findChat(tui: unknown): ChatLike | undefined {
+  const scroll = (
+    tui as { getPrimaryScrollView?(): unknown }
+  ).getPrimaryScrollView?.();
+  const child = (scroll as { child?: unknown } | undefined)?.child;
+  return isContainer(child) ? child : undefined;
+}
+
+/** Pi's user-message component, recognized by shape because Pi's bundle renames the classes. */
+function isUserMessage(child: unknown): boolean {
+  const value = child as Record<string, unknown>;
+  return (
+    typeof value?.text === "string" &&
+    "markdownTheme" in value &&
+    !("contentContainer" in value) &&
+    !("message" in value) &&
+    !("skillBlock" in value) &&
+    !("command" in value)
+  );
+}
+
+/** Render every chat child at `width` as plain rows. */
+export function readChat(chat: ChatLike, width: number): ChatTranscript {
+  const transcript: ChatTranscript = {
+    lines: [],
+    meta: [],
+    user: [],
+    child: [],
+  };
+  let message = -1;
+  const children = [...chat.children];
+  for (let index = 0; index < children.length; index++) {
+    const child = children[index];
+    if (!isComponent(child)) continue;
+    const rendered = child.render(width).map(plain);
+    if (rendered.length === 0) continue;
+    // Spacers and empty blocks belong to the message before them.
+    if (message < 0 || rendered.some((line) => line.trim() !== "")) {
+      message++;
+      transcript.user[message] = isUserMessage(child);
+    }
+    for (const line of rendered) {
+      transcript.lines.push(line);
+      transcript.meta.push(message);
+      transcript.child.push(index);
+    }
+  }
+  return transcript;
+}
+
+/**
+ * Flip one chat block's own expanded state, the call Pi makes when the block is
+ * clicked. Null when the block cannot be toggled, so the caller can fall back to
+ * toggling all tool output.
+ */
+export function toggleBlock(
+  chat: ChatLike,
+  index: number,
+): "expanded" | "collapsed" | null {
+  const block = chat.children[index] as
+    | { expanded?: unknown; setExpanded?(expanded: boolean): void }
+    | undefined;
+  if (
+    typeof block?.setExpanded !== "function" ||
+    typeof block.expanded !== "boolean"
+  ) {
+    return null;
+  }
+  const next = !block.expanded;
+  block.setExpanded(next);
+  return next ? "expanded" : "collapsed";
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+
+interface PaintStyle {
+  cursor(text: string): string;
+  match(text: string): string;
+}
+
+/** Reverse video for the cursor, underline for search matches. */
+export const DEFAULT_STYLE: PaintStyle = {
+  cursor: (text) => `\x1b[7m${text}\x1b[27m`,
+  match: (text) => `\x1b[4m${text}\x1b[24m`,
+};
+
+/** pi-tui lays cards out counting a tab as 3 columns, so the reader draws it that way. */
+const TAB = "   ";
+
+/** One grapheme of a row: what it draws, its source length in code units and its columns. */
+interface Cell {
+  text: string;
+  units: number;
+  width: number;
+}
+
+function cells(line: string): Cell[] {
+  const out: Cell[] = [];
+  for (const { segment } of new Intl.Segmenter().segment(line)) {
+    const text = segment === "\t" ? TAB : segment;
+    out.push({ text, units: segment.length, width: visibleWidth(text) });
+  }
+  return out;
+}
+
+type Kind = "plain" | "cursor" | "match";
+
+function kindAt(row: SliceRow, offset: number, units: number): Kind {
+  if (
+    row.cursorCol !== undefined &&
+    row.cursorCol >= offset &&
+    row.cursorCol < offset + units
+  ) {
+    return "cursor";
+  }
+  const hit = row.matches.some(
+    (match) => offset < match.end && offset + units > match.start,
+  );
+  return hit ? "match" : "plain";
+}
+
+export function paintRow(
+  row: SliceRow,
+  width: number,
+  style: PaintStyle,
+): string {
+  let out = "";
+  let run = "";
+  let kind: Kind = "plain";
+  let used = 0;
+  let offset = 0;
+  const flush = (): void => {
+    if (run !== "") out += kind === "plain" ? run : style[kind](run);
+    run = "";
+  };
+  const put = (text: string, next: Kind): void => {
+    if (next !== kind) {
+      flush();
+      kind = next;
+    }
+    run += text;
+  };
+  for (const cell of cells(row.text)) {
+    if (used + cell.width > width) break;
+    put(cell.text, kindAt(row, offset, cell.units));
+    used += cell.width;
+    offset += cell.units;
+  }
+  // A cursor on the end of the row, or on an empty row, is an inverted space.
+  if (row.cursorCol !== undefined && row.cursorCol >= offset && used < width) {
+    put(" ", "cursor");
+    used += 1;
+  }
+  flush();
+  return out + " ".repeat(Math.max(0, width - used));
+}
+
+/** The visible rows, padded with blank rows to `height`. */
+export function paintRows(
+  slice: Slice,
+  width: number,
+  height: number,
+  style: PaintStyle,
+): string[] {
+  const rows = slice.rows.map((row) => paintRow(row, width, style));
+  while (rows.length < height) rows.push(" ".repeat(width));
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
+// The overlay component
+
+interface SurfDeps {
+  rows(): number;
+  columns(): number;
+  /** Pi's chat container, or undefined when its layout is unknown. */
+  chat(): ChatLike | undefined;
+  keymap: Keymap;
+  normalize(data: string): string[];
+  requestRender(): void;
+  close(): void;
+  style?: PaintStyle;
+}
+
+export class SurfView implements Component {
+  /** Wheel events come here instead of scrolling the chat underneath. */
+  readonly capturesViewportInput = true;
+  private state: State;
+  private readonly deps: SurfDeps;
+  private readonly style: PaintStyle;
+
+  constructor(deps: SurfDeps) {
+    this.deps = deps;
+    this.style = deps.style ?? DEFAULT_STYLE;
+    this.state = this.read(deps.columns(), this.height());
+  }
+
+  handleInput(data: string): void {
+    for (const token of this.deps.normalize(data)) {
+      const result = handleKey(this.state, token, this.deps.keymap);
+      this.state = result.state;
+      if (result.effect) this.apply(result.effect);
+    }
+    this.deps.requestRender();
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.type !== "wheel") return undefined;
+    this.state = scrollBy(this.state, event.wheelDelta ?? 0);
+    this.deps.requestRender();
+    return { handled: true };
+  }
+
+  render(width: number): string[] {
+    const search = this.state.mode === "search" ? 1 : 0;
+    this.state = this.read(width, this.height() - search);
+    const rows = paintRows(
+      visibleSlice(this.state),
+      width,
+      this.state.height,
+      this.style,
+    );
+    if (search === 0) return rows;
+    const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
+    const row: SliceRow = {
+      row: -1,
+      text: prompt,
+      cursorCol: prompt.length,
+      matches: [],
+    };
+    rows.push(paintRow(row, width, this.style));
+    return rows;
+  }
+
+  invalidate(): void {}
+
+  private height(): number {
+    return Math.max(1, this.deps.rows() - 1);
+  }
+
+  /**
+   * Re-read the chat and fold it into the reader state.
+   *
+   * @param width - Width the chat renders at.
+   * @param height - Rows left for the transcript, after the search prompt.
+   */
+  private read(width: number, height: number): State {
+    const transcript = this.transcript(width);
+    const lines = transcript?.lines ?? [
+      "(Pi's chat layout is unknown to vim-surf)",
+    ];
+    const next = this.state
+      ? setLines(
+          this.state,
+          lines,
+          transcript?.meta ?? [],
+          transcript?.user ?? [],
+        )
+      : createState(lines, {
+          lineMeta: transcript?.meta,
+          userMessages: transcript?.user,
+          height,
+        });
+    return setHeight(next, height);
+  }
+
+  private transcript(width: number): ChatTranscript | null {
+    const chat = this.deps.chat();
+    if (chat === undefined) return null;
+    const transcript = readChat(chat, width);
+    return transcript.lines.length > 0 ? transcript : null;
+  }
+
+  private apply(effect: Effect): void {
+    if (effect.type === "close") this.deps.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Extension entry
+
+const KEY_OPTIONS: KeyOptions = {
+  parseKey,
+  decodePrintable: decodeKittyPrintable,
+};
+
+const readIfExists = (path: string): string | undefined =>
+  existsSync(path) ? readFileSync(path, "utf8") : undefined;
+
+/**
+ * Register the reader with Pi.
+ *
+ * @param pi - Extension API used to register the shortcut, the command and the
+ *   live-output listeners.
+ */
+export default function vimSurf(pi: ExtensionAPI): void {
+  const config = loadConfig(getAgentDir(), readIfExists);
+
+  const open = async (ctx: ExtensionContext): Promise<void> => {
+    if (ctx.mode !== "tui") return;
+    await ctx.ui.custom<void>(
+      (tui, _theme, _keybindings, done) => {
+        const unsubscribers = [pi.on("message_end", () => tui.requestRender())];
+        return new SurfView({
+          rows: () => tui.terminal.rows,
+          columns: () => tui.terminal.columns,
+          chat: () => findChat(tui),
+          keymap: config.keys,
+          normalize: (data) => normalizeKey(data, KEY_OPTIONS),
+          requestRender: () => tui.requestRender(),
+          close: () => {
+            for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
+            done(undefined);
+            // Force a full repaint so the overlay's last frame leaves no stale cells.
+            tui.requestRender(true);
+          },
+        });
+      },
+      { overlay: true, overlayOptions: OVERLAY },
+    );
+  };
+
+  for (const key of config.open) {
+    pi.registerShortcut(key as KeyId, {
+      description: DESCRIPTION,
+      handler: open,
+    });
+  }
+  pi.registerCommand(COMMAND, {
+    description: DESCRIPTION,
+    handler: (_args, ctx) => open(ctx),
+  });
+}
