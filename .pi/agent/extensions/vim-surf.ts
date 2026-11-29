@@ -601,30 +601,6 @@ export function resolveKeys(
   return { pending: [] };
 }
 
-/** Raw bytes of keys that `parseKey` leaves alone, plus pasted text. */
-const RAW: Record<string, string> = {
-  "\x1b": "escape",
-  "\r": "enter",
-  "\n": "enter",
-  "\x7f": "backspace",
-  "\x08": "backspace",
-  "\x04": "ctrl+d",
-  "\x15": "ctrl+u",
-  "\x0f": "ctrl+o",
-  "\x16": "ctrl+v",
-  " ": "space",
-  "\x1b[A": "up",
-  "\x1b[B": "down",
-  "\x1b[C": "right",
-  "\x1b[D": "left",
-  "\x1bOA": "up",
-  "\x1bOB": "down",
-  "\x1bOC": "right",
-  "\x1bOD": "left",
-  "\x1b[H": "home",
-  "\x1b[F": "end",
-};
-
 interface KeyOptions {
   /** pi-tui `parseKey`: a key id such as "ctrl+d" or "escape". */
   parseKey?(data: string): string | undefined;
@@ -635,18 +611,12 @@ interface KeyOptions {
 /** One chunk of terminal input as reader tokens; pasted text is one token per character. */
 export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
   if (data === "") return [];
-  const decoded = options.decodePrintable?.(data);
-  if (decoded !== undefined && isPrintable(decoded)) {
-    return [decoded === " " ? "space" : decoded];
+  const key = options.decodePrintable?.(data) ?? options.parseKey?.(data);
+  if (key !== undefined) {
+    // Vim spells shift+letter as the uppercase letter.
+    const shifted = /^shift\+([a-z])$/.exec(key);
+    return [shifted ? shifted[1].toUpperCase() : key === " " ? "space" : key];
   }
-  if (isPrintable(data)) return [data === " " ? "space" : data];
-  const parsed = options.parseKey?.(data);
-  if (parsed !== undefined) {
-    const shifted = /^shift\+([a-z])$/.exec(parsed);
-    return [shifted ? shifted[1].toUpperCase() : parsed];
-  }
-  const raw = RAW[data];
-  if (raw !== undefined) return [raw];
   const chars = [...data];
   return chars.length > 1 && chars.every(isPrintable)
     ? chars.map((ch) => (ch === " " ? "space" : ch))
@@ -1404,6 +1374,9 @@ export const DEFAULT_STYLE: PaintStyle = {
 /** pi-tui lays cards out counting a tab as 3 columns, so the reader draws it that way. */
 const TAB = "   ";
 
+/** Grapheme clusters: one cell per character the user sees, combining marks included. */
+const GRAPHEMES = new Intl.Segmenter();
+
 /** One grapheme of a row: what it draws, its source length in code units and its columns. */
 interface Cell {
   text: string;
@@ -1413,7 +1386,7 @@ interface Cell {
 
 function cells(line: string): Cell[] {
   const out: Cell[] = [];
-  for (const { segment } of new Intl.Segmenter().segment(line)) {
+  for (const { segment } of GRAPHEMES.segment(line)) {
     const text = segment === "\t" ? TAB : segment;
     out.push({ text, units: segment.length, width: visibleWidth(text) });
   }

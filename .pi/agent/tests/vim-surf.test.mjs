@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 
+import { decodeKittyPrintable, parseKey } from "@earendil-works/pi-tui";
+
 import {
   canonicalKeyId,
   codeBlockAt,
@@ -37,6 +39,9 @@ import {
 } from "../extensions/vim-surf.ts";
 
 const keymap = compileKeys();
+
+/** pi-tui key decoding, as the extension's entry wires it. */
+const KEY_OPTIONS = { parseKey, decodePrintable: decodeKittyPrintable };
 
 const lines = ["hello there", "answer one here", "", "question two", "tail"];
 const lineMeta = [0, 1, 1, 2, 2];
@@ -271,12 +276,13 @@ describe("keys", () => {
   });
 
   test("raw input becomes tokens, including arrows, control keys and pasted text", () => {
-    assert.deepEqual(normalizeKey("j"), ["j"]);
-    assert.deepEqual(normalizeKey(" "), ["space"]);
-    assert.deepEqual(normalizeKey("\x1b[A"), ["up"]);
-    assert.deepEqual(normalizeKey("\x04"), ["ctrl+d"]);
-    assert.deepEqual(normalizeKey("\x1b"), ["escape"]);
-    assert.deepEqual(normalizeKey("hi there"), [
+    assert.deepEqual(normalizeKey("j", KEY_OPTIONS), ["j"]);
+    assert.deepEqual(normalizeKey(" ", KEY_OPTIONS), ["space"]);
+    assert.deepEqual(normalizeKey("\x1b[A", KEY_OPTIONS), ["up"]);
+    assert.deepEqual(normalizeKey("\x04", KEY_OPTIONS), ["ctrl+d"]);
+    assert.deepEqual(normalizeKey("\x1b", KEY_OPTIONS), ["escape"]);
+    assert.deepEqual(normalizeKey("\x1b[1;5A", KEY_OPTIONS), ["ctrl+up"]);
+    assert.deepEqual(normalizeKey("hi there", KEY_OPTIONS), [
       "h",
       "i",
       "space",
@@ -286,12 +292,10 @@ describe("keys", () => {
       "r",
       "e",
     ]);
-    assert.deepEqual(normalizeKey("\x1b[1;5A", { parseKey: () => "ctrl+up" }), [
-      "ctrl+up",
-    ]);
     assert.deepEqual(
       normalizeKey("\x1b[106u", { decodePrintable: () => "j" }),
       ["j"],
+      "a Kitty printable wins over the key id",
     );
   });
 });
@@ -1007,7 +1011,7 @@ describe("view", () => {
       columns: () => 20,
       chat: () => chat,
       keymap,
-      normalize: (data) => normalizeKey(data),
+      normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: async () => {},
       open: async () => {},
       toggleBlock: () => null,
@@ -1117,7 +1121,7 @@ describe("view", () => {
       columns: () => 20,
       chat: () => chat,
       keymap,
-      normalize: (data) => normalizeKey(data),
+      normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: async () => {},
       open: async () => {},
       toggleBlock: (child) => {
