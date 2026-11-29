@@ -21,6 +21,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  copyToClipboard,
   type ExtensionAPI,
   type ExtensionContext,
   getAgentDir,
@@ -249,6 +250,12 @@ type Action =
   | "searchBack"
   | "searchNext"
   | "searchPrev"
+  | "select"
+  | "selectLine"
+  | "yank"
+  | "yankLine"
+  | "yankToEnd"
+  | "swapEnds"
   | "close"
   | "cancel";
 
@@ -275,6 +282,12 @@ const ACTIONS: readonly Action[] = [
   "searchBack",
   "searchNext",
   "searchPrev",
+  "select",
+  "selectLine",
+  "yank",
+  "yankLine",
+  "yankToEnd",
+  "swapEnds",
   "close",
   "cancel",
 ];
@@ -302,6 +315,12 @@ export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
   searchBack: ["?"],
   searchNext: ["n"],
   searchPrev: ["N"],
+  select: ["v"],
+  selectLine: ["V"],
+  yank: ["y"],
+  yankLine: ["yy"],
+  yankToEnd: ["Y"],
+  swapEnds: ["o", "O"],
   close: ["i"],
   cancel: ["escape"],
 };
@@ -462,16 +481,20 @@ function specsOf(value: unknown, name: string): readonly string[] {
  * Feed one key token to the keymap: complete an action, hold the keys for a
  * longer sequence, or drop them. Keys that matched nothing start over, so `gg`
  * typed first and then `j` still moves down.
+ *
+ * @param immediate - Run a complete key at once even though a longer sequence
+ *   starts with it. Visual modes set this so `y` yanks instead of waiting.
  */
 export function resolveKeys(
   keymap: Keymap,
   pending: readonly string[],
   token: string,
+  immediate = false,
 ): Resolution {
   const tokens = [...pending, token];
   const joined = tokens.join(SEP);
   const action = keymap.actions.get(joined);
-  if (action !== undefined && !keymap.prefixes.has(joined)) {
+  if (action !== undefined && (immediate || !keymap.prefixes.has(joined))) {
     return { action, pending: [] };
   }
   if (keymap.prefixes.has(joined)) return { pending: tokens };
@@ -601,9 +624,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // ---------------------------------------------------------------------------
 // State machine: pure, no I/O, side effects come back as data
 
-type Mode = "normal" | "search";
+type Mode = "normal" | "search" | "visual" | "visual-line";
 
-type Effect = { type: "close" };
+type Effect = { type: "close" } | { type: "copy"; text: string };
 
 interface State {
   readonly lines: readonly string[];
@@ -617,11 +640,15 @@ interface State {
   readonly top: number;
   readonly height: number;
   readonly mode: Mode;
+  /** Other end of a visual selection. */
+  readonly anchor: Pos | null;
   /** Keys held back while a longer key sequence is still possible. */
   readonly pending: readonly string[];
   readonly searchInput: string;
   readonly searchQuery: string | null;
   readonly searchForward: boolean;
+  /** Mode `/` and `?` return to when they finish. */
+  readonly searchReturn: Mode;
   readonly following: boolean;
 }
 
@@ -651,10 +678,12 @@ export function createState(
     top: 0,
     height: Math.max(1, options.height ?? 20),
     mode: "normal",
+    anchor: null,
     pending: [],
     searchInput: "",
     searchQuery: null,
     searchForward: true,
+    searchReturn: "normal",
     following: false,
   };
   return (options.follow ?? true)
@@ -698,6 +727,8 @@ interface SliceRow {
   text: string;
   /** Column of the cursor on this row (UTF-16 offset). */
   cursorCol?: number;
+  /** Selected columns, end exclusive. */
+  selection?: Range;
   /** Occurrences of the current search query. */
   matches: Range[];
 }
@@ -710,15 +741,30 @@ interface Slice {
 
 export function visibleSlice(state: State): Slice {
   const query = state.searchQuery ?? "";
+  const bounds = selectionBounds(state);
   const rows: SliceRow[] = [];
   const end = Math.min(state.lines.length, state.top + state.height);
   for (let row = state.top; row < end; row++) {
     const text = state.lines[row] ?? "";
     const slice: SliceRow = { row, text, matches: findInLine(text, query) };
     if (row === state.cursor.row) slice.cursorCol = state.cursor.col;
+    if (bounds !== null && row >= bounds.start.row && row <= bounds.end.row) {
+      slice.selection = selectionOnRow(text, row, bounds);
+    }
     rows.push(slice);
   }
   return { top: state.top, total: state.lines.length, rows };
+}
+
+/** The selected columns of one row, end exclusive. Empty rows report one cell. */
+function selectionOnRow(text: string, row: number, bounds: Bounds): Range {
+  if (bounds.linewise) return { start: 0, end: Math.max(1, text.length) };
+  const start = row === bounds.start.row ? bounds.start.col : 0;
+  const end = row === bounds.end.row ? bounds.end.col + 1 : text.length;
+  return {
+    start: Math.min(start, text.length),
+    end: Math.min(end, text.length),
+  };
 }
 
 export function handleKey(
@@ -727,7 +773,8 @@ export function handleKey(
   keymap: Keymap,
 ): HandleResult {
   if (state.mode === "search") return handleSearchKey(state, token);
-  const resolution = resolveKeys(keymap, state.pending, token);
+  const visual = state.mode !== "normal";
+  const resolution = resolveKeys(keymap, state.pending, token, visual);
   if (resolution.action === undefined) {
     return { state: { ...state, pending: resolution.pending } };
   }
@@ -737,8 +784,35 @@ export function handleKey(
 function run(state: State, action: Action): HandleResult {
   switch (action) {
     case "close":
-    case "cancel":
       return { state, effect: { type: "close" } };
+    case "cancel":
+      // Esc leaves a visual selection; outside one it closes the reader.
+      if (state.mode !== "normal")
+        return { state: { ...state, mode: "normal", anchor: null } };
+      return { state, effect: { type: "close" } };
+    case "select":
+    case "selectLine":
+      return select(state, action === "select" ? "visual" : "visual-line");
+    case "yank":
+      return yankSelection(state);
+    case "yankLine":
+      return {
+        state,
+        effect: { type: "copy", text: state.lines[state.cursor.row] ?? "" },
+      };
+    case "yankToEnd":
+      return {
+        state,
+        effect: {
+          type: "copy",
+          text: (state.lines[state.cursor.row] ?? "").slice(state.cursor.col),
+        },
+      };
+    case "swapEnds":
+      if (state.anchor === null) return { state };
+      return {
+        state: { ...state, cursor: state.anchor, anchor: state.cursor },
+      };
     case "halfDown":
       return { state: scrollHalf(state, 1) };
     case "halfUp":
@@ -883,12 +957,68 @@ function move(state: State, pos: Pos & { want?: number }): State {
 }
 
 // ---------------------------------------------------------------------------
+// Selection
+
+interface Bounds {
+  start: Pos;
+  end: Pos;
+  linewise: boolean;
+}
+
+/** Start a visual mode, or leave it when it is already on; the anchor stays put when switching between them. */
+function select(state: State, mode: Mode): HandleResult {
+  if (state.mode === mode)
+    return { state: { ...state, mode: "normal", anchor: null } };
+  const anchor = state.mode === "normal" ? state.cursor : state.anchor;
+  return { state: { ...state, mode, anchor } };
+}
+
+/** The selected range, ordered so `start` is the top-left end; null outside a visual mode. */
+function selectionBounds(state: State): Bounds | null {
+  const mode = state.mode === "search" ? state.searchReturn : state.mode;
+  if ((mode !== "visual" && mode !== "visual-line") || state.anchor === null)
+    return null;
+  const anchor = state.anchor;
+  const cursor = state.cursor;
+  const anchorFirst =
+    anchor.row < cursor.row ||
+    (anchor.row === cursor.row && anchor.col <= cursor.col);
+  return {
+    start: anchorFirst ? anchor : cursor,
+    end: anchorFirst ? cursor : anchor,
+    linewise: mode === "visual-line",
+  };
+}
+
+/** `y`: copy the selection, drop it and put the cursor on its first character. */
+function yankSelection(state: State): HandleResult {
+  const bounds = selectionBounds(state);
+  const done: State = { ...state, mode: "normal", anchor: null };
+  if (bounds === null) return { state: done };
+  const rows = state.lines.slice(bounds.start.row, bounds.end.row + 1);
+  const text = bounds.linewise
+    ? rows.join("\n")
+    : rows
+        .map((line, index) => {
+          const row = bounds.start.row + index;
+          const from = row === bounds.start.row ? bounds.start.col : 0;
+          const to = row === bounds.end.row ? bounds.end.col + 1 : line.length;
+          return line.slice(from, to);
+        })
+        .join("\n");
+  const cursor = bounds.linewise
+    ? { row: bounds.start.row, col: 0 }
+    : bounds.start;
+  return { state: move(done, cursor), effect: { type: "copy", text } };
+}
+
+// ---------------------------------------------------------------------------
 // Search input
 
 function handleSearchKey(state: State, token: string): HandleResult {
   const leave = (current: State): State => ({
     ...current,
-    mode: "normal",
+    mode: current.searchReturn,
     searchInput: "",
   });
   if (token === "escape") return { state: leave(state) };
@@ -1090,12 +1220,14 @@ export function toggleBlock(
 
 interface PaintStyle {
   cursor(text: string): string;
+  selection(text: string): string;
   match(text: string): string;
 }
 
-/** Reverse video for the cursor, underline for search matches. */
+/** Reverse video for the cursor, a dark band for the selection, underline for matches. */
 export const DEFAULT_STYLE: PaintStyle = {
   cursor: (text) => `\x1b[7m${text}\x1b[27m`,
+  selection: (text) => `\x1b[48;5;236m${text}\x1b[49m`,
   match: (text) => `\x1b[4m${text}\x1b[24m`,
 };
 
@@ -1118,8 +1250,19 @@ function cells(line: string): Cell[] {
   return out;
 }
 
-type Kind = "plain" | "cursor" | "match";
+type Kind = "plain" | "cursor" | "selection" | "match";
 
+function within(
+  range: Range | undefined,
+  offset: number,
+  units: number,
+): boolean {
+  return (
+    range !== undefined && offset < range.end && offset + units > range.start
+  );
+}
+
+/** What a cell belongs to; the cursor wins over the selection, which wins over a match. */
 function kindAt(row: SliceRow, offset: number, units: number): Kind {
   if (
     row.cursorCol !== undefined &&
@@ -1128,10 +1271,10 @@ function kindAt(row: SliceRow, offset: number, units: number): Kind {
   ) {
     return "cursor";
   }
-  const hit = row.matches.some(
-    (match) => offset < match.end && offset + units > match.start,
-  );
-  return hit ? "match" : "plain";
+  if (within(row.selection, offset, units)) return "selection";
+  return row.matches.some((match) => within(match, offset, units))
+    ? "match"
+    : "plain";
 }
 
 export function paintRow(
@@ -1160,6 +1303,14 @@ export function paintRow(
     put(cell.text, kindAt(row, offset, cell.units));
     used += cell.width;
     offset += cell.units;
+  }
+  if (row.text === "" && row.selection !== undefined && used < width) {
+    put(" ", "selection");
+    used += 1;
+  }
+  if (row.text === "" && row.selection !== undefined && used < width) {
+    put(" ", "selection");
+    used += 1;
   }
   // A cursor on the end of the row, or on an empty row, is an inverted space.
   if (row.cursorCol !== undefined && row.cursorCol >= offset && used < width) {
@@ -1192,6 +1343,8 @@ interface SurfDeps {
   chat(): ChatLike | undefined;
   keymap: Keymap;
   normalize(data: string): string[];
+  copy(text: string): Promise<void>;
+  notify(text: string, level: "info" | "warning" | "error"): void;
   requestRender(): void;
   close(): void;
   style?: PaintStyle;
@@ -1288,6 +1441,12 @@ export class SurfView implements Component {
 
   private apply(effect: Effect): void {
     if (effect.type === "close") this.deps.close();
+    if (effect.type === "copy") {
+      void this.deps.copy(effect.text).catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.deps.notify(`Copy failed: ${reason}`, "error");
+      });
+    }
   }
 }
 
@@ -1322,6 +1481,8 @@ export default function vimSurf(pi: ExtensionAPI): void {
           chat: () => findChat(tui),
           keymap: config.keys,
           normalize: (data) => normalizeKey(data, KEY_OPTIONS),
+          copy: (text) => copyToClipboard(text),
+          notify: (text, level) => ctx.ui.notify(text, level),
           requestRender: () => tui.requestRender(),
           close: () => {
             for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();

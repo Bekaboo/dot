@@ -467,6 +467,87 @@ describe("core", () => {
     );
   });
 
+  test("v selects characters and y copies them, leaving the cursor at the start", () => {
+    const state = press(
+      createState(["alpha beta"], { height: 2 }),
+      "v",
+      "l",
+      "l",
+    );
+    assert.equal(state.mode, "visual");
+    const copied = handleKey(state, "y", keymap);
+    assert.deepEqual(copied.effect, { type: "copy", text: "alp" });
+    assert.equal(copied.state.mode, "normal");
+    assert.equal(copied.state.anchor, null);
+    assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
+  });
+
+  test("V copies whole rows", () => {
+    const state = press(
+      createState(["one", "two", "three"], { height: 3, follow: false }),
+      "V",
+      "j",
+    );
+    const copied = handleKey(state, "y", keymap);
+    assert.deepEqual(copied.effect, { type: "copy", text: "one\ntwo" });
+    assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
+  });
+
+  test("Y copies to the end of the row and yy the whole row", () => {
+    const state = press(createState(["alpha beta"], { height: 2 }), "l", "l");
+    assert.deepEqual(handleKey(state, "Y", keymap).effect, {
+      type: "copy",
+      text: "pha beta",
+    });
+    const half = handleKey(state, "y", keymap).state;
+    assert.deepEqual(half.pending, ["y"], "y waits for yy");
+    assert.deepEqual(handleKey(half, "y", keymap).effect, {
+      type: "copy",
+      text: "alpha beta",
+    });
+  });
+
+  test("o swaps the two ends of the selection", () => {
+    const state = press(
+      createState(["alpha beta"], { height: 2 }),
+      "v",
+      "l",
+      "l",
+    );
+    const swapped = press(state, "o");
+    assert.deepEqual(swapped.cursor, { row: 0, col: 0 });
+    assert.deepEqual(swapped.anchor, { row: 0, col: 2 });
+    assert.deepEqual(handleKey(swapped, "y", keymap).effect, {
+      type: "copy",
+      text: "alp",
+    });
+    assert.deepEqual(press(state, "O").cursor, { row: 0, col: 0 });
+  });
+
+  test("Esc leaves the selection without closing; i still closes", () => {
+    const state = press(createState(["a"], { height: 2 }), "v");
+    const left = handleKey(state, "escape", keymap);
+    assert.equal(left.effect, undefined);
+    assert.equal(left.state.mode, "normal");
+    assert.deepEqual(handleKey(state, "i", keymap).effect, { type: "close" });
+  });
+
+  test("the slice carries the selected columns of every row", () => {
+    const state = press(
+      createState(["abc", "def"], { height: 3, follow: false }),
+      "v",
+      "j",
+      "l",
+    );
+    assert.deepEqual(
+      visibleSlice(state).rows.map((row) => row.selection),
+      [
+        { start: 0, end: 3 },
+        { start: 0, end: 2 },
+      ],
+    );
+  });
+
   test("Esc leaves search without moving; enter jumps to the first match", () => {
     const top = press(open(5), "g", "g");
     const typing = press(top, "/", "t", "a", "i", "l");
@@ -665,6 +746,20 @@ describe("paint", () => {
     );
   });
 
+  test("the selection is drawn as a band", () => {
+    const slice = {
+      top: 0,
+      total: 1,
+      rows: [
+        { row: 0, text: "abc", selection: { start: 0, end: 2 }, matches: [] },
+      ],
+    };
+    assert.equal(
+      paintRows(slice, 3, 1, DEFAULT_STYLE)[0],
+      "\x1b[48;5;236mab\x1b[49mc",
+    );
+  });
+
   test("blank rows fill the height", () => {
     assert.deepEqual(
       paintRows({ top: 0, total: 0, rows: [] }, 3, 2, DEFAULT_STYLE),
@@ -681,7 +776,7 @@ describe("view", () => {
    *
    * @param rendered - Lines of one chat block.
    */
-  function mount(rendered) {
+  function mount(rendered, overrides = {}) {
     const chat = { render: () => [], children: [block(rendered)] };
     const closed = [];
     const view = new SurfView({
@@ -690,8 +785,11 @@ describe("view", () => {
       chat: () => chat,
       keymap,
       normalize: (data) => normalizeKey(data),
+      copy: async () => {},
+      notify: () => {},
       requestRender: () => {},
       close: () => closed.push(true),
+      ...overrides,
     });
     return { view, closed };
   }
@@ -718,6 +816,29 @@ describe("view", () => {
     assert.match(view.render(20)[0], /\x1b\[7mo\x1b\[27mne/);
     view.handleInput("i");
     assert.equal(closed.length, 1);
+  });
+
+  test("y copies the selection through the clipboard", async () => {
+    const copied = [];
+    const { view } = mount(["alpha"], {
+      copy: async (text) => copied.push(text),
+    });
+    view.handleInput("vlly");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(copied, ["alp"]);
+  });
+
+  test("a failing clipboard write is reported instead of thrown", async () => {
+    const notices = [];
+    const { view } = mount(["alpha"], {
+      copy: async () => {
+        throw new Error("no clipboard");
+      },
+      notify: (text, level) => notices.push([text, level]),
+    });
+    view.handleInput("vlly");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(notices, [["Copy failed: no clipboard", "error"]]);
   });
 
   test("the search prompt takes the last row while typing", () => {
