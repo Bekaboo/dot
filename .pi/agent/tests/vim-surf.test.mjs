@@ -4,11 +4,13 @@ import test, { describe } from "node:test";
 
 import {
   canonicalKeyId,
+  codeBlockAt,
   compileKeys,
   createState,
   DEFAULT_KEYS,
   DEFAULT_OPEN,
   DEFAULT_STYLE,
+  fileAt,
   findChat,
   handleKey,
   loadConfig,
@@ -26,6 +28,7 @@ import {
   setHeight,
   setLines,
   toggleBlock,
+  urlAt,
   visibleSlice,
   wordBackward,
   wordEnd,
@@ -130,6 +133,46 @@ describe("text", () => {
       row: 0,
       col: 0,
     });
+  });
+});
+
+describe("blocks and references", () => {
+  test("a fenced block is found from any of its rows, without the fences", () => {
+    const buffer = ["text", "```ts", "const a = 1;", "```", "after"];
+    assert.equal(codeBlockAt(buffer, 2), "const a = 1;");
+    assert.equal(
+      codeBlockAt(buffer, 1),
+      "const a = 1;",
+      "the fence row counts as inside",
+    );
+    assert.equal(codeBlockAt(buffer, 0), null);
+    assert.equal(codeBlockAt(["```", "open ended"], 1), "open ended");
+    assert.equal(codeBlockAt(["~~~", "x", "~~~"], 1), "x");
+  });
+
+  test("a URL is found under the cursor and loses the punctuation after it", () => {
+    const line =
+      "see https://example.com/a?b=1, and (https://example.com/b) too";
+    assert.equal(urlAt(line, 6), "https://example.com/a?b=1");
+    assert.equal(urlAt(line, 0), null);
+    assert.equal(
+      urlAt(line, line.indexOf("(https") + 1),
+      "https://example.com/b",
+    );
+  });
+
+  test("a file reference keeps its line number and ignores URLs and plain words", () => {
+    assert.deepEqual(fileAt("src/core.ts:42:7", 3), {
+      path: "src/core.ts",
+      line: 42,
+    });
+    assert.deepEqual(fileAt("see `src/core.ts` now", 6), {
+      path: "src/core.ts",
+    });
+    assert.deepEqual(fileAt("~/notes.md", 2), { path: "~/notes.md" });
+    assert.equal(fileAt("https://example.com/x.ts", 8), null);
+    assert.equal(fileAt("hello world", 2), null);
+    assert.equal(fileAt("src/core.ts 42", 13), null, "a space has no file");
   });
 });
 
@@ -548,6 +591,46 @@ describe("core", () => {
     );
   });
 
+  test("y. copies the code block under the cursor, or says there is none", () => {
+    const buffer = ["```js", "let a = 1;", "```", "text"];
+    const state = createState(buffer, { height: 4, follow: false });
+    const inside = press(state, "j");
+    assert.deepEqual(handleKey(press(inside, "y"), ".", keymap).effect, {
+      type: "copy",
+      text: "let a = 1;",
+    });
+    const outside = press(state, "j", "j", "j");
+    assert.deepEqual(handleKey(press(outside, "y"), ".", keymap).effect, {
+      type: "notice",
+      text: "No code block",
+    });
+  });
+
+  test("gx opens the URL under the cursor, and says when there is none", () => {
+    const state = createState(["see https://example.com/x now"], { height: 2 });
+    const onUrl = press(state, "l", "l", "l", "l");
+    assert.deepEqual(handleKey(press(onUrl, "g"), "x", keymap).effect, {
+      type: "open-url",
+      url: "https://example.com/x",
+    });
+    assert.deepEqual(handleKey(press(state, "0", "g"), "x", keymap).effect, {
+      type: "notice",
+      text: "No URL under cursor",
+    });
+  });
+
+  test("gf and ]f open the file under the cursor at its line", () => {
+    const state = createState(["at src/core.ts:42 here"], { height: 2 });
+    const hit = press(state, "l", "l", "l");
+    const expected = { type: "open-file", path: "src/core.ts", line: 42 };
+    assert.deepEqual(handleKey(press(hit, "g"), "f", keymap).effect, expected);
+    assert.deepEqual(handleKey(press(hit, "]"), "f", keymap).effect, expected);
+    assert.deepEqual(handleKey(press(state, "0", "g"), "f", keymap).effect, {
+      type: "notice",
+      text: "No file under cursor",
+    });
+  });
+
   test("Esc leaves search without moving; enter jumps to the first match", () => {
     const top = press(open(5), "g", "g");
     const typing = press(top, "/", "t", "a", "i", "l");
@@ -771,6 +854,9 @@ describe("paint", () => {
 describe("view", () => {
   const block = (rendered) => ({ render: () => rendered });
 
+  /** One macrotask, enough for a resolved clipboard or opener promise. */
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
   /**
    * Mount the overlay on a fake chat.
    *
@@ -839,6 +925,40 @@ describe("view", () => {
     view.handleInput("vlly");
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(notices, [["Copy failed: no clipboard", "error"]]);
+  });
+
+  test("gx hands the URL to the opener, and a failure is reported", async () => {
+    const opened = [];
+    const notices = [];
+    const { view } = mount(["https://example.com/x"], {
+      open: async (target) => opened.push(target),
+      notify: (text, level) => notices.push([text, level]),
+    });
+    view.handleInput("gx");
+    await tick();
+    assert.deepEqual(opened, [
+      { type: "open-url", url: "https://example.com/x" },
+    ]);
+    assert.deepEqual(notices, []);
+
+    const failing = mount(["https://example.com/x"], {
+      open: async () => {
+        throw new Error("no browser");
+      },
+      notify: (text, level) => notices.push([text, level]),
+    });
+    failing.view.handleInput("gx");
+    await tick();
+    assert.deepEqual(notices, [["Open failed: no browser", "error"]]);
+  });
+
+  test("a key with no target warns instead of doing nothing", () => {
+    const notices = [];
+    const { view } = mount(["nothing here"], {
+      notify: (text, level) => notices.push([text, level]),
+    });
+    view.handleInput("y.");
+    assert.deepEqual(notices, [["No code block", "warning"]]);
   });
 
   test("the search prompt takes the last row while typing", () => {

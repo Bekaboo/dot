@@ -5,20 +5,12 @@
  * so this extension opens a full-screen overlay over the chat's own rendered
  * content: motions, message jumps, search, visual yank, links, expandable tool
  * output, live follow and the mouse wheel. Nothing is ever edited.
- *
- * Every key comes from `vimSurf.keys` in settings.json, one key id (`ctrl+d`),
- * a vim-style sequence (`gg`, `]]`, `y.`) or a list of either per action. The
- * shortcut that opens the reader is `vimSurf.open`; a bad value throws while Pi
- * loads the extension, so a typo is visible instead of silent.
- *
- * The reader draws plain text: it renders the chat's own blocks at its own
- * width, strips their colors and paints only the cursor, the selection and the
- * search matches. Pi exposes no public path to the chat, so the transcript is
- * reached through the private ScrollView that Pi's own footer uses.
  */
 
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 
 import {
   copyToClipboard,
@@ -32,6 +24,7 @@ import {
   type KeyId,
   parseKey,
   stripTerminalSequences,
+  type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
   visibleWidth,
@@ -224,6 +217,103 @@ export function searchFrom(
   return null;
 }
 
+const FENCE = /^\s*(```|~~~)/;
+
+/** The fenced code block that contains `row`, without its fences; null when the row is outside one. */
+export function codeBlockAt(
+  lines: readonly string[],
+  row: number,
+): string | null {
+  let open = -1;
+  let marker = "";
+  for (let index = 0; index < lines.length; index++) {
+    const match = FENCE.exec(lines[index] ?? "");
+    if (match === null) continue;
+    if (open < 0) {
+      open = index;
+      marker = match[1];
+      continue;
+    }
+    if (match[1] !== marker) continue;
+    if (row >= open && row <= index) {
+      return lines.slice(open + 1, index).join("\n");
+    }
+    open = -1;
+  }
+  // An unterminated block runs to the end of the buffer.
+  return open >= 0 && row >= open ? lines.slice(open + 1).join("\n") : null;
+}
+
+const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/g;
+
+const TRAILING_PUNCTUATION = /[.,;:!?'"]$/;
+
+const CLOSING_BRACKETS: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+  ">": "<",
+};
+
+function count(text: string, char: string): number {
+  let total = 0;
+  for (const current of text) if (current === char) total++;
+  return total;
+}
+
+/** A URL without the punctuation that follows it, and without a bracket it does not close. */
+function trimUrl(url: string): string {
+  let text = url;
+  for (;;) {
+    if (TRAILING_PUNCTUATION.test(text)) {
+      text = text.slice(0, -1);
+      continue;
+    }
+    const last = text[text.length - 1];
+    const open = last === undefined ? undefined : CLOSING_BRACKETS[last];
+    if (open === undefined || count(text, last) <= count(text, open))
+      return text;
+    text = text.slice(0, -1);
+  }
+}
+
+/** The URL under `col`, or null. */
+export function urlAt(line: string, col: number): string | null {
+  for (const match of line.matchAll(URL_PATTERN)) {
+    const start = match.index;
+    const url = trimUrl(match[0]);
+    if (col >= start && col < start + url.length) return url;
+  }
+  return null;
+}
+
+interface FileRef {
+  path: string;
+  line?: number;
+}
+
+const FILE_PATH = /^[\w.\-~@+/]+$/;
+
+/** The file path (with an optional `:line`) under `col`; null for URLs, plain words and spaces. */
+export function fileAt(line: string, col: number): FileRef | null {
+  if (col < 0 || col >= line.length || /\s/.test(line[col])) return null;
+  let start = col;
+  let end = col;
+  while (start > 0 && !/\s/.test(line[start - 1])) start--;
+  while (end < line.length && !/\s/.test(line[end])) end++;
+  const token = line
+    .slice(start, end)
+    .replace(/^[`'"([<{]+/, "")
+    .replace(/[`'"[\])>}.,;!?]+$/, "");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token)) return null;
+  const parts = /^(.+?)(?::(\d+))?(?::\d+)?$/.exec(token);
+  if (parts === null) return null;
+  const path = parts[1];
+  const pathLike = path.includes("/") || /\.[A-Za-z0-9]+$/.test(path);
+  if (!FILE_PATH.test(path) || !pathLike || /^\.+$/.test(path)) return null;
+  return parts[2] === undefined ? { path } : { path, line: Number(parts[2]) };
+}
+
 // ---------------------------------------------------------------------------
 // Keys: terminal input to tokens, settings to actions
 
@@ -256,6 +346,9 @@ type Action =
   | "yankLine"
   | "yankToEnd"
   | "swapEnds"
+  | "yankCode"
+  | "openUrl"
+  | "openFile"
   | "close"
   | "cancel";
 
@@ -288,6 +381,9 @@ const ACTIONS: readonly Action[] = [
   "yankLine",
   "yankToEnd",
   "swapEnds",
+  "yankCode",
+  "openUrl",
+  "openFile",
   "close",
   "cancel",
 ];
@@ -321,6 +417,9 @@ export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
   yankLine: ["yy"],
   yankToEnd: ["Y"],
   swapEnds: ["o", "O"],
+  yankCode: ["y."],
+  openUrl: ["gx"],
+  openFile: ["gf", "]f"],
   close: ["i"],
   cancel: ["escape"],
 };
@@ -626,7 +725,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type Mode = "normal" | "search" | "visual" | "visual-line";
 
-type Effect = { type: "close" } | { type: "copy"; text: string };
+type OpenTarget =
+  | { type: "open-url"; url: string }
+  | { type: "open-file"; path: string; line?: number };
+
+type Effect =
+  | { type: "close" }
+  | { type: "copy"; text: string }
+  | { type: "notice"; text: string }
+  | OpenTarget;
 
 interface State {
   readonly lines: readonly string[];
@@ -813,6 +920,34 @@ function run(state: State, action: Action): HandleResult {
       return {
         state: { ...state, cursor: state.anchor, anchor: state.cursor },
       };
+    case "yankCode": {
+      const code = codeBlockAt(state.lines, state.cursor.row);
+      return code === null
+        ? { state, effect: { type: "notice", text: "No code block" } }
+        : { state, effect: { type: "copy", text: code } };
+    }
+    case "openUrl": {
+      const url = urlAt(state.lines[state.cursor.row] ?? "", state.cursor.col);
+      return url === null
+        ? { state, effect: { type: "notice", text: "No URL under cursor" } }
+        : { state, effect: { type: "open-url", url } };
+    }
+    case "openFile": {
+      const ref = fileAt(state.lines[state.cursor.row] ?? "", state.cursor.col);
+      if (ref === null) {
+        return {
+          state,
+          effect: { type: "notice", text: "No file under cursor" },
+        };
+      }
+      return {
+        state,
+        effect:
+          ref.line === undefined
+            ? { type: "open-file", path: ref.path }
+            : { type: "open-file", path: ref.path, line: ref.line },
+      };
+    }
     case "halfDown":
       return { state: scrollHalf(state, 1) };
     case "halfUp":
@@ -1344,6 +1479,7 @@ interface SurfDeps {
   keymap: Keymap;
   normalize(data: string): string[];
   copy(text: string): Promise<void>;
+  open(target: OpenTarget): Promise<void>;
   notify(text: string, level: "info" | "warning" | "error"): void;
   requestRender(): void;
   close(): void;
@@ -1440,14 +1576,104 @@ export class SurfView implements Component {
   }
 
   private apply(effect: Effect): void {
-    if (effect.type === "close") this.deps.close();
-    if (effect.type === "copy") {
-      void this.deps.copy(effect.text).catch((error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error);
-        this.deps.notify(`Copy failed: ${reason}`, "error");
-      });
+    switch (effect.type) {
+      case "close":
+        this.deps.close();
+        return;
+      case "notice":
+        this.deps.notify(effect.text, "warning");
+        return;
+      case "copy":
+        void this.deps
+          .copy(effect.text)
+          .catch((error: unknown) => this.fail("Copy failed", error));
+        return;
+      case "open-url":
+      case "open-file":
+        void this.deps
+          .open(effect)
+          .catch((error: unknown) => this.fail("Open failed", error));
+        return;
     }
   }
+
+  private fail(prefix: string, error: unknown): void {
+    const reason = error instanceof Error ? error.message : String(error);
+    this.deps.notify(`${prefix}: ${reason}`, "error");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Opening URLs and files
+
+/** Detached desktop opener; resolves once the process has started. */
+function launch(command: string, args: string[]): Promise<void> {
+  return new Promise((done, failed) => {
+    const child = spawn(command, args, { detached: true, stdio: "ignore" });
+    child.once("error", failed);
+    child.once("spawn", () => {
+      child.unref();
+      done();
+    });
+  });
+}
+
+function opener(platform: string): { command: string; args: string[] } {
+  if (platform === "darwin") return { command: "open", args: [] };
+  if (platform === "win32")
+    return { command: "cmd", args: ["/c", "start", ""] };
+  return { command: "xdg-open", args: [] };
+}
+
+/** `~` and `~/` expand from the home directory; other paths resolve against Pi's cwd. */
+function resolveTarget(path: string, cwd: string, home: string): string {
+  if (path === "~" || path.startsWith("~/")) return join(home, path.slice(2));
+  return isAbsolute(path) ? path : resolve(cwd, path);
+}
+
+/** Run the editor in the foreground with the TUI stopped, then resume the reader. */
+function runEditor(tui: TUI, command: string, args: string[]): void {
+  tui.stop();
+  try {
+    const result = spawnSync(command, args, { stdio: "inherit" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      const reason =
+        result.signal === null
+          ? `exit ${result.status}`
+          : `signal ${result.signal}`;
+      throw new Error(reason);
+    }
+  } finally {
+    tui.start();
+    tui.requestRender(true);
+  }
+}
+
+interface OpenDeps {
+  cwd: string;
+  home: string;
+  tui: TUI;
+}
+
+/** Open a URL or a file from a `gx` / `gf` key; throws with a message the reader shows. */
+async function openTarget(target: OpenTarget, deps: OpenDeps): Promise<void> {
+  if (target.type === "open-url") {
+    const app = opener(process.platform);
+    await launch(app.command, [...app.args, target.url]);
+    return;
+  }
+  const path = resolveTarget(target.path, deps.cwd, deps.home);
+  if (!existsSync(path)) throw new Error(`File not found: ${target.path}`);
+  const editor = (process.env.VISUAL || process.env.EDITOR || "").trim();
+  if (editor !== "") {
+    const [command, ...args] = editor.split(/\s+/);
+    const at = target.line === undefined ? [] : [`+${target.line}`];
+    runEditor(deps.tui, command, [...args, ...at, path]);
+    return;
+  }
+  const app = opener(process.platform);
+  await launch(app.command, [...app.args, path]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1482,6 +1708,8 @@ export default function vimSurf(pi: ExtensionAPI): void {
           keymap: config.keys,
           normalize: (data) => normalizeKey(data, KEY_OPTIONS),
           copy: (text) => copyToClipboard(text),
+          open: (target) =>
+            openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
           notify: (text, level) => ctx.ui.notify(text, level),
           requestRender: () => tui.requestRender(),
           close: () => {
