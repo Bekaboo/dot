@@ -14,6 +14,7 @@ import {
   DEFAULT_STYLE,
   fileAt,
   findChat,
+  findInLine,
   handleKey,
   loadConfig,
   matchingBracket,
@@ -34,6 +35,7 @@ import {
   toggleBlock,
   urlAt,
   visibleSlice,
+  wordAt,
   wordBackward,
   wordEnd,
   wordForward,
@@ -174,6 +176,26 @@ describe("blocks and references", () => {
     assert.equal(codeBlockAt(buffer, 0), null);
     assert.equal(codeBlockAt(["```", "open ended"], 1), "open ended");
     assert.equal(codeBlockAt(["~~~", "x", "~~~"], 1), "x");
+  });
+
+  test("findInLine takes every occurrence, or only whole words", () => {
+    assert.deepEqual(findInLine("cat concatenate cat", "cat"), [
+      { start: 0, end: 3 },
+      { start: 7, end: 10 },
+      { start: 16, end: 19 },
+    ]);
+    assert.deepEqual(findInLine("cat concatenate cat", "cat", true), [
+      { start: 0, end: 3 },
+      { start: 16, end: 19 },
+    ]);
+    assert.deepEqual(findInLine("CATS", "cat", true), []);
+  });
+
+  test("wordAt takes the word at or after the cursor on its row", () => {
+    const buffer = ["call (alpha) end"];
+    assert.equal(wordAt(buffer, { row: 0, col: 0 }), "call");
+    assert.equal(wordAt(buffer, { row: 0, col: 5 }), "alpha");
+    assert.equal(wordAt(buffer, { row: 0, col: 17 }), null);
   });
 
   test("a URL is found under the cursor and loses the punctuation after it", () => {
@@ -697,6 +719,95 @@ describe("core", () => {
       row: 1,
       col: 6,
     });
+  });
+
+  test("* searches the word under the cursor, whole words only, without moving first", () => {
+    const buffer = ["cat concatenate cat"];
+    const start = createState(buffer, { height: 2, follow: false });
+    const found = runAction(start, "searchWord").state;
+    assert.equal(found.searchQuery, "cat");
+    assert.equal(found.searchWholeWord, true);
+    assert.deepEqual(
+      found.cursor,
+      { row: 0, col: 16 },
+      "skips the longer word and the match under the cursor",
+    );
+    assert.deepEqual(run(found, "searchNext").cursor, { row: 0, col: 0 });
+    assert.deepEqual(runAction(found, "searchWordBack").state.cursor, {
+      row: 0,
+      col: 0,
+    });
+  });
+
+  test("* paints only whole-word matches", () => {
+    const buffer = ["cat concatenate cat"];
+    const state = runAction(
+      createState(buffer, { height: 2, follow: false }),
+      "searchWord",
+    ).state;
+    assert.deepEqual(visibleSlice(state).rows[0].matches, [
+      { start: 0, end: 3 },
+      { start: 16, end: 19 },
+    ]);
+  });
+
+  test("* in visual mode searches the selected text literally", () => {
+    const buffer = ["foo bar foo"];
+    const selected = run(
+      createState(buffer, { height: 2 }),
+      "right",
+      "right",
+      "right",
+      "right",
+      "select",
+      "right",
+      "right",
+    );
+    const found = runAction(selected, "searchWord").state;
+    assert.equal(found.searchQuery, "bar");
+    assert.equal(found.searchWholeWord, false);
+    assert.equal(found.mode, "normal");
+    assert.equal(found.anchor, null);
+    assert.deepEqual(found.cursor, { row: 0, col: 4 });
+  });
+
+  test("* in visual mode falls back to the word under the cursor for a multi-row selection", () => {
+    const selected = run(
+      createState(["alpha beta", "gamma"], { height: 2, follow: false }),
+      "select",
+      "down",
+    );
+    const found = runAction(selected, "searchWord").state;
+    assert.equal(found.searchQuery, "gamma");
+    assert.equal(found.searchWholeWord, true);
+  });
+
+  test("/ searches literally again after *", () => {
+    const state = run(
+      createState(["cat concatenate cat"], { height: 2 }),
+      "searchWord",
+    );
+    const typed = enter(find(state, "con"));
+    assert.equal(typed.searchWholeWord, false);
+    assert.equal(typed.searchQuery, "con");
+    assert.deepEqual(
+      typed.cursor,
+      { row: 0, col: 4 },
+      "matches inside a longer word",
+    );
+  });
+
+  test("/ inside a selection returns to it", () => {
+    const selected = run(
+      createState(["one two", "three"], { height: 2 }),
+      "select",
+      "right",
+    );
+    const typed = handleKey(selected, "/", keymap).state;
+    assert.equal(typed.mode, "search");
+    const back = handleKey(typed, "escape", keymap).state;
+    assert.equal(back.mode, "visual");
+    assert.deepEqual(back.anchor, { row: 1, col: 0 });
   });
 
   test("an uppercase query is case-sensitive", () => {

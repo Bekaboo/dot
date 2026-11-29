@@ -219,13 +219,36 @@ function bracketAhead(lines: readonly string[], cur: Pos): Pos | null {
   return null;
 }
 
+/** The word at or after the cursor on its row (letters, digits and underscore), or null. */
+export function wordAt(lines: readonly string[], cur: Pos): string | null {
+  const line = lines[cur.row] ?? "";
+  let start = cur.col;
+  while (start < line.length && !/\w/.test(line[start])) start++;
+  if (start >= line.length) return null;
+  let end = start;
+  while (end < line.length && /\w/.test(line[end])) end++;
+  return line.slice(start, end);
+}
+
+const isWordChar = (char: string | undefined): boolean =>
+  char !== undefined && /\w/.test(char);
+
 /** A query with an uppercase character is case-sensitive, vim's smartcase. */
 export function isCaseSensitive(query: string): boolean {
   return query !== query.toLowerCase();
 }
 
-/** Every occurrence of `query` in `line`, left to right. */
-export function findInLine(line: string, query: string): Range[] {
+/**
+ * Every occurrence of `query` in `line`, left to right.
+ *
+ * @param wholeWord - Only count occurrences that stand as a word of their own,
+ *   as `*` and `#` do.
+ */
+export function findInLine(
+  line: string,
+  query: string,
+  wholeWord = false,
+): Range[] {
   if (query === "") return [];
   const sensitive = isCaseSensitive(query);
   const needle = sensitive ? query : query.toLowerCase();
@@ -236,7 +259,10 @@ export function findInLine(line: string, query: string): Range[] {
     at !== -1;
     at = haystack.indexOf(needle, at + 1)
   ) {
-    out.push({ start: at, end: at + needle.length });
+    const bounded =
+      !wholeWord ||
+      (!isWordChar(line[at - 1]) && !isWordChar(line[at + needle.length]));
+    if (bounded) out.push({ start: at, end: at + needle.length });
   }
   return out;
 }
@@ -247,15 +273,18 @@ export function searchFrom(
   cur: Pos,
   query: string,
   forward: boolean,
+  wholeWord = false,
 ): Pos | null {
   const count = lines.length;
   for (let step = 0; step <= count; step++) {
     const row =
       (((cur.row + (forward ? step : -step)) % count) + count) % count;
-    const hits = findInLine(lines[row] ?? "", query).filter((hit) => {
-      if (step !== 0) return true;
-      return forward ? hit.start > cur.col : hit.start < cur.col;
-    });
+    const hits = findInLine(lines[row] ?? "", query, wholeWord).filter(
+      (hit) => {
+        if (step !== 0) return true;
+        return forward ? hit.start > cur.col : hit.start < cur.col;
+      },
+    );
     const hit = forward ? hits[0] : hits[hits.length - 1];
     if (hit !== undefined) return { row, col: hit.start };
   }
@@ -383,6 +412,8 @@ type Action =
   | "searchBack"
   | "searchNext"
   | "searchPrev"
+  | "searchWord"
+  | "searchWordBack"
   | "select"
   | "selectLine"
   | "selectBlock"
@@ -421,6 +452,8 @@ const ACTIONS: readonly Action[] = [
   "searchBack",
   "searchNext",
   "searchPrev",
+  "searchWord",
+  "searchWordBack",
   "select",
   "selectLine",
   "selectBlock",
@@ -460,6 +493,8 @@ export const DEFAULT_KEYS: Readonly<Record<Action, readonly string[]>> = {
   searchBack: ["?"],
   searchNext: ["n"],
   searchPrev: ["N"],
+  searchWord: ["*"],
+  searchWordBack: ["#"],
   select: ["v"],
   selectLine: ["V"],
   selectBlock: ["ctrl+v"],
@@ -769,6 +804,8 @@ interface State {
   readonly pending: readonly string[];
   readonly searchInput: string;
   readonly searchQuery: string | null;
+  /** The query came from `*` / `#`, so it only matches whole words. */
+  readonly searchWholeWord: boolean;
   readonly searchForward: boolean;
   /** Mode `/` and `?` return to when they finish. */
   readonly searchReturn: Mode;
@@ -805,6 +842,7 @@ export function createState(
     pending: [],
     searchInput: "",
     searchQuery: null,
+    searchWholeWord: false,
     searchForward: true,
     searchReturn: "normal",
     following: false,
@@ -877,7 +915,11 @@ export function visibleSlice(state: State): Slice {
   const end = Math.min(state.lines.length, state.top + state.height);
   for (let row = state.top; row < end; row++) {
     const text = state.lines[row] ?? "";
-    const slice: SliceRow = { row, text, matches: findInLine(text, query) };
+    const slice: SliceRow = {
+      row,
+      text,
+      matches: findInLine(text, query, state.searchWholeWord),
+    };
     if (row === state.cursor.row) slice.cursorCol = state.cursor.col;
     if (bounds !== null && row >= bounds.start.row && row <= bounds.end.row) {
       slice.selection = selectionOnRow(text, row, bounds);
@@ -887,7 +929,7 @@ export function visibleSlice(state: State): Slice {
   return { top: state.top, total: state.lines.length, rows };
 }
 
-/** The selected columns of one row, end exclusive. Empty rows report one cell. */
+/** The selected columns of one row, end exclusive; the paint and the copy share it. */
 function selectionOnRow(text: string, row: number, bounds: Bounds): Range {
   if (bounds.block) {
     return {
@@ -999,6 +1041,8 @@ export function runAction(state: State, action: Action): HandleResult {
           mode: "search",
           searchInput: "",
           searchForward: true,
+          searchReturn: state.mode,
+          searchWholeWord: false,
         },
       };
     case "searchBack":
@@ -1008,12 +1052,18 @@ export function runAction(state: State, action: Action): HandleResult {
           mode: "search",
           searchInput: "",
           searchForward: false,
+          searchReturn: state.mode,
+          searchWholeWord: false,
         },
       };
     case "searchNext":
       return repeatSearch(state, true);
     case "searchPrev":
       return repeatSearch(state, false);
+    case "searchWord":
+      return searchWord(state, true);
+    case "searchWordBack":
+      return searchWord(state, false);
   }
   const pos = motion(state, action);
   return pos === null ? { state } : { state: move(state, pos) };
@@ -1193,26 +1243,14 @@ function yankSelection(state: State): HandleResult {
   const done: State = { ...state, mode: "normal", anchor: null };
   if (bounds === null) return { state: done };
   const rows = state.lines.slice(bounds.start.row, bounds.end.row + 1);
-  const text = bounds.block
-    ? rows
-        .map((line) =>
-          line.slice(
-            Math.min(bounds.start.col, line.length),
-            Math.min(bounds.end.col + 1, line.length),
-          ),
-        )
-        .join("\n")
-    : bounds.linewise
-      ? rows.join("\n")
-      : rows
-          .map((line, index) => {
-            const row = bounds.start.row + index;
-            const from = row === bounds.start.row ? bounds.start.col : 0;
-            const to =
-              row === bounds.end.row ? bounds.end.col + 1 : line.length;
-            return line.slice(from, to);
-          })
-          .join("\n");
+  const text = bounds.linewise
+    ? rows.join("\n")
+    : rows
+        .map((line, index) => {
+          const range = selectionOnRow(line, bounds.start.row + index, bounds);
+          return line.slice(range.start, range.end);
+        })
+        .join("\n");
   const cursor = bounds.linewise
     ? { row: bounds.start.row, col: 0 }
     : bounds.start;
@@ -1234,6 +1272,7 @@ function handleSearchKey(state: State, token: string): HandleResult {
   if (token === "enter") {
     const query =
       state.searchInput !== "" ? state.searchInput : state.searchQuery;
+    // `/` and `?` search the literal query, not a whole-word one left by `*`.
     const done = leave(state);
     if (query === null || query === "") return { state: done };
     return runSearch(
@@ -1247,6 +1286,37 @@ function handleSearchKey(state: State, token: string): HandleResult {
     return { state: { ...state, searchInput: state.searchInput + char } };
   }
   return { state };
+}
+
+/**
+ * `*` and `#`: search the selected text, or else the word under the cursor.
+ * Normal-mode searches match whole words only; a visual selection is literal.
+ */
+function searchWord(state: State, forward: boolean): HandleResult {
+  const selected = selectedText(state);
+  const query = selected ?? wordAt(state.lines, state.cursor);
+  if (query === null) return { state };
+  const started: State = {
+    ...state,
+    mode: "normal",
+    anchor: null,
+    pending: [],
+    searchQuery: query,
+    searchWholeWord: selected === null,
+    searchForward: forward,
+  };
+  return runSearch(started, query, forward);
+}
+
+/** Text of a single-row selection, trimmed; undefined for no selection or a multi-row one. */
+function selectedText(state: State): string | null {
+  const bounds = selectionBounds(state);
+  if (bounds === null || bounds.start.row !== bounds.end.row) return null;
+  const row = bounds.start.row;
+  const line = state.lines[row] ?? "";
+  const range = selectionOnRow(line, row, bounds);
+  const text = line.slice(range.start, range.end).trim();
+  return text === "" ? null : text;
 }
 
 function repeatSearch(state: State, same: boolean): HandleResult {
@@ -1266,7 +1336,13 @@ function runSearch(
 ): HandleResult {
   const hit =
     state.lines.length > 0
-      ? searchFrom(state.lines, state.cursor, query, forward)
+      ? searchFrom(
+          state.lines,
+          state.cursor,
+          query,
+          forward,
+          state.searchWholeWord,
+        )
       : null;
   if (hit === null) return { state };
   return { state: move(state, hit) };
