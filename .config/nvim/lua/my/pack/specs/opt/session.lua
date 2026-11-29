@@ -30,11 +30,11 @@ return {
       })
 
       vim.keymap.set('n', '<Leader>w', function()
-        session.select(true)
+        session.select()
       end, { desc = 'Load session (workspace) interactively' })
 
       vim.keymap.set('n', '<Leader>W', function()
-        session.load(nil, true)
+        session.load()
       end, { desc = 'Load session (workspace) for cwd' })
     end,
   },
