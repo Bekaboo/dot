@@ -150,24 +150,6 @@ function M.get(path)
   return vim.fs.joinpath(session_dir, M.dir2session(M.opts.root(path) or path))
 end
 
----Keep a copy of `session` where `M.opts.copy.path()` points
----
----tmux-resurrect restores an nvim pane by sourcing `Session.vim` from the
----pane's directory, so the copy goes in the project root: the directory the
----session is named after, and the one a pane for this project starts in.
----Nothing here reads the copy back.
----@param session string path of the session file that was just written
-local function copy_session(session)
-  if not M.opts.copy.enabled then
-    return
-  end
-
-  local path = M.opts.copy.path()
-  if path then
-    vim.uv.fs_copyfile(session, path)
-  end
-end
-
 ---Save current session
 ---@param session? string path to session file to save to
 ---@return string path to the saved session
@@ -182,7 +164,10 @@ function M.save(session)
     mods = { silent = true, emsg_silent = true },
   })
 
-  copy_session(session)
+  local session_copy = M.opts.copy.enabled and M.opts.copy.path()
+  if session_copy then
+    vim.uv.fs_copyfile(session, session_copy)
+  end
 
   return session
 end
