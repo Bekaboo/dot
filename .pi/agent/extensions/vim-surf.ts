@@ -36,6 +36,7 @@
  *   - `/` and `?` with `n`/`N`
  *   - `ctrl+g`/`ctrl+t` step the preview to the next and previous match
  *   - `*`/`#` for the word or selection under the cursor
+ *   - `ctrl+l` clears the highlights but keeps the pattern for `n`/`N`
  * - Links and files: `gx` opens a URL, `gf`/`]f` open a file at its line in
  *   `$VISUAL`/`$EDITOR`
  * - Folds: `za`, `zo` and `zc` toggle, open and close the tool output or the
@@ -932,6 +933,7 @@ export const DEFAULT_KEYS = {
   searchPrev: ["N"],
   searchWord: ["*"],
   searchWordBack: ["#"],
+  clearSearch: ["ctrl+l"],
   select: ["v"],
   selectLine: ["V"],
   selectBlock: ["ctrl+v"],
@@ -1297,6 +1299,7 @@ interface SearchPrompt {
   readonly previous: {
     readonly query: string | null;
     readonly wholeWord: boolean;
+    readonly highlight: boolean;
     readonly forward: boolean;
   };
 }
@@ -1367,6 +1370,8 @@ interface State {
   readonly searchQuery: string | null;
   /** The query came from `*` / `#`, so it only matches whole words. */
   readonly searchWholeWord: boolean;
+  /** Whether the query's matches are painted; `ctrl+l` turns that off. */
+  readonly searchHighlight: boolean;
   readonly searchForward: boolean;
   /** Mode `/` and `?` return to when they finish. */
   readonly searchReturn: Mode;
@@ -1419,6 +1424,7 @@ export function createState(
     prompt: null,
     searchQuery: null,
     searchWholeWord: false,
+    searchHighlight: true,
     searchForward: true,
     searchReturn: "normal",
     following: false,
@@ -1507,7 +1513,9 @@ export function visibleSlice(state: State): Slice {
     const slice: SliceRow = {
       row,
       text,
-      matches: findInLine(text, query, state.searchWholeWord),
+      matches: state.searchHighlight
+        ? findInLine(text, query, state.searchWholeWord)
+        : [],
     };
     if (row === state.cursor.row) slice.cursorCol = state.cursor.col;
     if (bounds !== null && row >= bounds.start.row && row <= bounds.end.row) {
@@ -1936,6 +1944,7 @@ function openSearch(state: State, forward: boolean): HandleResult {
         previous: {
           query: state.searchQuery,
           wholeWord: state.searchWholeWord,
+          highlight: state.searchHighlight,
           forward: state.searchForward,
         },
       },
@@ -2194,6 +2203,9 @@ export function runAction(
       return searchWord(state, true);
     case "searchWordBack":
       return searchWord(state, false);
+    case "clearSearch":
+      // The pattern stays, as with `:nohlsearch`; the next search lights it up.
+      return { state: { ...state, searchHighlight: false } };
     case "charNext":
       return waitForChar(state, "f", count);
     case "charPrev":
@@ -2500,6 +2512,7 @@ function handleSearchKey(state: State, token: string): HandleResult {
           ...closePrompt(state),
           searchQuery: prompt.previous.query,
           searchWholeWord: prompt.previous.wholeWord,
+          searchHighlight: prompt.previous.highlight,
           searchForward: prompt.previous.forward,
         },
         prompt.anchor,
@@ -2548,6 +2561,7 @@ function applyQuery(state: State, prompt: SearchPrompt, input: string): State {
     ...state,
     searchQuery: query,
     searchWholeWord: false,
+    searchHighlight: true,
   };
   const hit =
     query === null || state.lines.length === 0
@@ -2611,6 +2625,7 @@ function searchWord(state: State, forward: boolean): HandleResult {
     pending: [],
     searchQuery: query,
     searchWholeWord: selected === null,
+    searchHighlight: true,
     searchForward: forward,
   };
   return runSearch(started, query, forward);
@@ -2653,7 +2668,7 @@ function runSearch(
         )
       : null;
   if (hit === null) return { state, effect: patternNotFound(query) };
-  return { state: move(state, hit) };
+  return { state: move({ ...state, searchHighlight: true }, hit) };
 }
 
 const clamp = (n: number, low: number, high: number): number =>

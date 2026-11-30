@@ -1349,6 +1349,47 @@ describe("vim-surf", () => {
       });
     });
 
+    test("clearSearch paints no matches but keeps the pattern", () => {
+      const buffer = ["cat concatenate cat"];
+      const starred = runAction(
+        createState(buffer, { height: 2, follow: false }),
+        "searchWord",
+      ).state;
+      assert.equal(visibleSlice(starred).rows[0].matches.length, 2);
+      const cleared = run(starred, "clearSearch");
+      assert.deepEqual(
+        visibleSlice(cleared).rows[0].matches,
+        [],
+        "nothing is painted",
+      );
+      assert.equal(cleared.searchQuery, "cat", "the pattern stays for n");
+      assert.deepEqual(cleared.cursor, starred.cursor, "and the cursor stays");
+      const next = run(cleared, "searchNext");
+      assert.deepEqual(next.cursor, { row: 0, col: 0 });
+      assert.equal(
+        visibleSlice(next).rows[0].matches.length,
+        2,
+        "searching again lights the matches up",
+      );
+    });
+
+    test("esc after clearing leaves the highlights off, and keeps the pattern", () => {
+      const starred = runAction(
+        createState(["cat cat"], { height: 2, follow: false }),
+        "searchWord",
+      ).state;
+      const cleared = runAction(starred, "clearSearch").state;
+      const typed = type(run(cleared, "search"), "cat");
+      assert.equal(
+        visibleSlice(typed).rows[0].matches.length,
+        2,
+        "typing lights them up again",
+      );
+      const cancelled = handleKey(typed, "escape", keymap).state;
+      assert.deepEqual(visibleSlice(cancelled).rows[0].matches, []);
+      assert.equal(cancelled.searchQuery, "cat");
+    });
+
     test("* paints only whole-word matches", () => {
       const buffer = ["cat concatenate cat"];
       const state = runAction(
