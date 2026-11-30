@@ -9,11 +9,14 @@
  * overlays keep their own Esc, because the prompt editor never sees their keys.
  *
  * Default keys, all of them replaceable in `vimSurf.keys`: `hjkl w b e 0 $
- * gg G ctrl+d ctrl+u { } %` move, `]]` and `[[` jump between the messages you
- * sent, `/ ? n N * #` search, `v V ctrl+v` select, `y`, `yy` and `Y` copy,
- * `o` and `O` swap the ends, `y.` copies the code block under the cursor,
- * `gx`, `gf` and `]f` open links and files, `ctrl+o` toggles tool output, and
- * `i` or `esc` closes the reader. `vimSurf.open` is the shortcut that opens it.
+ * gg G { } %` move, `ctrl+d`/`ctrl+u` half a page, `ctrl+f`/`ctrl+b` a page,
+ * `ctrl+e`/`ctrl+y` a row, and `zt`/`zz`/`zb` put the cursor row at the top,
+ * the middle or the bottom. `]]` and `[[` jump between the messages you sent,
+ * `/ ? n N * #` search, `v V ctrl+v` select, `y`, `yy` and `Y` copy, `o` and
+ * `O` swap the ends, `y.` copies the code block under the cursor, `gx`, `gf`
+ * and `]f` open links and files, `ctrl+o` toggles tool output, and `i` or
+ * `esc` closes the reader. A count repeats the next motion (`5j`, `3gg`,
+ * `2ctrl+d`). `vimSurf.open` is the shortcut that opens it.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -444,6 +447,13 @@ export const DEFAULT_KEYS = {
   fileEnd: ["G"],
   halfDown: ["ctrl+d"],
   halfUp: ["ctrl+u"],
+  pageDown: ["ctrl+f", "pageDown"],
+  pageUp: ["ctrl+b", "pageUp"],
+  scrollDown: ["ctrl+e"],
+  scrollUp: ["ctrl+y"],
+  topLine: ["zt"],
+  centerLine: ["zz"],
+  bottomLine: ["zb"],
   paragraphNext: ["}"],
   paragraphPrev: ["{"],
   matchBracket: ["%"],
@@ -801,6 +811,8 @@ interface State {
   readonly wantCol: number | null;
   readonly top: number;
   readonly height: number;
+  /** Digits typed before a key, or null when none are waiting. */
+  readonly count: number | null;
   readonly mode: Mode;
   /** Other end of a visual selection. */
   readonly anchor: Pos | null;
@@ -847,6 +859,7 @@ export function createState(
     wantCol: null,
     top: 0,
     height: Math.max(1, options.height ?? 20),
+    count: null,
     mode: "normal",
     anchor: null,
     pending: [],
@@ -985,15 +998,23 @@ export function handleKey(
   if (state.mode === "search") return handleSearchKey(state, token);
   const visual = state.mode !== "normal";
   const held = state.pending.length > 0;
+  // Digits in front of a key repeat it; `0` without a count is the line start.
+  if (!held && isCountDigit(token, state.count)) {
+    return { state: { ...state, count: extendCount(state.count, token) } };
+  }
   const resolution = resolveKeys(keymap, state.pending, token, visual);
   if (resolution.action === undefined) {
     return { state: { ...state, pending: resolution.pending } };
   }
-  // Esc drops keys held for a sequence instead of closing the reader.
-  if (held && resolution.action === "cancel") {
-    return { state: { ...state, pending: [] } };
+  // Esc drops keys held for a sequence or a count instead of closing the reader.
+  if ((held || state.count !== null) && resolution.action === "cancel") {
+    return { state: { ...state, pending: [], count: null } };
   }
-  return runAction({ ...state, pending: [] }, resolution.action);
+  return runAction(
+    { ...state, pending: [], count: null },
+    resolution.action,
+    state.count ?? 1,
+  );
 }
 
 export /** Open the search prompt, remembering the mode to return to and the direction. */
@@ -1009,14 +1030,110 @@ function openSearch(state: State, forward: boolean): HandleResult {
   };
 }
 
+/** Digits up to 9999, as vim counts are. */
+const MAX_COUNT = 9999;
+
+/** Whether `token` is a digit of a count: `0` only extends one already typed. */
+function isCountDigit(token: string, count: number | null): boolean {
+  if (!/^[0-9]$/.test(token)) return false;
+  return token !== "0" || count !== null;
+}
+
+function extendCount(count: number | null, digit: string): number {
+  return Math.min(MAX_COUNT, (count ?? 0) * 10 + Number(digit));
+}
+
+/** Repeat a motion `count` times, each step from where the last one ended. */
+function repeatMotion(state: State, action: Action, count: number): State {
+  let next = state;
+  for (let step = 0; step < count; step++) {
+    const pos = motion(next, action);
+    if (pos === null) break;
+    next = move(next, pos);
+  }
+  return next;
+}
+
+/** The motions and jumps that a count simply repeats or scales. */
+function counted(
+  state: State,
+  action: Action,
+  count: number,
+): HandleResult | undefined {
+  switch (action) {
+    case "down":
+    case "up":
+    case "left":
+    case "right":
+    case "wordNext":
+    case "wordPrev":
+    case "wordEnd":
+    case "lineStart":
+    case "lineEnd":
+    case "paragraphNext":
+    case "paragraphPrev":
+      return { state: repeatMotion(state, action, count) };
+    case "fileStart":
+    case "fileEnd":
+      // `3gg` and `5G` go to line 3 and line 5, as in vim.
+      return { state: jumpTo(state, count - 1) };
+    case "halfDown":
+      return { state: scrollHalf(state, 1, count) };
+    case "halfUp":
+      return { state: scrollHalf(state, -1, count) };
+    case "pageDown":
+      return { state: scrollPage(state, 1, count) };
+    case "pageUp":
+      return { state: scrollPage(state, -1, count) };
+    case "scrollDown":
+      return { state: scrollBy(state, count) };
+    case "scrollUp":
+      return { state: scrollBy(state, -count) };
+    case "messageNext":
+    case "messagePrev": {
+      const forward = action === "messageNext";
+      let next = state;
+      for (let step = 0; step < count; step++) {
+        next = move(next, messageStart(next, forward));
+      }
+      return { state: next };
+    }
+    case "searchNext":
+    case "searchPrev": {
+      const same = action === "searchNext";
+      let result: HandleResult = { state };
+      for (let step = 0; step < count; step++) {
+        result = repeatSearch(result.state, same);
+        if (result.state === state && step === 0) return result;
+      }
+      return result;
+    }
+    case "yankLine": {
+      const row = state.cursor.row;
+      const text = state.lines.slice(row, row + count).join("\n");
+      return { state, effect: { type: "copy", text } };
+    }
+  }
+  return undefined;
+}
+
 /**
  * Run one action against the reader state.
  *
  * @param state - Current reader state.
  * @param action - Action to run, as the keymap names it.
+ * @param count - Digits typed before the key; 1 when none.
  * @returns The next state and the side effect expected, if any.
  */
-export function runAction(state: State, action: Action): HandleResult {
+export function runAction(
+  state: State,
+  action: Action,
+  count = 1,
+): HandleResult {
+  if (count > 1) {
+    const repeated = counted(state, action, count);
+    if (repeated !== undefined) return repeated;
+  }
   switch (action) {
     case "close":
       return { state, effect: { type: "close" } };
@@ -1083,6 +1200,20 @@ export function runAction(state: State, action: Action): HandleResult {
       return { state: scrollHalf(state, 1) };
     case "halfUp":
       return { state: scrollHalf(state, -1) };
+    case "pageDown":
+      return { state: scrollPage(state, 1) };
+    case "pageUp":
+      return { state: scrollPage(state, -1) };
+    case "scrollDown":
+      return { state: scrollBy(state, 1) };
+    case "scrollUp":
+      return { state: scrollBy(state, -1) };
+    case "topLine":
+      return { state: viewportTop(state, 0) };
+    case "centerLine":
+      return { state: viewportTop(state, Math.floor(state.height / 2)) };
+    case "bottomLine":
+      return { state: viewportTop(state, state.height - 1) };
     case "messageNext":
       return { state: move(state, messageStart(state, true)) };
     case "messagePrev":
@@ -1154,15 +1285,30 @@ function motion(
 const MAX_COL = Number.MAX_SAFE_INTEGER;
 
 /** ctrl+d / ctrl+u: move the viewport and the cursor by half a page. */
-function scrollHalf(state: State, direction: 1 | -1): State {
-  const half = Math.max(1, Math.floor(state.height / 2));
-  const top = clamp(state.top + direction * half, 0, maxTop(state));
-  const row = clamp(state.cursor.row + direction * half, 0, lastRow(state));
+function scrollHalf(state: State, direction: 1 | -1, times = 1): State {
+  return scrollLines(state, direction, Math.floor(state.height / 2) * times);
+}
+
+/** ctrl+f / ctrl+b: a page less two rows, so a few lines stay in view. */
+function scrollPage(state: State, direction: 1 | -1, times = 1): State {
+  return scrollLines(state, direction, (state.height - 2) * times);
+}
+
+/** Move the viewport and the cursor together by `lines` rows. */
+function scrollLines(state: State, direction: 1 | -1, lines: number): State {
+  const step = Math.max(1, lines);
+  const top = clamp(state.top + direction * step, 0, maxTop(state));
+  const row = clamp(state.cursor.row + direction * step, 0, lastRow(state));
   const want = state.wantCol ?? state.cursor.col;
   return move(
     { ...state, top },
     { row, col: clampCol(state, row, want), want },
   );
+}
+
+/** Put the cursor's row `offset` rows below the top of the viewport. */
+function viewportTop(state: State, offset: number): State {
+  return clampTop({ ...state, top: state.cursor.row - offset });
 }
 
 /**
@@ -1989,9 +2135,14 @@ export class SurfView implements Component {
     this.deps.requestRender();
   }
 
-  /** Run one action, as if its key had been pressed. */
-  perform(action: Action): void {
-    this.dispatch(runAction(this.state, action));
+  /**
+   * Run one action, as if its key had been pressed.
+   *
+   * @param action - Action id from the keymap.
+   * @param count - Digits a key would have carried, as in `5j`.
+   */
+  perform(action: Action, count = 1): void {
+    this.dispatch(runAction({ ...this.state, count: null }, action, count));
     this.deps.requestRender();
   }
 

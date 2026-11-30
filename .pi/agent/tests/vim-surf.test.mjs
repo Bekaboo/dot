@@ -335,7 +335,7 @@ describe("keys", () => {
       action: "down",
       pending: [],
     });
-    assert.deepEqual(resolveKeys(keymap, ["g"], "z"), { pending: [] });
+    assert.deepEqual(resolveKeys(keymap, ["g"], "Q"), { pending: [] });
   });
 
   test("settings replace only the actions they name", () => {
@@ -525,6 +525,23 @@ describe("core", () => {
     );
 
   /**
+   * Press keys of one keymap in order.
+   *
+   * @param keys - Keymap to press with.
+   * @param state - Reader state to start from.
+   * @param list - Key tokens, as `normalizeKey` would produce them.
+   */
+  const press = (keys, state, ...list) =>
+    list.reduce(
+      (current, token) => handleKey(current, token, keys).state,
+      state,
+    );
+
+  /** A buffer of `count` numbered rows. */
+  const numbered = (count) =>
+    Array.from({ length: count }, (_, index) => `row ${index}`);
+
+  /**
    * Type text into the search prompt, one character per key.
    *
    * @param state - State of a reader in search mode.
@@ -698,10 +715,10 @@ describe("core", () => {
   });
 
   test("a held sequence is dropped when the next key starts over", () => {
-    const custom = compileKeys({ fileStart: ["zz"], up: ["u"] });
-    const held = handleKey(open(), "z", custom).state;
-    assert.deepEqual(held.pending, ["z"]);
-    assert.deepEqual(handleKey(held, "z", custom).state.cursor, {
+    const custom = compileKeys({ fileStart: ["qq"], up: ["u"] });
+    const held = handleKey(open(), "q", custom).state;
+    assert.deepEqual(held.pending, ["q"]);
+    assert.deepEqual(handleKey(held, "q", custom).state.cursor, {
       row: 0,
       col: 0,
     });
@@ -712,8 +729,8 @@ describe("core", () => {
   });
 
   test("esc drops held keys instead of closing the reader", () => {
-    const custom = compileKeys({ fileStart: ["zz"] });
-    const held = handleKey(open(), "z", custom).state;
+    const custom = compileKeys({ fileStart: ["qq"] });
+    const held = handleKey(open(), "q", custom).state;
     const escaped = handleKey(held, "escape", custom);
     assert.equal(escaped.effect, undefined);
     assert.deepEqual(escaped.state.pending, []);
@@ -783,6 +800,103 @@ describe("core", () => {
     const cancelled = handleKey(prompt, "escape", keymap).state;
     assert.equal(cancelled.searchWholeWord, true);
     assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
+  });
+
+  test("digits repeat the next motion and are used up by it", () => {
+    const keys = compileKeys({ down: ["J"], right: ["L"] });
+    const start = createState(numbered(30), { height: 30, follow: false });
+    assert.equal(press(keys, start, "5", "J").cursor.row, 5);
+    assert.equal(press(keys, start, "1", "0", "J").cursor.row, 10);
+    assert.equal(
+      press(keys, start, "5", "0", "J").cursor.row,
+      29,
+      "a count clamps at the end",
+    );
+    assert.equal(press(keys, start, "3", "L").cursor.col, 3);
+    assert.equal(
+      press(keys, start, "5", "J").count,
+      null,
+      "the count is used up",
+    );
+    assert.equal(press(keys, start, "J").cursor.row, 1, "no count is one step");
+  });
+
+  test("0 without a count is still the start of the row", () => {
+    const state = run(open(2), "lineEnd");
+    assert.deepEqual(press(keymap, state, "0").cursor, { row: 4, col: 0 });
+    assert.equal(press(keymap, state, "0").count, null);
+  });
+
+  test("a count before a sequence goes to that line, and Esc drops a count", () => {
+    const start = createState(numbered(10), { height: 10, follow: false });
+    assert.equal(press(keymap, start, "5", "g", "g").cursor.row, 4);
+    assert.equal(press(keymap, start, "3", "G").cursor.row, 2);
+    const dropped = handleKey(press(keymap, start, "5"), "escape", keymap);
+    assert.equal(
+      dropped.effect,
+      undefined,
+      "Esc drops the count, not the reader",
+    );
+    assert.equal(dropped.state.count, null);
+  });
+
+  test("a count scales half pages, scrolls and copies", () => {
+    const keys = compileKeys({
+      halfDown: ["D"],
+      scrollDown: ["E"],
+      yankLine: ["Z"],
+      yankToEnd: [],
+    });
+    const start = createState(numbered(40), { height: 10, follow: false });
+    const halved = press(keys, start, "2", "D");
+    assert.deepEqual([halved.cursor.row, halved.top], [10, 10]);
+    assert.equal(press(keys, start, "3", "E").top, 3);
+    const copied = handleKey(press(keys, start, "3"), "Z", keys);
+    assert.deepEqual(copied.effect, {
+      type: "copy",
+      text: "row 0\nrow 1\nrow 2",
+    });
+  });
+
+  test("ctrl+e and ctrl+y scroll one row at a time", () => {
+    const keys = compileKeys({ scrollDown: ["E"], scrollUp: ["W"] });
+    const start = createState(numbered(10), { height: 4, follow: false });
+    assert.equal(press(keys, start, "E").top, 1);
+    assert.equal(press(keys, start, "E", "E", "W").top, 1);
+    assert.equal(press(keys, start, "W").top, 0, "already at the top");
+  });
+
+  test("ctrl+f and ctrl+b move a page, keeping two rows in view", () => {
+    const keys = compileKeys({ pageDown: ["F"], pageUp: ["B"] });
+    const start = createState(numbered(40), { height: 10, follow: false });
+    const down = press(keys, start, "F");
+    assert.deepEqual([down.cursor.row, down.top], [8, 8]);
+    const up = press(keys, down, "B");
+    assert.deepEqual([up.cursor.row, up.top], [0, 0]);
+    assert.deepEqual(
+      [press(keys, start, "2", "F").cursor.row],
+      [16],
+      "a count pages",
+    );
+  });
+
+  test("zt, zz and zb put the cursor row at the top, middle and bottom", () => {
+    const keys = compileKeys({
+      topLine: ["t"],
+      centerLine: ["c"],
+      bottomLine: ["x"],
+    });
+    const start = runAction(
+      createState(numbered(20), { height: 10, follow: false }),
+      "fileEnd",
+      9,
+    ).state;
+    assert.equal(start.cursor.row, 8);
+    assert.equal(press(keys, start, "t").top, 8);
+    assert.equal(press(keys, start, "c").top, 3);
+    assert.equal(press(keys, start, "b").top, 0, "a row near the top clamps");
+    const later = runAction(start, "fileEnd").state;
+    assert.equal(press(keys, later, "b").top, later.cursor.row - 9);
   });
 
   test("the wheel scrolls without moving a visible cursor, and follows at the end", () => {
