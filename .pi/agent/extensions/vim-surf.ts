@@ -2,21 +2,32 @@
  * Vim-style reader over the conversation.
  *
  * Pi has no read-only way to move through the whole conversation with vim keys,
- * so this extension opens a full-screen overlay over the chat's own rendered
- * content. Nothing is ever edited.
+ * so this extension opens an overlay over the chat's own rendered content,
+ * colors included, and leaves the prompt and the status line in place. Nothing
+ * is ever edited.
  *
  * Esc in the prompt's vim NORMAL mode enters the reader too (`vimSurf.fromPrompt`);
  * overlays keep their own Esc, because the prompt editor never sees their keys.
  *
- * Default keys, all of them replaceable in `vimSurf.keys`: `hjkl w b e 0 $
- * gg G { } %` move, `ctrl+d`/`ctrl+u` half a page, `ctrl+f`/`ctrl+b` a page,
- * `ctrl+e`/`ctrl+y` a row, and `zt`/`zz`/`zb` put the cursor row at the top,
- * the middle or the bottom. `]]` and `[[` jump between the messages you sent,
- * `/ ? n N * #` search, `v V ctrl+v` select, `y`, `yy` and `Y` copy, `o` and
- * `O` swap the ends, `y.` copies the code block under the cursor, `gx`, `gf`
- * and `]f` open links and files, `ctrl+o` toggles tool output, and `i` or
- * `esc` closes the reader. A count repeats the next motion (`5j`, `3gg`,
- * `2ctrl+d`). `vimSurf.open` is the shortcut that opens it.
+ * Default keys, all replaceable in `vimSurf.keys`:
+ *
+ * - Move: `hjkl w b e 0 $ { } %`, with `gg`/`G` for the ends or, after a count,
+ *   for a line.
+ * - Scroll and viewport: `ctrl+d`/`ctrl+u` half a page, `ctrl+f`/`ctrl+b` a
+ *   page, `ctrl+e`/`ctrl+y` a row, `zt`/`zz`/`zb` to put the cursor row at the
+ *   top, the middle or the bottom.
+ * - Messages: `]]` and `[[` for the next and previous message you sent.
+ * - Search: `/` and `?` with `n`/`N`, and `*`/`#` for the word or selection
+ *   under the cursor.
+ * - Select and copy: `v`, `V`, `ctrl+v` then `y`; `yy` and `Y` copy the row;
+ *   `o`/`O` swap the ends; `y.` copies the code block under the cursor.
+ * - Links and files: `gx` opens a URL, `gf`/`]f` open a file at its line in
+ *   `$VISUAL`/`$EDITOR`.
+ * - Tool output: `ctrl+o` expands or collapses the block under the cursor.
+ * - Open and close: `vimSurf.open` (`ctrl+q`) from anywhere, `i` or `esc` to
+ *   leave.
+ *
+ * A count repeats the next motion: `5j`, `3gg`, `2ctrl+d`, `5yy`.
  */
 
 import { spawn, spawnSync } from "node:child_process";
