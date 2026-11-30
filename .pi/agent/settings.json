@@ -6,6 +6,9 @@
     "indicator": "none",
     "clipboard": "unnamedplus"
   },
+  "vimSurf": {
+    "scrolloff": 2
+  },
   "packages": [
     "npm:pi-intercom@^0.18.1",
     "npm:pi-agent-browser-native@^0.9.46",
