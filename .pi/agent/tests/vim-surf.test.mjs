@@ -7,7 +7,9 @@ import test, { describe } from "node:test";
 import { decodeKittyPrintable, parseKey } from "@earendil-works/pi-tui";
 
 import vimSurf, {
+  applyMargin,
   canonicalKeyId,
+  chatRegion,
   codeBlockAt,
   compileKeys,
   createState,
@@ -16,6 +18,7 @@ import vimSurf, {
   fileAt,
   findChat,
   findInLine,
+  findScrollRect,
   handleKey,
   loadConfig,
   matchingBracket,
@@ -27,6 +30,7 @@ import vimSurf, {
   plain,
   readChat,
   readConfig,
+  regionFromRect,
   resolveKeys,
   runAction,
   SurfView,
@@ -1176,6 +1180,13 @@ describe("chat", () => {
     assert.deepEqual(transcript.meta, [0, 0, 0, 1]);
   });
 
+  test("rows keep the chat's own styled line beside the plain text", () => {
+    const chat = container([{ render: () => ["\x1b[31mred\x1b[0m  "] }]);
+    const transcript = readChat(chat, 10);
+    assert.deepEqual(transcript.lines, ["red"]);
+    assert.deepEqual(transcript.styled, ["\x1b[31mred\x1b[0m  "]);
+  });
+
   test("toggleBlock flips a block's own expanded state, or says it cannot", () => {
     const block = expandable(["x"], false);
     const chat = container([block, text([])]);
@@ -1296,10 +1307,144 @@ describe("paint", () => {
     assert.equal(paintRows(slice, 3, 1, MARK_STYLE)[0], "{a}[b]{c}");
   });
 
+  test("a styled row keeps the chat's colors and carries the mark", () => {
+    const slice = {
+      top: 0,
+      total: 1,
+      rows: [
+        {
+          row: 0,
+          text: "red",
+          styled: "\x1b[31mred\x1b[0m",
+          cursorCol: 1,
+          matches: [],
+        },
+      ],
+    };
+    const painted = paintRows(slice, 3, 1, MARK_STYLE)[0];
+    assert.match(painted, /\x1b\[31m/, "the chat's color is still there");
+    assert.equal(painted.replace(/\x1b\[[0-9;]*m/g, "").trimEnd(), "r[e]d");
+  });
+
+  test("a match on a styled row is marked inside the colors", () => {
+    const slice = {
+      top: 0,
+      total: 1,
+      rows: [
+        {
+          row: 0,
+          text: "red",
+          styled: "\x1b[31mred\x1b[0m",
+          matches: [{ start: 0, end: 3 }],
+        },
+      ],
+    };
+    const painted = paintRows(slice, 3, 1, MARK_STYLE)[0];
+    assert.equal(painted.replace(/\x1b\[[0-9;]*m/g, "").trimEnd(), "<red>");
+  });
+
   test("blank rows fill the height", () => {
     assert.deepEqual(
       paintRows({ top: 0, total: 0, rows: [] }, 3, 2, MARK_STYLE),
       ["   ", "   "],
+    );
+  });
+});
+
+describe("region", () => {
+  const terminal = { rows: 24, columns: 80 };
+
+  test("a chat box inside the terminal becomes the overlay margins", () => {
+    assert.deepEqual(
+      regionFromRect(
+        { x: 2, y: 3, width: 40, height: 10 },
+        { rows: 24, columns: 80 },
+      ),
+      { top: 3, left: 2, right: 38, bottom: 11, rows: 10, columns: 40 },
+    );
+  });
+
+  test("a missing or impossible box means the whole terminal", () => {
+    assert.equal(regionFromRect(undefined, terminal).rows, 24);
+    assert.equal(
+      regionFromRect({ x: 70, y: 0, width: 40, height: 5 }, terminal).rows,
+      24,
+      "a box that leaves the terminal",
+    );
+    assert.equal(
+      regionFromRect({ x: 0, y: 0, width: 0, height: 5 }, terminal).rows,
+      24,
+      "an empty box",
+    );
+  });
+
+  test("the scroll view's box is found wherever the layout puts it", () => {
+    const scrollView = { id: "sv" };
+    const layout = {
+      root: {
+        rect: { x: 0, y: 0, width: 80, height: 24 },
+        children: [{ rect: { x: 0, y: 1, width: 60, height: 10 }, scrollView }],
+      },
+    };
+    assert.deepEqual(findScrollRect(layout, scrollView), {
+      x: 0,
+      y: 1,
+      width: 60,
+      height: 10,
+    });
+    assert.equal(findScrollRect(layout, { id: "other" }), undefined);
+  });
+
+  test("the region is written into the overlay options in place, once", () => {
+    const options = {
+      anchor: "top-left",
+      width: "100%",
+      maxHeight: "100%",
+      margin: {},
+    };
+    const region = regionFromRect(
+      { x: 1, y: 2, width: 10, height: 5 },
+      { rows: 24, columns: 20 },
+    );
+    assert.equal(applyMargin(options, region), true);
+    assert.deepEqual(options, {
+      anchor: "top-left",
+      width: 10,
+      maxHeight: 5,
+      margin: { top: 2, right: 9, bottom: 17, left: 1 },
+    });
+    assert.equal(
+      applyMargin(options, region),
+      false,
+      "the same region changes nothing",
+    );
+  });
+
+  test("chatRegion reads the scroll view's box through the layout", () => {
+    const scrollView = { id: "sv" };
+    const tui = {
+      terminal: { rows: 20, columns: 60 },
+      getPrimaryScrollView: () => scrollView,
+      currentLayout: {
+        root: {
+          children: [
+            { rect: { x: 0, y: 2, width: 40, height: 8 }, scrollView },
+          ],
+        },
+      },
+    };
+    assert.deepEqual(chatRegion(tui), {
+      top: 2,
+      left: 0,
+      right: 20,
+      bottom: 10,
+      rows: 8,
+      columns: 40,
+    });
+    assert.equal(
+      chatRegion({ terminal: { rows: 20, columns: 60 } }).rows,
+      20,
+      "without a layout the whole terminal is used",
     );
   });
 });
@@ -1309,6 +1454,9 @@ describe("view", () => {
 
   /** One macrotask, enough for a resolved clipboard or opener promise. */
   const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  /** Rows without the attribute resets the painter adds after each mark. */
+  const text = (rows) => rows.map((row) => row.replace(/\x1b\[0m/g, ""));
 
   /**
    * Mount the overlay on a fake chat.
@@ -1346,14 +1494,18 @@ describe("view", () => {
     const { view } = mount(["one", "two"]);
     const rows = view.render(20);
     assert.equal(rows.length, 4, "the overlay fills the terminal");
-    assert.match(rows[1], /^\[t\]wo/, "the cursor starts on the last row");
+    assert.match(
+      text(rows)[1],
+      /^\[t\]wo/,
+      "the cursor starts on the last row",
+    );
     assert.equal(rows[2].trim(), "");
   });
 
   test("actions move the cursor and close the overlay", () => {
     const { view, closed } = mount(["one", "two"]);
     view.perform("up");
-    assert.match(view.render(20)[0], /^\[o\]ne/);
+    assert.match(text(view.render(20))[0], /^\[o\]ne/);
     view.perform("close");
     assert.equal(closed.length, 1);
   });
@@ -1437,7 +1589,7 @@ describe("view", () => {
     const rows = view.render(20);
     assert.deepEqual(notices, [["Expanded block", "info"]]);
     assert.match(
-      rows.join("\n"),
+      text(rows).join("\n"),
       /\[b\]1/,
       "the cursor sits on the block's first row",
     );
@@ -1464,10 +1616,10 @@ describe("view", () => {
       4,
       "the transcript and the prompt share the screen",
     );
-    assert.match(rows[3], /^\/o\[ \]/);
+    assert.match(text(rows)[3], /^\/o\[ \]/);
 
     view.handleInput("123456789012345678901");
-    const long = view.render(20)[3];
+    const long = text(view.render(20))[3];
     assert.doesNotMatch(
       long,
       /^\//,
@@ -1525,19 +1677,29 @@ describe("entry", () => {
       });
       assert.equal(mounts, 0);
 
-      // In the TUI the overlay mounts, paints the chat and closes cleanly.
+      // In the TUI the overlay mounts over the chat only, paints it and closes.
       let component;
       let finish;
+      let options;
+      const scrollView = { child: chat };
       const tui = {
         terminal: { rows: 6, columns: 30 },
         requestRender: () => {},
-        getPrimaryScrollView: () => ({ child: chat }),
+        getPrimaryScrollView: () => scrollView,
+        currentLayout: {
+          root: {
+            children: [
+              { rect: { x: 0, y: 1, width: 30, height: 4 }, scrollView },
+            ],
+          },
+        },
       };
       const opening = command.handler("", {
         mode: "tui",
         cwd: agentDir,
         ui: {
-          custom: (factory) => {
+          custom: (factory, overlay) => {
+            options = overlay;
             const mounted = new Promise((resolve) => {
               finish = resolve;
             });
@@ -1554,7 +1716,18 @@ describe("entry", () => {
         "the overlay component is mounted",
       );
       assert.equal(listeners.size, 1, "live output is watched while open");
-      assert.equal(component.render(30).length, 6, "one row per terminal row");
+      assert.deepEqual(
+        { overlay: options.overlay, ...options.overlayOptions },
+        {
+          overlay: true,
+          anchor: "top-left",
+          width: 30,
+          maxHeight: 4,
+          margin: { top: 1, right: 0, bottom: 1, left: 0 },
+        },
+        "the overlay covers the chat, not the prompt or the status line",
+      );
+      assert.equal(component.render(30).length, 4, "one row per chat row");
       component.perform("close");
       await opening;
       assert.equal(listeners.size, 0, "closing releases the listener");

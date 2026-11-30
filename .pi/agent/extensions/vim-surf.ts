@@ -43,13 +43,13 @@ const COMMAND = "surf";
 
 const DESCRIPTION = "Read the conversation with vim keys";
 
-/** Full screen: the reader is a snapshot of the chat and hides the prompt until it closes. */
-const OVERLAY = {
+/** Starting overlay box; the chat's own region replaces it once the TUI is known. */
+const OVERLAY: Record<string, unknown> = {
   width: "100%",
   maxHeight: "100%",
   margin: { top: 0, right: 0, bottom: 0, left: 0 },
   anchor: "top-left",
-} as const;
+};
 
 /** Settings object that holds the reader's configuration. */
 const SETTINGS_KEY = "vimSurf";
@@ -873,6 +873,8 @@ export function setHeight(state: State, height: number): State {
 interface SliceRow {
   row: number;
   text: string;
+  /** The chat's own rendering of this row, when the view has it. */
+  styled?: string;
   /** Column of the cursor on this row (UTF-16 offset). */
   cursorCol?: number;
   /** Selected columns, end exclusive. */
@@ -1412,7 +1414,10 @@ function scroll(state: State): State {
 }
 
 interface ChatTranscript {
+  /** Text of each row, trimmed: motions, search and copies work on it. */
   lines: string[];
+  /** Each row as the chat drew it, colors and all; the reader paints over it. */
+  styled: string[];
   /** Message index per row; a change between two rows marks a new message. */
   meta: number[];
   /** Per message index: true when the user sent it. */
@@ -1474,6 +1479,7 @@ function isUserMessage(child: unknown): boolean {
 export function readChat(chat: ChatLike, width: number): ChatTranscript {
   const transcript: ChatTranscript = {
     lines: [],
+    styled: [],
     meta: [],
     user: [],
     child: [],
@@ -1483,15 +1489,16 @@ export function readChat(chat: ChatLike, width: number): ChatTranscript {
   for (let index = 0; index < children.length; index++) {
     const child = children[index];
     if (!isComponent(child)) continue;
-    const rendered = child.render(width).map(plain);
-    if (rendered.length === 0) continue;
+    const styled = child.render(width);
+    if (styled.length === 0) continue;
     // Spacers and empty blocks belong to the message before them.
-    if (message < 0 || rendered.some((line) => line.trim() !== "")) {
+    if (message < 0 || styled.some((line) => plain(line).trim() !== "")) {
       message++;
       transcript.user[message] = isUserMessage(child);
     }
-    for (const line of rendered) {
-      transcript.lines.push(line);
+    for (const line of styled) {
+      transcript.styled.push(line);
+      transcript.lines.push(plain(line));
       transcript.meta.push(message);
       transcript.child.push(index);
     }
@@ -1630,6 +1637,109 @@ function paintRow(row: SliceRow, width: number, style: PaintStyle): string {
   return out + " ".repeat(Math.max(0, width - used));
 }
 
+/** ESC as a string, so the patterns below carry no control character in a literal. */
+const ESC = String.fromCharCode(27);
+
+/** Every attribute off; the chat's own colors are replayed after it. */
+const RESET = `${ESC}[0m`;
+
+/** CSI, OSC, APC/PM/SOS and the two-character escapes. */
+const ESCAPE = new RegExp(
+  `${ESC}(?:\\[[0-9;:?]*[ -/]*[@-~]|\\][^\\x07${ESC}]*(?:\\x07|${ESC}\\\\)|[PX^_][^${ESC}]*${ESC}\\\\|.)`,
+  "g",
+);
+
+const SGR = new RegExp(`^${ESC}\\[([0-9;:]*)m$`);
+
+const SGR_RESET = new RegExp(`^${ESC}\\[(0|)m$`);
+
+/** An escape sequence, or a grapheme of the plain text with its offset in it. */
+type Item =
+  | { esc: string }
+  | { text: string; units: number; offset: number; width: number };
+
+/** Split a rendered chat line into its escape sequences and its graphemes. */
+function items(line: string): Item[] {
+  const out: Item[] = [];
+  let offset = 0;
+  let last = 0;
+  const pushText = (text: string): void => {
+    for (const { segment } of GRAPHEMES.segment(text)) {
+      const drawn = segment === "\t" ? TAB : segment;
+      out.push({
+        text: drawn,
+        units: segment.length,
+        offset,
+        width: visibleWidth(drawn),
+      });
+      offset += segment.length;
+    }
+  };
+  for (const match of line.matchAll(ESCAPE)) {
+    if (match.index > last) pushText(line.slice(last, match.index));
+    // APC (pi-tui's cursor marker, kitty images) is positional: drop it.
+    if (!match[0].startsWith("\x1b_")) out.push({ esc: match[0] });
+    last = match.index + match[0].length;
+  }
+  if (last < line.length) pushText(line.slice(last));
+  return out;
+}
+
+/**
+ * Paint the reader's marks over the chat's own styled line.
+ *
+ * The chat's SGR codes are kept in place and replayed after each mark, so the
+ * line keeps its colors and only the cursor, the selection and matches change.
+ */
+function paintStyledRow(
+  line: string,
+  row: SliceRow,
+  width: number,
+  style: PaintStyle,
+): string {
+  let out = "";
+  let active = "";
+  let run = "";
+  let kind: Kind = "plain";
+  let used = 0;
+  let drawn = false;
+  const flush = (): void => {
+    if (run === "") return;
+    out += kind === "plain" ? run : style[kind](run) + RESET + active;
+    run = "";
+  };
+  const put = (text: string, next: Kind): void => {
+    if (next !== kind) {
+      flush();
+      kind = next;
+    }
+    run += text;
+  };
+  for (const item of items(line)) {
+    if ("esc" in item) {
+      flush();
+      out += item.esc;
+      active = SGR.test(item.esc)
+        ? SGR_RESET.test(item.esc)
+          ? ""
+          : active + item.esc
+        : active;
+      continue;
+    }
+    if (used + item.width > width) break;
+    const next = kindAt(row, item.offset, item.units);
+    if (next === "cursor") drawn = true;
+    put(item.text, next);
+    used += item.width;
+  }
+  if (row.cursorCol !== undefined && !drawn && used < width) {
+    put(" ", "cursor");
+    used += 1;
+  }
+  flush();
+  return out + " ".repeat(Math.max(0, width - used)) + RESET;
+}
+
 /** The visible rows, padded with blank rows to `height`. */
 export function paintRows(
   slice: Slice,
@@ -1637,14 +1747,168 @@ export function paintRows(
   height: number,
   style: PaintStyle,
 ): string[] {
-  const rows = slice.rows.map((row) => paintRow(row, width, style));
+  const rows = slice.rows.map((row) =>
+    row.styled === undefined
+      ? paintRow(row, width, style)
+      : paintStyledRow(row.styled, row, width, style),
+  );
   while (rows.length < height) rows.push(" ".repeat(width));
   return rows;
 }
 
+interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface Region {
+  top: number;
+  left: number;
+  right: number;
+  bottom: number;
+  rows: number;
+  columns: number;
+}
+
+/** The whole terminal, when the chat's box cannot be read. */
+function fullScreen(terminal: { rows: number; columns: number }): Region {
+  return {
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    rows: terminal.rows,
+    columns: terminal.columns,
+  };
+}
+
+const isInt = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value);
+
+/**
+ * Margins and size of `rect` inside the terminal, or the full screen when the
+ * rect is missing or implausible.
+ *
+ * @param rect - The chat's box in the terminal.
+ * @param terminal - Terminal size.
+ */
+export function regionFromRect(
+  rect: Rect | undefined,
+  terminal: { rows: number; columns: number },
+): Region {
+  if (
+    rect === undefined ||
+    ![rect.x, rect.y, rect.width, rect.height].every(isInt)
+  ) {
+    return fullScreen(terminal);
+  }
+  const right = terminal.columns - rect.x - rect.width;
+  const bottom = terminal.rows - rect.y - rect.height;
+  if (rect.x < 0 || rect.y < 0 || right < 0 || bottom < 0) {
+    return fullScreen(terminal);
+  }
+  if (rect.width < 1 || rect.height < 1) return fullScreen(terminal);
+  return {
+    top: rect.y,
+    left: rect.x,
+    right,
+    bottom,
+    rows: rect.height,
+    columns: rect.width,
+  };
+}
+
+const isBox = (
+  value: unknown,
+): value is { rect?: Rect; children?: unknown[] } =>
+  typeof value === "object" && value !== null;
+
+/** Box of `scrollView` in pi-tui's layout tree, by identity. */
+export function findScrollRect(
+  layout: unknown,
+  scrollView: unknown,
+): Rect | undefined {
+  const visit = (box: unknown): Rect | undefined => {
+    if (!isBox(box)) return undefined;
+    if ((box as { scrollView?: unknown }).scrollView === scrollView) {
+      return box.rect;
+    }
+    if (!Array.isArray(box.children)) return undefined;
+    for (const child of box.children) {
+      const found = visit(child);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return visit((layout as { root?: unknown } | undefined)?.root);
+}
+
+/**
+ * Where the chat is on screen, so the reader covers it and leaves the prompt,
+ * the status line and any side panels untouched.
+ *
+ * Pi has no public API for this; the chat's ScrollView is reachable, and Pi's
+ * last layout frame carries its rect.
+ */
+export function chatRegion(tui: unknown): Region {
+  const terminal = (tui as { terminal: { rows: number; columns: number } })
+    .terminal;
+  const full = (): Region => fullScreen(terminal);
+  try {
+    const scrollView =
+      (tui as { getPrimaryScrollView?(): unknown }).getPrimaryScrollView?.() ??
+      (tui as { currentLayout?: { primaryScrollView?: unknown } }).currentLayout
+        ?.primaryScrollView;
+    if (scrollView === undefined || scrollView === null) return full();
+    return regionFromRect(
+      findScrollRect(
+        (tui as { currentLayout?: unknown }).currentLayout,
+        scrollView,
+      ),
+      terminal,
+    );
+  } catch {
+    return full();
+  }
+}
+
+/** Write `region` into the overlay options in place; true when anything changed. */
+export function applyMargin(
+  options: Record<string, unknown>,
+  region: Region,
+): boolean {
+  const margin = {
+    top: region.top,
+    right: region.right,
+    bottom: region.bottom,
+    left: region.left,
+  };
+  const current = options.margin as Record<string, number> | undefined;
+  const same =
+    options.anchor === "top-left" &&
+    options.width === region.columns &&
+    options.maxHeight === region.rows &&
+    current !== undefined &&
+    current.top === margin.top &&
+    current.right === margin.right &&
+    current.bottom === margin.bottom &&
+    current.left === margin.left;
+  if (same) return false;
+  options.anchor = "top-left";
+  options.width = region.columns;
+  options.maxHeight = region.rows;
+  options.margin = margin;
+  return true;
+}
+
 interface SurfDeps {
+  /** Rows and columns of the region the overlay covers. */
   rows(): number;
   columns(): number;
+  /** Runs at the start of every frame: the entry re-measures the chat region there. */
+  beforeRender?(): void;
   /** Pi's chat container, or undefined when its layout is unknown. */
   chat(): ChatLike | undefined;
   keymap: Keymap;
@@ -1668,6 +1932,8 @@ export class SurfView implements Component {
   private state: State;
   /** Chat child index per transcript row, from the last read. */
   private child: number[] = [];
+  /** The chat's own rendering per transcript row, from the last read. */
+  private styled: readonly string[] = [];
   /** Block whose first row the cursor returns to after the next read. */
   private keepChild: number | null = null;
   private readonly deps: SurfDeps;
@@ -1707,12 +1973,9 @@ export class SurfView implements Component {
   render(width: number): string[] {
     const search = this.state.mode === "search" ? 1 : 0;
     this.state = this.read(width, this.height() - search, this.state);
-    const rows = paintRows(
-      visibleSlice(this.state),
-      width,
-      this.state.height,
-      this.style,
-    );
+    const slice = visibleSlice(this.state);
+    for (const row of slice.rows) row.styled = this.styled[row.row];
+    const rows = paintRows(slice, width, this.state.height, this.style);
     if (search === 0) return rows;
     const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
     // A query wider than the row shows its tail, where the cursor is.
@@ -1757,6 +2020,7 @@ export class SurfView implements Component {
   ): State {
     const transcript = this.transcript(width);
     this.child = transcript?.child ?? [];
+    this.styled = transcript?.styled ?? [];
     const lines = transcript?.lines ?? [
       "(Pi's chat layout is unknown to vim-surf)",
     ];
@@ -1928,13 +2192,24 @@ export default function vimSurf(pi: ExtensionAPI): void {
   const open = async (ctx: ExtensionContext): Promise<void> => {
     if (ctx.mode !== "tui") return;
     const unsubscribers: Array<() => void> = [];
+    // pi-tui keeps this object by reference and re-resolves it every frame, so
+    // the factory can shrink it to the chat region in place.
+    const overlayOptions: Record<string, unknown> = { ...OVERLAY };
     try {
       await ctx.ui.custom<void>(
         (tui, theme, _keybindings, done) => {
           unsubscribers.push(pi.on("message_end", () => tui.requestRender()));
+          // Cover only the chat: the prompt, the status line and the side panels
+          // stay on screen, exactly where Pi drew them.
+          let region = chatRegion(tui);
+          applyMargin(overlayOptions, region);
           return new SurfView({
-            rows: () => tui.terminal.rows,
-            columns: () => tui.terminal.columns,
+            rows: () => region.rows,
+            columns: () => region.columns,
+            beforeRender: () => {
+              region = chatRegion(tui);
+              if (applyMargin(overlayOptions, region)) tui.requestRender();
+            },
             chat: () => findChat(tui),
             keymap: config.keys,
             normalize: (data) => normalizeKey(data, KEY_OPTIONS),
@@ -1964,7 +2239,7 @@ export default function vimSurf(pi: ExtensionAPI): void {
             },
           });
         },
-        { overlay: true, overlayOptions: OVERLAY },
+        { overlay: true, overlayOptions },
       );
     } finally {
       for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
