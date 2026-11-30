@@ -3087,6 +3087,8 @@ interface PaintStyle {
   cursor(text: string): string;
   selection(text: string): string;
   match(text: string): string;
+  /** The match the cursor sits in, painted apart from the others. */
+  matchCurrent(text: string): string;
   /** Faint text, for the match count beside the search query. */
   dim(text: string): string;
 }
@@ -3096,15 +3098,24 @@ export const DEFAULT_STYLE: PaintStyle = {
   cursor: (text) => `\x1b[7m${text}\x1b[27m`,
   selection: (text) => `\x1b[48;5;236m${text}\x1b[49m`,
   match: (text) => `\x1b[4m${text}\x1b[24m`,
+  matchCurrent: (text) => `\x1b[1m\x1b[7m${text}\x1b[27m\x1b[22m`,
   dim: (text) => `\x1b[2m${text}\x1b[22m`,
 };
 
 /** The reader's colours from Pi's theme, so a light theme keeps the selection readable. */
+/**
+ * The reader's colours from Pi's theme. The search marks match Pi's own
+ * transcript search: every match underlined on `searchMatchBg`, and the one the
+ * cursor is in reversed and bold on top of it.
+ */
 function themed(theme: Theme): PaintStyle {
+  const match = (text: string): string =>
+    theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
   return {
     cursor: (text) => theme.inverse(text),
     selection: (text) => theme.bg("selectedBg", text),
-    match: (text) => theme.bg("searchMatchBg", text),
+    match: (text) => theme.underline(match(text)),
+    matchCurrent: (text) => theme.bold(theme.inverse(match(text))),
     dim: (text) => theme.fg("dim", text),
   };
 }
@@ -3131,7 +3142,7 @@ function cells(line: string): Cell[] {
   return out;
 }
 
-type Kind = "plain" | "cursor" | "selection" | "match";
+type Kind = "plain" | "cursor" | "selection" | "match" | "matchCurrent";
 
 function within(
   range: Range | undefined,
@@ -3143,19 +3154,21 @@ function within(
   );
 }
 
-/** What a cell belongs to; the cursor wins over the selection, which wins over a match. */
+/**
+ * What a cell belongs to; the cursor wins over the selection, which wins over a
+ * match. The match the cursor is in is marked apart from the other matches.
+ */
 function kindAt(row: SliceRow, offset: number, units: number): Kind {
-  if (
-    row.cursorCol !== undefined &&
-    row.cursorCol >= offset &&
-    row.cursorCol < offset + units
-  ) {
+  const cursor = row.cursorCol;
+  if (cursor !== undefined && cursor >= offset && cursor < offset + units) {
     return "cursor";
   }
   if (within(row.selection, offset, units)) return "selection";
-  return row.matches.some((match) => within(match, offset, units))
-    ? "match"
-    : "plain";
+  const hit = row.matches.find((match) => within(match, offset, units));
+  if (hit === undefined) return "plain";
+  const current =
+    cursor !== undefined && cursor >= hit.start && cursor < hit.end;
+  return current ? "matchCurrent" : "match";
 }
 
 /** One row of exactly `width` columns, with the cursor, selection and matches painted. */

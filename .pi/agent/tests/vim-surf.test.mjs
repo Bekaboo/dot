@@ -71,6 +71,7 @@ const MARK_STYLE = {
   cursor: (text) => `[${text}]`,
   selection: (text) => `{${text}}`,
   match: (text) => `<${text}>`,
+  matchCurrent: (text) => `=${text}=`,
   dim: (text) => text,
 };
 
@@ -2465,6 +2466,30 @@ describe("vim-surf", () => {
           { start: 12, end: 17 },
         ]),
         "a <match> and <match>",
+      );
+    });
+
+    test("the match the cursor is in is marked apart from the others", () => {
+      const slice = {
+        top: 0,
+        total: 1,
+        pad: 0,
+        rows: [
+          {
+            row: 0,
+            text: "foo bar foo",
+            cursorCol: 9,
+            matches: [
+              { start: 0, end: 3 },
+              { start: 8, end: 11 },
+            ],
+          },
+        ],
+      };
+      assert.equal(
+        paintRows(slice, 11, 1, MARK_STYLE)[0],
+        "<foo> bar =f=[o]=o=",
+        "only the match the cursor is in is reversed",
       );
     });
 
