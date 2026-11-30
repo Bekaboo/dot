@@ -21,6 +21,7 @@ import vimSurf, {
   DEFAULT_FROM_PROMPT,
   DEFAULT_KEYS,
   DEFAULT_OPEN,
+  DEFAULT_STYLE,
   enterInsert,
   entersReader,
   fileAt,
@@ -45,6 +46,7 @@ import vimSurf, {
   runAction,
   SurfView,
   scrollBy,
+  searchBox,
   setHeight,
   setLines,
   setPromptCursor,
@@ -1828,6 +1830,41 @@ describe("vim-surf", () => {
         MARK_STYLE,
       )[0];
 
+    test("the search box sits at the top-right and keeps every row", () => {
+      const rows = ["alpha", "beta", "gamma", "delta"];
+      const box = searchBox(rows, 40, "/two", DEFAULT_STYLE);
+      assert.equal(box.length, 4, "the box costs no row");
+      assert.match(plain(box[0]), /^alpha$/, "the first row stays");
+      assert.match(
+        plain(box[1]),
+        /^beta {3}┌─{30}┐$/,
+        "thirty-two columns, one clear of the top and the right",
+      );
+      assert.match(
+        plain(box[2]),
+        /^gamma {2}│\/two {26}│$/,
+        "the query, its cursor cell and the rest of the box",
+      );
+      assert.match(plain(box[3]), /^delta {2}└─{30}┘$/);
+
+      const short = searchBox(["alpha"], 40, "/x", DEFAULT_STYLE);
+      assert.equal(short.length, 1, "a one-row viewport gains no rows");
+      assert.match(
+        plain(short[0]),
+        /^alpha {2}│\/x/,
+        "its only row carries the query, without a box top",
+      );
+
+      const long = searchBox(
+        ["alpha", "beta", "gamma", "delta"],
+        40,
+        `/${"q".repeat(40)}`,
+        DEFAULT_STYLE,
+      );
+      assert.match(plain(long[2]), /qqqq/, "a long query shows its tail");
+      assert.doesNotMatch(plain(long[2]), /│\/q/, "and drops its head");
+    });
+
     test("the cursor cell is marked and the row is padded to the width", () => {
       assert.equal(paint("abc", 1, 5), "a[b]c  ");
       assert.equal(paint("abc", 0, 3), "[a]bc");
@@ -2208,30 +2245,25 @@ describe("vim-surf", () => {
       assert.deepEqual(notices, []);
     });
 
-    test("typing shows the search prompt on the last row and keeps its tail", () => {
-      const { view } = mount(["one", "two", "one"]);
+    test("typing shows the search prompt in a box over the top rows", () => {
+      const { view } = mount(["one", "two", "one", "four"]);
       view.perform("search");
       view.handleInput("o");
-      const rows = view.render(20);
-      assert.equal(
-        rows.length,
-        4,
-        "the transcript and the prompt share the screen",
-      );
-      assert.match(text(rows)[3], /^\/o\[ \]/);
+      const rows = view.render(20).map((row) => plain(row));
+      assert.equal(rows.length, 4, "the prompt costs no row of the transcript");
+      assert.match(rows[0], /^one/, "the first row stays");
+      assert.match(rows[1], /^┌─+┐$/, "the box starts below it");
+      assert.match(rows[2], /^│\/o\[ \]/, "the query sits in the box");
+      assert.match(rows[3], /^└─+┘$/);
 
       view.handleInput("123456789012345678901");
-      const long = text(view.render(20))[3];
+      const long = plain(view.render(20)[2]);
       assert.doesNotMatch(
         long,
-        /^\//,
+        /^│\//,
         "a long query drops its head, not its end",
       );
-      assert.match(
-        long,
-        /901\[ \]$/,
-        "the end of the query stays beside the cursor",
-      );
+      assert.match(long, /901\[/, "the end of the query keeps the cursor");
     });
 
     test("the wheel scrolls the reader and the next frame shows the new top", () => {

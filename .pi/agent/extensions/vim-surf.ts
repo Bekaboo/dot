@@ -62,6 +62,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
+  compositeTuiLine,
   decodeKittyPrintable,
   type KeyId,
   matchesKey,
@@ -2698,6 +2699,11 @@ export function foldBlock(
   return null;
 }
 
+/**
+ * How the reader colors a cursor cell, a selection and a search match. A paint
+ * must keep the visible width of its text: the layouts count columns before
+ * styling.
+ */
 interface PaintStyle {
   cursor(text: string): string;
   selection(text: string): string;
@@ -2907,6 +2913,67 @@ function paintStyledRow(
   }
   flush();
   return out + " ".repeat(Math.max(0, width - used)) + RESET;
+}
+
+/** Rows the search box takes, the share of the width it wants, and its floor. */
+const SEARCH_BOX_ROWS = 3;
+
+const SEARCH_BOX_SHARE = 0.4;
+
+const SEARCH_BOX_MIN_WIDTH = 32;
+
+/** Columns and rows the box keeps clear of the chat's edges, as Pi's search does. */
+const SEARCH_BOX_MARGIN = 1;
+
+/**
+ * Draw the search prompt in a box at the top-right corner, the way Pi's own
+ * transcript search looks, rather than spending a row of the transcript on it.
+ * The box is painted over the first rows, so the reader keeps its whole
+ * viewport while the query is typed.
+ *
+ * @param rows - Painted rows, top first.
+ * @param width - Columns each row has.
+ * @param prompt - `/` or `?` followed by what has been typed.
+ * @param style - Cursor paint for the cell after the query.
+ * @returns The rows with the box composited in.
+ */
+export function searchBox(
+  rows: string[],
+  width: number,
+  prompt: string,
+  style: PaintStyle,
+): string[] {
+  const boxWidth = Math.min(
+    width - SEARCH_BOX_MARGIN,
+    Math.max(SEARCH_BOX_MIN_WIDTH, Math.round(width * SEARCH_BOX_SHARE)),
+  );
+  const inner = Math.max(0, boxWidth - 2);
+  const total = visibleWidth(prompt);
+  // A query wider than the box shows its tail, where the cursor is.
+  const text =
+    total > inner
+      ? sliceByColumn(prompt, total - inner + 1, Math.max(0, inner - 1))
+      : prompt;
+  const input: SliceRow = {
+    row: -1,
+    text,
+    cursorCol: text.length,
+    matches: [],
+  };
+  const line = `│${paintRow(input, inner, style)}│`;
+  const fits = rows.length >= SEARCH_BOX_ROWS + SEARCH_BOX_MARGIN;
+  const box = fits
+    ? [`┌${"─".repeat(inner)}┐`, line, `└${"─".repeat(inner)}┘`]
+    : [line];
+  const start = width - boxWidth - SEARCH_BOX_MARGIN;
+  // A viewport too short for the box keeps its one line, on the last row.
+  const top = fits ? SEARCH_BOX_MARGIN : rows.length - 1;
+  return rows.map((row, index) => {
+    const drawn = box[index - top];
+    return drawn === undefined
+      ? row
+      : compositeTuiLine(row, drawn, start, boxWidth, width);
+  });
 }
 
 /** The visible rows, padded with blank rows to `height`. */
@@ -3144,27 +3211,13 @@ export class SurfView implements Component {
   }
 
   render(width: number): string[] {
-    const search = this.state.mode === "search" ? 1 : 0;
-    this.state = this.read(width, this.height() - search, this.state);
+    this.state = this.read(width, this.height(), this.state);
     const slice = visibleSlice(this.state);
     for (const row of slice.rows) row.styled = this.styled[row.row];
     const rows = paintRows(slice, width, this.state.height, this.style);
-    if (search === 0) return rows;
+    if (this.state.mode !== "search") return rows;
     const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
-    // A query wider than the row shows its tail, where the cursor is.
-    const total = visibleWidth(prompt);
-    const text =
-      total > width
-        ? sliceByColumn(prompt, total - width + 1, Math.max(0, width - 1))
-        : prompt;
-    const row: SliceRow = {
-      row: -1,
-      text,
-      cursorCol: text.length,
-      matches: [],
-    };
-    rows.push(paintRow(row, width, this.style));
-    return rows;
+    return searchBox(rows, width, prompt, this.style);
   }
 
   invalidate(): void {}
@@ -3177,13 +3230,7 @@ export class SurfView implements Component {
    * Re-read the chat and fold it into the reader state.
    *
    * @param width - Width the chat renders at.
-   * @param height - Rows left for the transcript, after the search prompt.
-   */
-  /**
-   * Re-read the chat and fold it into the reader state.
-   *
-   * @param width - Width the chat renders at.
-   * @param height - Rows left for the transcript, after the search prompt.
+   * @param height - Rows the reader may use.
    * @param current - State to carry over; undefined builds the first one.
    */
   private read(
