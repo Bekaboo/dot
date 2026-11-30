@@ -11,16 +11,21 @@
  *
  * Default keys, all replaceable in `vimSurf.keys`:
  *
- * - Move: `hjkl w b e 0 $ { } %`, with `gg`/`G` for the ends or, after a count,
- *   for a line.
+ * - Move: `hjkl w b e W B E ge gE 0 $ { } %`, with `gg`/`G` for the ends or,
+ *   after a count, for a line. `f`/`F`/`t`/`T` take a character; `;` and `,`
+ *   repeat that search, the second one the other way.
+ * - Copy with a motion: `yw`, `y$`, `y3j`, `yf,`, `ygg` and the rest of them;
+ *   `yiw`/`yaw` and `yiW`/`yaW`, `yip`/`yap`, `yi(`/`ya(` and the other
+ *   brackets, `yi"`/`ya"` and `'`/`` ` ``. `yy` copies a row, `y.` a code
+ *   block, and a count multiplies, as in `2y3w`.
  * - Scroll and viewport: `ctrl+d`/`ctrl+u` half a page, `ctrl+f`/`ctrl+b` a
  *   page, `ctrl+e`/`ctrl+y` a row, `zt`/`zz`/`zb` to put the cursor row at the
  *   top, the middle or the bottom.
  * - Messages: `]]` and `[[` for the next and previous message you sent.
  * - Search: `/` and `?` with `n`/`N`, and `*`/`#` for the word or selection
  *   under the cursor.
- * - Select and copy: `v`, `V`, `ctrl+v` then `y`; `yy` and `Y` copy the row;
- *   `o`/`O` swap the ends; `y.` copies the code block under the cursor.
+ * - Select and copy: `v`, `V`, `ctrl+v` then `y`; `o`/`O` swap the ends; `Y`
+ *   copies to the end of the row.
  * - Links and files: `gx` opens a URL, `gf`/`]f` open a file at its line in
  *   `$VISUAL`/`$EDITOR`.
  * - Folds: `za`, `zo` and `zc` open, toggle and close the tool output or the
@@ -119,8 +124,18 @@ function lastPos(lines: readonly string[]): Pos {
   return { row, col: Math.max(0, (lines[row]?.length ?? 0) - 1) };
 }
 
-const classAt = (lines: readonly string[], pos: Pos): number =>
-  charClass(lines[pos.row]?.[pos.col]);
+/** Class of a character for vim's WORDS: any run of non-blanks is one big word. */
+function bigCharClass(ch: string | undefined): number {
+  return ch === undefined || /\s/.test(ch) ? 0 : 1;
+}
+
+/** Class of the character at a position, for small words or for WORDS. */
+type ClassAt = (lines: readonly string[], pos: Pos) => number;
+
+const classAt: ClassAt = (lines, pos) => charClass(lines[pos.row]?.[pos.col]);
+
+const bigClassAt: ClassAt = (lines, pos) =>
+  bigCharClass(lines[pos.row]?.[pos.col]);
 
 const isEmptyRow = (lines: readonly string[], row: number): boolean =>
   (lines[row] ?? "").length === 0;
@@ -131,58 +146,121 @@ const isBlankRow = (lines: readonly string[], row: number): boolean =>
 /**
  * Start of the next word. Empty rows are stops of their own, like vim's; from
  * one the cursor moves on to the next word instead of staying put.
+ *
+ * @param classOf - Word classes; `bigClassAt` makes this vim's `W`.
  */
-export function wordForward(lines: readonly string[], cur: Pos): Pos {
+export function wordForward(
+  lines: readonly string[],
+  cur: Pos,
+  classOf: ClassAt = classAt,
+): Pos {
   let pos: Pos | null = cur;
-  const cls = classAt(lines, cur);
+  const cls = classOf(lines, cur);
   if (cls !== 0) {
-    while (pos !== null && classAt(lines, pos) === cls)
+    while (pos !== null && classOf(lines, pos) === cls)
       pos = nextPos(lines, pos);
   } else if (isEmptyRow(lines, cur.row)) {
     pos = nextPos(lines, cur);
   }
   for (;;) {
     if (pos === null) return lastPos(lines);
-    if (isEmptyRow(lines, pos.row) || classAt(lines, pos) !== 0) return pos;
+    if (isEmptyRow(lines, pos.row) || classOf(lines, pos) !== 0) return pos;
     pos = nextPos(lines, pos);
   }
 }
 
-/** Last character of the next word: the current word when the cursor sits inside it. */
-export function wordEnd(lines: readonly string[], cur: Pos): Pos {
+/**
+ * Last character of the next word: the current word when the cursor sits inside
+ * it.
+ *
+ * @param classOf - Word classes; `bigClassAt` makes this vim's `E`.
+ */
+export function wordEnd(
+  lines: readonly string[],
+  cur: Pos,
+  classOf: ClassAt = classAt,
+): Pos {
   let pos = nextPos(lines, cur);
   if (pos === null) return cur;
-  while (pos !== null && classAt(lines, pos) === 0) pos = nextPos(lines, pos);
+  while (pos !== null && classOf(lines, pos) === 0) pos = nextPos(lines, pos);
   if (pos === null) return lastPos(lines);
-  const cls = classAt(lines, pos);
+  const cls = classOf(lines, pos);
   for (;;) {
     const next = nextPos(lines, pos);
-    if (next === null || next.row !== pos.row || classAt(lines, next) !== cls) {
+    if (next === null || next.row !== pos.row || classOf(lines, next) !== cls) {
       return pos;
     }
     pos = next;
   }
 }
 
-/** Start of the word before the cursor, skipping the whitespace in between. */
-export function wordBackward(lines: readonly string[], cur: Pos): Pos {
+/** The buffer's first character, or null when the cursor already sits on it. */
+function firstCharacter(cur: Pos): Pos | null {
+  const start: Pos = { row: 0, col: 0 };
+  return comparePos(cur, start) <= 0 ? null : start;
+}
+
+/**
+ * Start of the word before the cursor, skipping the whitespace in between.
+ *
+ * @param classOf - Word classes; `bigClassAt` makes this vim's `B`.
+ */
+export function wordBackward(
+  lines: readonly string[],
+  cur: Pos,
+  classOf: ClassAt = classAt,
+): Pos {
   let pos = prevPos(lines, cur);
   while (
     pos !== null &&
-    classAt(lines, pos) === 0 &&
+    classOf(lines, pos) === 0 &&
     !isEmptyRow(lines, pos.row)
   ) {
     pos = prevPos(lines, pos);
   }
   if (pos === null) return { row: 0, col: 0 };
   if (isEmptyRow(lines, pos.row)) return { row: pos.row, col: 0 };
-  const cls = classAt(lines, pos);
+  const cls = classOf(lines, pos);
   for (;;) {
     const prev = prevPos(lines, pos);
-    if (prev === null || prev.row !== pos.row || classAt(lines, prev) !== cls) {
+    if (prev === null || prev.row !== pos.row || classOf(lines, prev) !== cls) {
       return pos;
     }
     pos = prev;
+  }
+}
+
+/**
+ * Last character of the word before the cursor, which is vim's `ge`: the run the
+ * cursor sits in is skipped first, so the motion always goes backward.
+ *
+ * @param classOf - Word classes; `bigClassAt` makes this vim's `gE`.
+ * @returns The first character of the buffer when there is no word before the
+ *   cursor, and null when the cursor already sits there, where vim fails.
+ */
+export function wordEndBackward(
+  lines: readonly string[],
+  cur: Pos,
+  classOf: ClassAt = classAt,
+): Pos | null {
+  let pos = prevPos(lines, cur);
+  const cls = classOf(lines, cur);
+  while (pos !== null && cls !== 0 && classOf(lines, pos) === cls) {
+    pos = prevPos(lines, pos);
+  }
+  while (pos !== null && classOf(lines, pos) === 0) pos = prevPos(lines, pos);
+  if (pos === null) return firstCharacter(cur);
+  if (isEmptyRow(lines, pos.row)) return { row: pos.row, col: 0 };
+  const target = classOf(lines, pos);
+  for (;;) {
+    const next = nextPos(lines, pos);
+    if (
+      next === null ||
+      next.row !== pos.row ||
+      classOf(lines, next) !== target
+    )
+      return pos;
+    pos = next;
   }
 }
 
@@ -263,6 +341,332 @@ export function wordAt(lines: readonly string[], cur: Pos): string | null {
 
 const isWordChar = (char: string | undefined): boolean =>
   char !== undefined && /[\p{L}\p{N}_]/u.test(char);
+
+const comparePos = (a: Pos, b: Pos): number => a.row - b.row || a.col - b.col;
+
+/** Vim's character motions: `f`, `F`, `t` and `T`. */
+type CharMotion = "f" | "F" | "t" | "T";
+
+/**
+ * `f` and `t` look ahead and keep the character they land on, both when they
+ * move the cursor and in an operator's range; `F` and `T` mirror them.
+ */
+const FORWARD_CHAR_MOTIONS: ReadonlySet<CharMotion> = new Set<CharMotion>([
+  "f",
+  "t",
+]);
+
+/** What `,` repeats: the same search the other way. */
+const OPPOSITE_CHAR_MOTION: Readonly<Record<CharMotion, CharMotion>> = {
+  f: "F",
+  F: "f",
+  t: "T",
+  T: "t",
+};
+
+/** Where a character motion landed, and the character it found. */
+interface CharHit {
+  /** Where the motion puts the cursor. */
+  readonly pos: Pos;
+  /** Where the character itself is; `;` and `,` search on from there. */
+  readonly at: Pos;
+}
+
+/**
+ * Where a character motion lands, or null when the character is not on the
+ * cursor's row. Character motions stay on their row, as vim's do.
+ *
+ * @param from - Position to search from; the search starts next to it.
+ * @param char - The character to look for.
+ * @param count - Occurrences to pass, at least one.
+ */
+export function charMotionTarget(
+  lines: readonly string[],
+  from: Pos,
+  kind: CharMotion,
+  char: string,
+  count = 1,
+): CharHit | null {
+  const line = lines[from.row] ?? "";
+  const forward = kind === "f" || kind === "t";
+  const last = line.length - 1;
+  let found = -1;
+  for (let step = 0; step < Math.max(1, count); step++) {
+    // The first search starts next to `from`, later ones past the last hit.
+    const start =
+      step === 0
+        ? forward
+          ? from.col + 1
+          : from.col - 1
+        : forward
+          ? found + 1
+          : found - 1;
+    if (start < 0 || start > last) return null;
+    found = forward ? line.indexOf(char, start) : line.lastIndexOf(char, start);
+    if (found < 0) return null;
+  }
+  const col = kind === "t" ? found - 1 : kind === "T" ? found + 1 : found;
+  return {
+    pos: { row: from.row, col: clamp(col, 0, Math.max(0, last)) },
+    at: { row: from.row, col: found },
+  };
+}
+
+/** The cursor or the character last found, whichever a repeated search starts from. */
+const searchStart = (cursor: Pos, at: Pos, forward: boolean): Pos =>
+  (forward ? comparePos(at, cursor) > 0 : comparePos(at, cursor) < 0)
+    ? at
+    : cursor;
+
+/** A text object's characters, end included, and whether it takes whole rows. */
+interface TextObject {
+  readonly start: Pos;
+  readonly end: Pos;
+  readonly linewise: boolean;
+}
+
+/** The bracket a text object names; `b`, `B` and the closing characters are aliases. */
+function objectBracket(key: string): string | undefined {
+  switch (key) {
+    case "(":
+    case ")":
+    case "b":
+      return "(";
+    case "[":
+    case "]":
+      return "[";
+    case "{":
+    case "}":
+    case "B":
+      return "{";
+    case "<":
+    case ">":
+      return "<";
+  }
+  return undefined;
+}
+
+const BRACKET_CLOSERS: Readonly<Record<string, string>> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  "<": ">",
+};
+
+const QUOTES: ReadonlySet<string> = new Set(['"', "'", "`"]);
+
+/**
+ * The text `i` or `a` plus `key` selects around `cur`, repeated `count` times
+ * forward as `2aw` does; null when the key names no object or none surrounds
+ * the cursor.
+ *
+ * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
+ * @param key - The character typed after the prefix.
+ */
+export function textObject(
+  lines: readonly string[],
+  cur: Pos,
+  prefix: "i" | "a",
+  key: string,
+  count = 1,
+): TextObject | null {
+  const around = prefix === "a";
+  let object = objectAt(lines, cur, around, key);
+  if (object === null) return null;
+  for (let step = 1; step < Math.max(1, count); step++) {
+    const after = object.linewise
+      ? { row: object.end.row + 1, col: 0 }
+      : nextPos(lines, object.end);
+    if (after === null || after.row >= lines.length) break;
+    const next = objectAt(lines, after, around, key);
+    if (next === null || next.linewise !== object.linewise) break;
+    object = { start: object.start, end: next.end, linewise: object.linewise };
+  }
+  return object;
+}
+
+/** One text object, without the count a repeated `2aw` adds. */
+function objectAt(
+  lines: readonly string[],
+  cur: Pos,
+  around: boolean,
+  key: string,
+): TextObject | null {
+  if (key === "w") return wordObject(lines, cur, false, around);
+  if (key === "W") return wordObject(lines, cur, true, around);
+  if (key === "p") return paragraphObject(lines, cur, around);
+  const open = objectBracket(key);
+  if (open !== undefined) return bracketObject(lines, cur, open, around);
+  if (QUOTES.has(key)) return quoteObject(lines, cur, key, around);
+  return null;
+}
+
+/**
+ * The word or WORD around the cursor. With `around` the blanks after it are
+ * included, or the blanks before it when the word ends its row.
+ */
+function wordObject(
+  lines: readonly string[],
+  cur: Pos,
+  big: boolean,
+  around: boolean,
+): TextObject | null {
+  const line = lines[cur.row] ?? "";
+  if (line === "") return null;
+  const classOf = big ? bigCharClass : charClass;
+  const col = Math.min(cur.col, line.length - 1);
+  const own = classOf(line[col]);
+  let start = col;
+  while (start > 0 && classOf(line[start - 1]) === own) start--;
+  let end = col;
+  while (end + 1 < line.length && classOf(line[end + 1]) === own) end++;
+  const range = (first: number, last: number): TextObject => ({
+    start: { row: cur.row, col: first },
+    end: { row: cur.row, col: last },
+    linewise: false,
+  });
+  if (!around) return range(start, end);
+  if (own === 0) {
+    // On blanks, `aw` takes the word after them, as vim's does.
+    if (end + 1 >= line.length) return range(start, end);
+    const word = classOf(line[end + 1]);
+    let last = end + 1;
+    while (last + 1 < line.length && classOf(line[last + 1]) === word) last++;
+    return range(start, last);
+  }
+  let after = end + 1;
+  while (after < line.length && classOf(line[after]) === 0) after++;
+  if (after > end + 1) return range(start, after - 1);
+  let before = start;
+  while (before > 0 && classOf(line[before - 1]) === 0) before--;
+  return range(before, end);
+}
+
+/**
+ * The paragraph around the cursor. With `around` the blank rows after it are
+ * included, or the blank rows before it when no blank row follows.
+ */
+function paragraphObject(
+  lines: readonly string[],
+  cur: Pos,
+  around: boolean,
+): TextObject | null {
+  if (lines.length === 0) return null;
+  const blank = isBlankRow(lines, cur.row);
+  let start = cur.row;
+  let end = cur.row;
+  while (start > 0 && isBlankRow(lines, start - 1) === blank) start--;
+  while (end + 1 < lines.length && isBlankRow(lines, end + 1) === blank) end++;
+  if (around && !blank) {
+    let after = end + 1;
+    while (after < lines.length && isBlankRow(lines, after)) after++;
+    if (after > end + 1) {
+      end = after - 1;
+    } else {
+      let before = start - 1;
+      while (before >= 0 && isBlankRow(lines, before)) before--;
+      start = before + 1;
+    }
+  }
+  return {
+    start: { row: start, col: 0 },
+    end: { row: end, col: Math.max(0, (lines[end]?.length ?? 0) - 1) },
+    linewise: true,
+  };
+}
+
+/** Every pair of `open` and `close` in the buffer, innermost last. */
+function bracketPairs(
+  lines: readonly string[],
+  open: string,
+  close: string,
+): Array<{ open: Pos; close: Pos }> {
+  const pairs: Array<{ open: Pos; close: Pos }> = [];
+  const stack: Pos[] = [];
+  for (let row = 0; row < lines.length; row++) {
+    const line = lines[row] ?? "";
+    for (let col = 0; col < line.length; col++) {
+      if (line[col] === open) stack.push({ row, col });
+      else if (line[col] === close) {
+        const at = stack.pop();
+        if (at !== undefined) pairs.push({ open: at, close: { row, col } });
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * The bracket block around the cursor. When no pair surrounds it, the first
+ * pair after the cursor on its row is taken, as vim does.
+ */
+function bracketObject(
+  lines: readonly string[],
+  cur: Pos,
+  open: string,
+  around: boolean,
+): TextObject | null {
+  const pairs = bracketPairs(lines, open, BRACKET_CLOSERS[open] ?? open);
+  let chosen: { open: Pos; close: Pos } | undefined;
+  for (const pair of pairs) {
+    if (comparePos(pair.open, cur) > 0 || comparePos(cur, pair.close) > 0)
+      continue;
+    if (chosen === undefined || comparePos(pair.open, chosen.open) > 0)
+      chosen = pair;
+  }
+  chosen ??= pairs.find(
+    (pair) => pair.open.row === cur.row && pair.open.col >= cur.col,
+  );
+  if (chosen === undefined) return null;
+  if (around) return { start: chosen.open, end: chosen.close, linewise: false };
+  const start = nextPos(lines, chosen.open);
+  const end = prevPos(lines, chosen.close);
+  if (start === null || end === null || comparePos(end, start) < 0) return null;
+  return { start, end, linewise: false };
+}
+
+/**
+ * The quoted string around the cursor, on its row. When the cursor is not
+ * inside quotes, the first string after it on the row is taken.
+ */
+function quoteObject(
+  lines: readonly string[],
+  cur: Pos,
+  quote: string,
+  around: boolean,
+): TextObject | null {
+  const line = lines[cur.row] ?? "";
+  const pairs: Array<{ open: number; close: number }> = [];
+  let open = -1;
+  for (let col = 0; col < line.length; col++) {
+    if (line[col] !== quote || isEscaped(line, col)) continue;
+    if (open < 0) {
+      open = col;
+    } else {
+      pairs.push({ open, close: col });
+      open = -1;
+    }
+  }
+  const chosen =
+    pairs.find((pair) => pair.open <= cur.col && cur.col <= pair.close) ??
+    pairs.find((pair) => pair.open >= cur.col);
+  if (chosen === undefined) return null;
+  const start = around ? chosen.open : chosen.open + 1;
+  const end = around ? chosen.close : chosen.close - 1;
+  if (end < start) return null;
+  return {
+    start: { row: cur.row, col: start },
+    end: { row: cur.row, col: end },
+    linewise: false,
+  };
+}
+
+/** Whether the character at `col` hides behind an odd number of backslashes. */
+function isEscaped(line: string, col: number): boolean {
+  let slashes = 0;
+  for (let at = col - 1; at >= 0 && line[at] === "\\"; at--) slashes++;
+  return slashes % 2 === 1;
+}
 
 /** A query with an uppercase character is case-sensitive, vim's smartcase. */
 function isCaseSensitive(query: string): boolean {
@@ -454,6 +858,17 @@ export const DEFAULT_KEYS = {
   wordNext: ["w"],
   wordPrev: ["b"],
   wordEnd: ["e"],
+  bigWordNext: ["W"],
+  bigWordPrev: ["B"],
+  bigWordEnd: ["E"],
+  wordEndBack: ["ge"],
+  bigWordEndBack: ["gE"],
+  charNext: ["f"],
+  charPrev: ["F"],
+  tillNext: ["t"],
+  tillPrev: ["T"],
+  charRepeat: [";"],
+  charRepeatBack: [","],
   lineStart: ["0", "home"],
   lineEnd: ["$", "end"],
   fileStart: ["gg"],
@@ -509,6 +924,8 @@ interface Keymap {
   readonly actions: ReadonlyMap<string, Action>;
   /** Every proper prefix of a longer sequence. */
   readonly prefixes: ReadonlySet<string>;
+  /** Single-key sequences: `y` starts its operator without waiting for `yy`. */
+  readonly single: ReadonlyMap<string, Action>;
 }
 
 interface Resolution {
@@ -617,6 +1034,7 @@ export function compileKeys(overrides: Record<string, unknown> = {}): Keymap {
   }
   const sequences = new Map<string, Action>();
   const prefixes = new Set<string>();
+  const single = new Map<string, Action>();
   for (const action of ACTIONS) {
     const value =
       overrides[action] === undefined
@@ -638,12 +1056,13 @@ export function compileKeys(overrides: Record<string, unknown> = {}): Keymap {
         );
       }
       sequences.set(joined, action);
+      if (tokens.length === 1) single.set(joined, action);
       for (let length = 1; length < tokens.length; length++) {
         prefixes.add(tokens.slice(0, length).join(SEP));
       }
     }
   }
-  return { actions: sequences, prefixes };
+  return { actions: sequences, prefixes, single };
 }
 
 /** A settings value: one key spec, or a list of them for the same action. */
@@ -811,6 +1230,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type Mode = "normal" | "search" | "visual" | "visual-line" | "visual-block";
 
+/** `y` waiting for the motion or the object it copies. */
+interface Operator {
+  /** Digits typed before the operator. */
+  readonly count: number;
+  /** The key that started it, so `yy` and `y.` can still be found as sequences. */
+  readonly key: string;
+  /** `i` or `a` typed: the object prefix, waiting for the object's key. */
+  readonly object: "i" | "a" | null;
+}
+
+/** A character motion waiting for its character, as `f` does. */
+interface CharWaiting {
+  readonly kind: CharMotion;
+  /** Occurrences to pass, already multiplied by the operator's count. */
+  readonly count: number;
+}
+
 type OpenTarget =
   | { type: "open-url"; url: string }
   | { type: "open-file"; path: string; line?: number };
@@ -840,6 +1276,18 @@ interface State {
   readonly anchor: Pos | null;
   /** Keys held back while a longer key sequence is still possible. */
   readonly pending: readonly string[];
+  /** `y` waiting for the motion or the object it copies; null outside one. */
+  readonly operator: Operator | null;
+  /** Keys held back while a longer motion after the operator is still possible. */
+  readonly operatorKeys: readonly string[];
+  readonly charWaiting: CharWaiting | null;
+  /** The last `f`/`F`/`t`/`T`, which `;` and `,` repeat. */
+  readonly charSearch: {
+    readonly kind: CharMotion;
+    readonly char: string;
+    /** Where the character was found, so a repeat skips it. */
+    readonly at: Pos;
+  } | null;
   readonly searchInput: string;
   readonly searchQuery: string | null;
   /** The query came from `*` / `#`, so it only matches whole words. */
@@ -885,6 +1333,10 @@ export function createState(
     mode: "normal",
     anchor: null,
     pending: [],
+    operator: null,
+    operatorKeys: [],
+    charWaiting: null,
+    charSearch: null,
     searchInput: "",
     searchQuery: null,
     searchWholeWord: false,
@@ -1018,8 +1470,17 @@ export function handleKey(
   keymap: Keymap,
 ): HandleResult {
   if (state.mode === "search") return handleSearchKey(state, token);
+  if (state.charWaiting !== null) return takeCharArgument(state, token);
+  if (state.operator !== null) {
+    return handleOperatorKey(state, state.operator, token, keymap);
+  }
   const visual = state.mode !== "normal";
   const held = state.pending.length > 0;
+  // `y` opens its operator before the keymap sees it: `y` is also the start of
+  // `yy` and `y.`, so the keymap alone would only ever hold it.
+  if (!(visual || held) && keymap.single.get(token) === "yank") {
+    return startOperator(state, token);
+  }
   // Digits in front of a key repeat it; `0` without a count is the line start.
   if (!held && isCountDigit(token, state.count)) {
     return { state: { ...state, count: extendCount(state.count, token) } };
@@ -1037,6 +1498,346 @@ export function handleKey(
     resolution.action,
     state.count ?? 1,
   );
+}
+
+/** Motions an operator takes as its range; any other action drops the operator. */
+const MOTIONS: ReadonlySet<Action> = new Set<Action>([
+  "down",
+  "up",
+  "left",
+  "right",
+  "wordNext",
+  "wordPrev",
+  "wordEnd",
+  "bigWordNext",
+  "bigWordPrev",
+  "bigWordEnd",
+  "wordEndBack",
+  "bigWordEndBack",
+  "lineStart",
+  "lineEnd",
+  "paragraphNext",
+  "paragraphPrev",
+  "matchBracket",
+  "fileStart",
+  "fileEnd",
+  "messageNext",
+  "messagePrev",
+  "charNext",
+  "charPrev",
+  "tillNext",
+  "tillPrev",
+  "charRepeat",
+  "charRepeatBack",
+]);
+
+/** Motions that copy whole rows when an operator takes them. */
+const LINEWISE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
+  "down",
+  "up",
+  "fileStart",
+  "fileEnd",
+  "paragraphNext",
+  "paragraphPrev",
+  "messageNext",
+  "messagePrev",
+]);
+
+/** Motions that leave the character they land on out of the operator's range. */
+const EXCLUSIVE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
+  "left",
+  "right",
+  "lineStart",
+  "wordNext",
+  "bigWordNext",
+  "wordPrev",
+  "bigWordPrev",
+  "charPrev",
+  "tillPrev",
+]);
+
+/** Exclusive motions that look ahead: stuck, they still keep the cursor's character. */
+const FORWARD_MOTIONS: ReadonlySet<Action> = new Set<Action>([
+  "right",
+  "wordNext",
+  "bigWordNext",
+]);
+
+/** The character motions, by the action their keys run. */
+const CHAR_MOTIONS: ReadonlyMap<Action, CharMotion> = new Map<
+  Action,
+  CharMotion
+>([
+  ["charNext", "f"],
+  ["charPrev", "F"],
+  ["tillNext", "t"],
+  ["tillPrev", "T"],
+]);
+
+/** `y`: hold the operator until its motion, object or second key arrives. */
+function startOperator(state: State, key: string): HandleResult {
+  return {
+    state: {
+      ...state,
+      operator: { count: state.count ?? 1, key, object: null },
+      operatorKeys: [],
+      count: null,
+      pending: [],
+    },
+  };
+}
+
+/** Drop the operator and everything held for it. */
+function clearOperator(state: State): State {
+  return {
+    ...state,
+    operator: null,
+    operatorKeys: [],
+    charWaiting: null,
+    count: null,
+  };
+}
+
+/**
+ * A key after `y`: a count, a character motion's character, a text object, or
+ * the motion the yank covers. Anything else drops the operator.
+ */
+function handleOperatorKey(
+  state: State,
+  operator: Operator,
+  token: string,
+  keymap: Keymap,
+): HandleResult {
+  if (token === "escape") return { state: clearOperator(state) };
+  if (operator.object !== null) {
+    const object = textObject(
+      state.lines,
+      state.cursor,
+      operator.object,
+      token,
+      operator.count * (state.count ?? 1),
+    );
+    if (object === null) return { state: clearOperator(state) };
+    return object.linewise
+      ? copyRows(state, object.start.row, object.end.row)
+      : copyRange(state, object.start, object.end);
+  }
+  if (state.operatorKeys.length === 0 && (token === "i" || token === "a")) {
+    return { state: { ...state, operator: { ...operator, object: token } } };
+  }
+  if (isCountDigit(token, state.count)) {
+    return { state: { ...state, count: extendCount(state.count, token) } };
+  }
+  const times = operator.count * (state.count ?? 1);
+  // The operator's own key is still a prefix, so `yy` and `y.` resolve as the
+  // sequences the settings bind; a key that starts no sequence resolves alone.
+  const held =
+    state.operatorKeys.length > 0 ? state.operatorKeys : [operator.key];
+  const resolution = resolveKeys(keymap, held, token, false);
+  if (resolution.action === undefined) {
+    return { state: { ...state, operatorKeys: resolution.pending } };
+  }
+  const action = resolution.action;
+  const moved: State = { ...state, operatorKeys: [], count: null };
+  const kind = CHAR_MOTIONS.get(action);
+  if (kind !== undefined) {
+    return { state: { ...moved, charWaiting: { kind, count: times } } };
+  }
+  if (action === "charRepeat" || action === "charRepeatBack") {
+    return repeatOperatorCharSearch(moved, action, times);
+  }
+  if (action === "yankLine") {
+    return copyRows(state, state.cursor.row, state.cursor.row + times - 1);
+  }
+  if (action === "yankCode") return runAction(clearOperator(state), "yankCode");
+  if (!MOTIONS.has(action)) return { state: clearOperator(moved) };
+  const target = motionTarget(moved, action, times);
+  if (target === null) return nothingToYank(moved);
+  if (LINEWISE_MOTIONS.has(action)) {
+    const [start, end] = linewiseRows(
+      moved.lines,
+      action,
+      state.cursor.row,
+      target.pos.row,
+    );
+    return copyRows(moved, start, end);
+  }
+  return copyTo(
+    moved,
+    target.pos,
+    !EXCLUSIVE_MOTIONS.has(action) || target.ranOut,
+    FORWARD_MOTIONS.has(action),
+  );
+}
+
+/**
+ * The character after `f`, `F`, `t` or `T`: run the motion, or drop it when the
+ * key is not a character.
+ */
+function takeCharArgument(state: State, token: string): HandleResult {
+  const waiting = state.charWaiting;
+  if (waiting === null) return { state };
+  const operator = state.operator;
+  const bare: State = clearOperator({ ...state, charWaiting: null });
+  const char = token === "space" ? " " : token;
+  if (token === "escape" || [...char].length !== 1) return { state: bare };
+  const run = runCharSearch(
+    bare,
+    waiting.kind,
+    char,
+    waiting.count,
+    state.cursor,
+  );
+  if (run.hit === null) {
+    const message =
+      operator === null ? `Character not found: ${char}` : "Nothing to yank";
+    return { state: run.state, effect: { type: "notice", text: message } };
+  }
+  if (operator === null) return { state: move(run.state, run.hit.pos) };
+  const forward = FORWARD_CHAR_MOTIONS.has(waiting.kind);
+  return copyTo(run.state, run.hit.pos, forward, forward);
+}
+
+/**
+ * Run a character search and remember it, so `;` and `,` repeat it from the
+ * character it found; a search that found nothing is remembered too, as vim
+ * does.
+ */
+function runCharSearch(
+  state: State,
+  kind: CharMotion,
+  char: string,
+  count: number,
+  from: Pos,
+): { state: State; hit: CharHit | null } {
+  const hit = charMotionTarget(state.lines, from, kind, char, count);
+  return {
+    state: { ...state, charSearch: { kind, char, at: hit?.at ?? from } },
+    hit,
+  };
+}
+
+/** `y;` and `y,`: copy through the character the last search found. */
+function repeatOperatorCharSearch(
+  state: State,
+  action: Action,
+  count: number,
+): HandleResult {
+  const search = state.charSearch;
+  if (search === null) return { state: clearOperator(state) };
+  const kind =
+    action === "charRepeat" ? search.kind : OPPOSITE_CHAR_MOTION[search.kind];
+  const forward = FORWARD_CHAR_MOTIONS.has(kind);
+  const run = runCharSearch(
+    state,
+    kind,
+    search.char,
+    count,
+    searchStart(state.cursor, search.at, forward),
+  );
+  return run.hit === null
+    ? nothingToYank(run.state)
+    : copyTo(run.state, run.hit.pos, forward, forward);
+}
+
+/**
+ * The characters between two positions. An inclusive motion keeps both ends; an
+ * exclusive one keeps the start and drops the far end, as vim does both ways. A
+ * forward exclusive motion that cannot move still keeps the cursor's character,
+ * which is how vim's `yl` behaves at the end of a row.
+ */
+function charRange(
+  lines: readonly string[],
+  from: Pos,
+  to: Pos,
+  inclusive: boolean,
+  forward: boolean,
+): { start: Pos; end: Pos } | null {
+  const ahead = comparePos(to, from) >= 0;
+  const low = ahead ? from : to;
+  const high = ahead ? to : from;
+  if (inclusive) return { start: low, end: high };
+  const end = prevPos(lines, high);
+  if (end !== null && comparePos(end, low) >= 0) return { start: low, end };
+  return forward ? { start: low, end: low } : null;
+}
+
+/** The text of a range of characters, with newlines between the rows it spans. */
+function rangeText(lines: readonly string[], start: Pos, end: Pos): string {
+  const rows = lines.slice(start.row, end.row + 1);
+  const first = (rows[0] ?? "").slice(start.col);
+  if (rows.length === 1) return first.slice(0, end.col - start.col + 1);
+  const last = (rows[rows.length - 1] ?? "").slice(0, end.col + 1);
+  return [first, ...rows.slice(1, -1), last].join("\n");
+}
+
+/**
+ * The rows a linewise motion covers. A section motion stops on the row that
+ * opens the next block, so `}` leaves the blank row out and `]]` the message
+ * row it lands on.
+ */
+function linewiseRows(
+  lines: readonly string[],
+  action: Action,
+  from: number,
+  to: number,
+): [number, number] {
+  switch (action) {
+    case "paragraphNext":
+      return [from, Math.max(from, isBlankRow(lines, to) ? to - 1 : to)];
+    case "paragraphPrev":
+      return [isBlankRow(lines, to) ? Math.min(to + 1, from) : to, from];
+    case "messageNext":
+      return [from, Math.max(from, to - 1)];
+    default:
+      break;
+  }
+  return from > to ? [to, from] : [from, to];
+}
+
+/** Copy from the cursor to `target`, which an inclusive motion keeps. */
+function copyTo(
+  state: State,
+  target: Pos,
+  inclusive: boolean,
+  forward: boolean,
+): HandleResult {
+  const range = charRange(
+    state.lines,
+    state.cursor,
+    target,
+    inclusive,
+    forward,
+  );
+  return range === null
+    ? nothingToYank(state)
+    : copyRange(state, range.start, range.end);
+}
+
+/** Copy a character range and put the cursor on its first character. */
+function copyRange(state: State, start: Pos, end: Pos): HandleResult {
+  return {
+    state: move(clearOperator(state), start),
+    effect: { type: "copy", text: rangeText(state.lines, start, end) },
+  };
+}
+
+/** Copy whole rows and put the cursor on the first one. */
+function copyRows(state: State, start: number, end: number): HandleResult {
+  const low = clamp(Math.min(start, end), 0, lastRow(state));
+  const high = clamp(Math.max(start, end), 0, lastRow(state));
+  return {
+    state: move(clearOperator(state), { row: low, col: 0 }),
+    effect: { type: "copy", text: state.lines.slice(low, high + 1).join("\n") },
+  };
+}
+
+/** An operator that found nothing says so instead of copying an empty string. */
+function nothingToYank(state: State): HandleResult {
+  return {
+    state: clearOperator(state),
+    effect: { type: "notice", text: "Nothing to yank" },
+  };
 }
 
 export /** Open the search prompt, remembering the mode to return to and the direction. */
@@ -1067,13 +1868,56 @@ function extendCount(count: number | null, digit: string): number {
 
 /** Repeat a motion `count` times, each step from where the last one ended. */
 function repeatMotion(state: State, action: Action, count: number): State {
-  let next = state;
-  for (let step = 0; step < count; step++) {
-    const pos = motion(next, action);
-    if (pos === null) break;
-    next = move(next, pos);
+  const target = motionTarget(state, action, count);
+  return target === null ? state : move(state, target.pos);
+}
+
+/** Where a motion ended, and whether its last step ran out of words to land on. */
+interface MotionTarget {
+  readonly pos: Pos & { want?: number };
+  readonly ranOut: boolean;
+}
+
+/**
+ * Where `count` repetitions of a motion from the cursor end, carrying the wanted
+ * column as a repeated motion does; null when the first one finds nothing.
+ */
+function motionTarget(
+  state: State,
+  action: Action,
+  count: number,
+): MotionTarget | null {
+  let pos: Pos & { want?: number } = state.cursor;
+  let want = state.wantCol;
+  let ranOut = false;
+  const classOf = action === "bigWordNext" ? bigClassAt : classAt;
+  for (let step = 0; step < Math.max(1, count); step++) {
+    const next = motion({ ...state, cursor: pos, wantCol: want }, action);
+    if (next === null) return step === 0 ? null : { pos, ranOut };
+    if (action === "wordNext" || action === "bigWordNext") {
+      ranOut = !hasWordAfter(state.lines, pos, classOf);
+    }
+    pos = next;
+    want = next.want ?? null;
   }
-  return next;
+  return { pos, ranOut };
+}
+
+/** Whether the buffer holds a word after the run `from` sits in. */
+function hasWordAfter(
+  lines: readonly string[],
+  from: Pos,
+  classOf: ClassAt,
+): boolean {
+  const cls = classOf(lines, from);
+  let pos = nextPos(lines, from);
+  while (pos !== null && cls !== 0 && classOf(lines, pos) === cls) {
+    pos = nextPos(lines, pos);
+  }
+  for (; pos !== null; pos = nextPos(lines, pos)) {
+    if (classOf(lines, pos) !== 0) return true;
+  }
+  return false;
 }
 
 /** The motions and jumps that a count simply repeats or scales. */
@@ -1090,6 +1934,11 @@ function counted(
     case "wordNext":
     case "wordPrev":
     case "wordEnd":
+    case "bigWordNext":
+    case "bigWordPrev":
+    case "bigWordEnd":
+    case "wordEndBack":
+    case "bigWordEndBack":
     case "lineStart":
     case "lineEnd":
     case "paragraphNext":
@@ -1255,9 +2104,57 @@ export function runAction(
       return searchWord(state, true);
     case "searchWordBack":
       return searchWord(state, false);
+    case "charNext":
+      return waitForChar(state, "f", count);
+    case "charPrev":
+      return waitForChar(state, "F", count);
+    case "tillNext":
+      return waitForChar(state, "t", count);
+    case "tillPrev":
+      return waitForChar(state, "T", count);
+    case "charRepeat":
+    case "charRepeatBack":
+      return repeatCharSearch(state, action, count);
   }
   const pos = motion(state, action);
   return pos === null ? { state } : { state: move(state, pos) };
+}
+
+/** Hold a character motion until its character arrives. */
+function waitForChar(
+  state: State,
+  kind: CharMotion,
+  count: number,
+): HandleResult {
+  return {
+    state: { ...state, charWaiting: { kind, count: Math.max(1, count) } },
+  };
+}
+
+/** `;` and `,`: run the last character search again, the second one the other way. */
+function repeatCharSearch(
+  state: State,
+  action: Action,
+  count: number,
+): HandleResult {
+  const search = state.charSearch;
+  if (search === null) return { state };
+  const kind =
+    action === "charRepeat" ? search.kind : OPPOSITE_CHAR_MOTION[search.kind];
+  const run = runCharSearch(
+    state,
+    kind,
+    search.char,
+    count,
+    searchStart(state.cursor, search.at, FORWARD_CHAR_MOTIONS.has(kind)),
+  );
+  if (run.hit === null) {
+    return {
+      state: run.state,
+      effect: { type: "notice", text: `Character not found: ${search.char}` },
+    };
+  }
+  return { state: move(run.state, run.hit.pos) };
 }
 
 function motion(
@@ -1291,6 +2188,16 @@ function motion(
       return wordBackward(lines, state.cursor);
     case "wordEnd":
       return wordEnd(lines, state.cursor);
+    case "bigWordNext":
+      return wordForward(lines, state.cursor, bigClassAt);
+    case "bigWordPrev":
+      return wordBackward(lines, state.cursor, bigClassAt);
+    case "bigWordEnd":
+      return wordEnd(lines, state.cursor, bigClassAt);
+    case "wordEndBack":
+      return wordEndBackward(lines, state.cursor);
+    case "bigWordEndBack":
+      return wordEndBackward(lines, state.cursor, bigClassAt);
     case "paragraphNext":
       return paragraphForward(lines, state.cursor);
     case "paragraphPrev":
@@ -1299,6 +2206,10 @@ function motion(
       const at = bracketAhead(lines, state.cursor);
       return at === null ? null : matchingBracket(lines, at);
     }
+    case "messageNext":
+      return messageStart(state, true);
+    case "messagePrev":
+      return messageStart(state, false);
     case "fileEnd":
       return { row: lines.length - 1, col: 0 };
     case "fileStart":

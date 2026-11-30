@@ -885,14 +885,14 @@ describe("vim-surf", () => {
     test("a count scales half pages, scrolls and copies", () => {
       const keys = compileKeys({
         halfDown: ["D"],
-        scrollDown: ["E"],
+        scrollDown: ["R"],
         yankLine: ["Z"],
         yankToEnd: [],
       });
       const start = createState(numbered(40), { height: 10, follow: false });
       const halved = press(keys, start, "2", "D");
       assert.deepEqual([halved.cursor.row, halved.top], [10, 10]);
-      assert.equal(press(keys, start, "3", "E").top, 3);
+      assert.equal(press(keys, start, "3", "R").top, 3);
       const copied = handleKey(press(keys, start, "3"), "Z", keys);
       assert.deepEqual(copied.effect, {
         type: "copy",
@@ -901,22 +901,22 @@ describe("vim-surf", () => {
     });
 
     test("ctrl+e and ctrl+y scroll one row at a time", () => {
-      const keys = compileKeys({ scrollDown: ["E"], scrollUp: ["W"] });
+      const keys = compileKeys({ scrollDown: ["R"], scrollUp: ["U"] });
       const start = createState(numbered(10), { height: 4, follow: false });
-      assert.equal(press(keys, start, "E").top, 1);
-      assert.equal(press(keys, start, "E", "E", "W").top, 1);
-      assert.equal(press(keys, start, "W").top, 0, "already at the top");
+      assert.equal(press(keys, start, "R").top, 1);
+      assert.equal(press(keys, start, "R", "R", "U").top, 1);
+      assert.equal(press(keys, start, "U").top, 0, "already at the top");
     });
 
     test("ctrl+f and ctrl+b move a page, keeping two rows in view", () => {
-      const keys = compileKeys({ pageDown: ["F"], pageUp: ["B"] });
+      const keys = compileKeys({ pageDown: ["J"], pageUp: ["K"] });
       const start = createState(numbered(40), { height: 10, follow: false });
-      const down = press(keys, start, "F");
+      const down = press(keys, start, "J");
       assert.deepEqual([down.cursor.row, down.top], [8, 8]);
-      const up = press(keys, down, "B");
+      const up = press(keys, down, "K");
       assert.deepEqual([up.cursor.row, up.top], [0, 0]);
       assert.deepEqual(
-        [press(keys, start, "2", "F").cursor.row],
+        [press(keys, start, "2", "J").cursor.row],
         [16],
         "a count pages",
       );
@@ -924,9 +924,9 @@ describe("vim-surf", () => {
 
     test("zt, zz and zb put the cursor row at the top, middle and bottom", () => {
       const keys = compileKeys({
-        topLine: ["t"],
-        centerLine: ["c"],
-        bottomLine: ["x"],
+        topLine: ["P"],
+        centerLine: ["M"],
+        bottomLine: ["X"],
       });
       const start = runAction(
         createState(numbered(20), { height: 10, follow: false }),
@@ -934,11 +934,11 @@ describe("vim-surf", () => {
         9,
       ).state;
       assert.equal(start.cursor.row, 8);
-      assert.equal(press(keys, start, "t").top, 8);
-      assert.equal(press(keys, start, "c").top, 3);
-      assert.equal(press(keys, start, "b").top, 0, "a row near the top clamps");
+      assert.equal(press(keys, start, "P").top, 8);
+      assert.equal(press(keys, start, "M").top, 3);
+      assert.equal(press(keys, start, "X").top, 0, "a row near the top clamps");
       const later = runAction(start, "fileEnd").state;
-      assert.equal(press(keys, later, "b").top, later.cursor.row - 9);
+      assert.equal(press(keys, later, "X").top, later.cursor.row - 9);
     });
 
     test("the wheel scrolls without moving a visible cursor, and follows at the end", () => {
@@ -1322,6 +1322,382 @@ describe("vim-surf", () => {
         undefined,
         "folding would move the selection",
       );
+    });
+  });
+
+  describe("motions and the yank operator", () => {
+    /** A reader on `lines` with the cursor moved where the test wants it. */
+    const reader = (lines, cursor = { row: 0, col: 0 }, options = {}) => ({
+      ...createState(lines, { height: 10, follow: false, ...options }),
+      cursor,
+    });
+
+    /** Press key tokens on a reader state and report the last state and effect. */
+    const pressState = (state, ...list) =>
+      list.reduce(
+        (current, token) => {
+          const result = handleKey(current.state, token, keymap);
+          return {
+            state: result.state,
+            effect: result.effect ?? current.effect,
+          };
+        },
+        { state, effect: undefined },
+      );
+
+    /** Press key tokens on a fresh reader and report the last state and effect. */
+    const press = (lines, cursor, ...list) =>
+      pressState(reader(lines, cursor), ...list);
+
+    /** The text pressing the keys copied. */
+    const copied = (lines, cursor, ...list) => {
+      const effect = press(lines, cursor, ...list).effect;
+      assert.equal(effect?.type, "copy");
+      return effect.text;
+    };
+
+    test("W, B and E walk WORDS, punctuation and all", () => {
+      const lines = ["foo.bar baz-qux", "next word"];
+      const at = (cursor, ...list) =>
+        press(lines, cursor, ...list).state.cursor;
+      assert.deepEqual(at({ row: 0, col: 0 }, "W"), { row: 0, col: 8 });
+      assert.deepEqual(at({ row: 0, col: 0 }, "E"), { row: 0, col: 6 });
+      assert.deepEqual(at({ row: 0, col: 0 }, "W", "W"), { row: 1, col: 0 });
+      assert.deepEqual(at({ row: 1, col: 5 }, "B"), { row: 1, col: 0 });
+      assert.deepEqual(at({ row: 0, col: 8 }, "B"), { row: 0, col: 0 });
+    });
+
+    test("WORDS run over punctuation that splits words", () => {
+      const lines = ["foo.bar baz"];
+      const at = (token) =>
+        press(lines, { row: 0, col: 0 }, token).state.cursor;
+      assert.deepEqual(at("w"), { row: 0, col: 3 });
+      assert.deepEqual(at("e"), { row: 0, col: 2 });
+      assert.deepEqual(at("W"), { row: 0, col: 8 });
+      assert.deepEqual(at("E"), { row: 0, col: 6 });
+    });
+
+    test("ge and gE go to the end of the word before the cursor", () => {
+      const lines = ["foo bar baz"];
+      const at = (cursor, ...list) =>
+        press(lines, cursor, ...list).state.cursor;
+      assert.deepEqual(at({ row: 0, col: 10 }, "g", "e"), { row: 0, col: 6 });
+      assert.deepEqual(at({ row: 0, col: 6 }, "g", "e"), { row: 0, col: 2 });
+      assert.deepEqual(at({ row: 0, col: 0 }, "g", "e"), { row: 0, col: 0 });
+      const dotted = ["a.b c.d e.f"];
+      assert.deepEqual(
+        press(dotted, { row: 0, col: 10 }, "g", "e").state.cursor,
+        { row: 0, col: 9 },
+        "a small word ends at the punctuation",
+      );
+      assert.deepEqual(
+        press(dotted, { row: 0, col: 10 }, "g", "E").state.cursor,
+        { row: 0, col: 6 },
+      );
+    });
+
+    test("f, F, t and T take a character and stay on the row", () => {
+      const lines = ["a-b-c d-e"];
+      const at = (cursor, ...list) =>
+        press(lines, cursor, ...list).state.cursor;
+      assert.deepEqual(at({ row: 0, col: 0 }, "f", "-"), { row: 0, col: 1 });
+      assert.deepEqual(at({ row: 0, col: 0 }, "2", "f", "-"), {
+        row: 0,
+        col: 3,
+      });
+      assert.deepEqual(at({ row: 0, col: 8 }, "F", "-"), { row: 0, col: 7 });
+      assert.deepEqual(at({ row: 0, col: 0 }, "F", "-"), { row: 0, col: 0 });
+      assert.deepEqual(at({ row: 0, col: 8 }, "T", "-"), { row: 0, col: 8 });
+      assert.deepEqual(at({ row: 0, col: 4 }, "t", "-"), { row: 0, col: 6 });
+      assert.deepEqual(
+        at({ row: 0, col: 0 }, "t", "-"),
+        { row: 0, col: 0 },
+        "the character is next to the cursor",
+      );
+      assert.deepEqual(
+        press(["a-b", "c-d"], { row: 0, col: 0 }, "f", "-").state.cursor,
+        { row: 0, col: 1 },
+        "not across rows",
+      );
+    });
+
+    test("a character motion that finds nothing says so and stays put", () => {
+      const failed = press(["a-b"], { row: 0, col: 0 }, "f", "z");
+      assert.deepEqual(failed.effect, {
+        type: "notice",
+        text: "Character not found: z",
+      });
+      assert.deepEqual(failed.state.cursor, { row: 0, col: 0 });
+      const escaped = press(["a-b"], { row: 0, col: 0 }, "f", "escape");
+      assert.equal(escaped.effect, undefined);
+      assert.equal(escaped.state.charWaiting, null);
+      assert.equal(press(["a-b"], { row: 0, col: 0 }, ";").effect, undefined);
+    });
+
+    test("; repeats the character search and , takes it the other way", () => {
+      const lines = ["a-b-c d-e"];
+      const at = (...list) =>
+        press(lines, { row: 0, col: 0 }, ...list).state.cursor;
+      assert.deepEqual(at("f", "-", ";"), { row: 0, col: 3 });
+      assert.deepEqual(at("f", "-", ";", ";"), { row: 0, col: 7 });
+      assert.deepEqual(at("f", "-", ";", ","), { row: 0, col: 1 });
+      assert.deepEqual(
+        at("t", "-", ";"),
+        { row: 0, col: 2 },
+        "a repeated till skips the match it stopped before",
+      );
+    });
+
+    test("character motions extend a visual selection", () => {
+      const forward = press(
+        ["abcdef"],
+        { row: 0, col: 0 },
+        "v",
+        "f",
+        "c",
+      ).state;
+      assert.equal(forward.mode, "visual");
+      assert.deepEqual(forward.anchor, { row: 0, col: 0 });
+      assert.deepEqual(forward.cursor, { row: 0, col: 2 });
+      assert.deepEqual(runAction(forward, "yank").effect, {
+        type: "copy",
+        text: "abc",
+      });
+      const backward = press(
+        ["abcdef"],
+        { row: 0, col: 5 },
+        "v",
+        "F",
+        "c",
+      ).state;
+      assert.deepEqual(backward.cursor, { row: 0, col: 2 });
+      assert.deepEqual(runAction(backward, "yank").effect, {
+        type: "copy",
+        text: "cdef",
+      });
+    });
+
+    test("y copies the characters a motion covers", () => {
+      const lines = ["foo bar baz"];
+      assert.equal(copied(lines, { row: 0, col: 0 }, "y", "w"), "foo ");
+      assert.equal(copied(lines, { row: 0, col: 0 }, "y", "e"), "foo");
+      assert.equal(copied(lines, { row: 0, col: 0 }, "y", "$"), "foo bar baz");
+      assert.equal(copied(lines, { row: 0, col: 0 }, "y", "l"), "f");
+      assert.equal(copied(lines, { row: 0, col: 2 }, "y", "h"), "o");
+      assert.equal(
+        copied(lines, { row: 0, col: 10 }, "y", "0"),
+        "foo bar ba",
+        "a backward exclusive motion leaves the cursor's character out",
+      );
+      assert.equal(copied(lines, { row: 0, col: 0 }, "y", "f", "o"), "fo");
+      assert.equal(copied(lines, { row: 0, col: 0 }, "y", "t", "o"), "f");
+      assert.equal(copied(lines, { row: 0, col: 10 }, "y", "g", "e"), "r baz");
+      const dotted = ["foo.bar baz"];
+      assert.equal(copied(dotted, { row: 0, col: 0 }, "y", "W"), "foo.bar ");
+      assert.equal(copied(dotted, { row: 0, col: 0 }, "y", "E"), "foo.bar");
+      const words = ["a.b c.d e.f"];
+      assert.equal(copied(words, { row: 0, col: 10 }, "y", "g", "E"), "d e.f");
+    });
+
+    test("a count multiplies the operator's count and the motion's", () => {
+      assert.equal(
+        copied(["a b c d e"], { row: 0, col: 0 }, "y", "2", "w"),
+        "a b ",
+      );
+      assert.equal(
+        copied(["a b c d e"], { row: 0, col: 0 }, "2", "y", "2", "w"),
+        "a b c d ",
+      );
+      assert.equal(
+        copied(["foo bar baz"], { row: 0, col: 0 }, "y", "2", "w"),
+        "foo bar ",
+      );
+    });
+
+    test("linewise motions copy whole rows", () => {
+      assert.equal(
+        copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "j"),
+        "a\nb",
+      );
+      assert.equal(
+        copied(["a", "b", "c", "d", "e"], { row: 0, col: 0 }, "y", "3", "j"),
+        "a\nb\nc\nd",
+      );
+      assert.equal(
+        copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "G"),
+        "a\nb\nc",
+      );
+      assert.equal(
+        copied(["a", "b", "c"], { row: 2, col: 0 }, "y", "g", "g"),
+        "a\nb\nc",
+      );
+      assert.equal(
+        copied(["a", "b", "", "c"], { row: 0, col: 0 }, "y", "}"),
+        "a\nb",
+        "a paragraph break stops before its blank row",
+      );
+      assert.equal(
+        copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "}"),
+        "a\nb\nc",
+      );
+      assert.equal(copied(["a", "b"], { row: 0, col: 0 }, "y", "y"), "a");
+      assert.equal(
+        copied(["a", "b", "c", "d"], { row: 0, col: 0 }, "3", "y", "y"),
+        "a\nb\nc",
+      );
+      assert.equal(
+        copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "2", "y"),
+        "a\nb",
+      );
+    });
+
+    test("iw and aw take the word, iW and aW the WORD", () => {
+      const lines = ["foo bar baz"];
+      assert.equal(copied(lines, { row: 0, col: 5 }, "y", "i", "w"), "bar");
+      assert.equal(copied(lines, { row: 0, col: 5 }, "y", "a", "w"), "bar ");
+      assert.equal(
+        copied(lines, { row: 0, col: 3 }, "y", "a", "w"),
+        " bar",
+        "on blanks aw takes the word after them",
+      );
+      assert.equal(
+        copied(lines, { row: 0, col: 5 }, "y", "2", "a", "w"),
+        "bar baz",
+      );
+      const dotted = ["foo.bar baz"];
+      assert.equal(
+        copied(dotted, { row: 0, col: 5 }, "y", "i", "W"),
+        "foo.bar",
+      );
+      assert.equal(
+        copied(dotted, { row: 0, col: 5 }, "y", "a", "W"),
+        "foo.bar ",
+      );
+    });
+
+    test("ip and ap take the paragraph", () => {
+      const lines = ["a b", "c d", "", "e f"];
+      assert.equal(
+        copied(lines, { row: 0, col: 0 }, "y", "i", "p"),
+        "a b\nc d",
+      );
+      assert.equal(
+        copied(lines, { row: 0, col: 0 }, "y", "a", "p"),
+        "a b\nc d\n",
+      );
+      assert.equal(
+        copied(lines, { row: 1, col: 2 }, "y", "i", "p"),
+        "a b\nc d",
+      );
+    });
+
+    test("bracket and quote objects cover the text inside or around them", () => {
+      const call = ["call(abc, def)"];
+      assert.equal(copied(call, { row: 0, col: 5 }, "y", "i", "("), "abc, def");
+      assert.equal(
+        copied(call, { row: 0, col: 5 }, "y", "a", "("),
+        "(abc, def)",
+      );
+      assert.equal(copied(call, { row: 0, col: 5 }, "y", "i", "b"), "abc, def");
+      assert.equal(copied(call, { row: 0, col: 5 }, "y", "i", ")"), "abc, def");
+      assert.equal(
+        copied(["x [a [b] c] y"], { row: 0, col: 5 }, "y", "i", "["),
+        "b",
+      );
+      assert.equal(
+        copied(["x {a {b} c} y"], { row: 0, col: 5 }, "y", "i", "{"),
+        "b",
+      );
+      assert.equal(
+        copied(["x {a {b} c} y"], { row: 0, col: 5 }, "y", "i", "B"),
+        "b",
+      );
+      assert.equal(
+        copied(["<a><b>x</b></a>"], { row: 0, col: 7 }, "y", "i", "<"),
+        "/b",
+      );
+      assert.equal(
+        copied(["x (a", "b) y"], { row: 1, col: 0 }, "y", "i", "("),
+        "a\nb",
+        "brackets may span rows",
+      );
+      const quoted = ['say "hi there" ok'];
+      assert.equal(
+        copied(quoted, { row: 0, col: 6 }, "y", "i", '"'),
+        "hi there",
+      );
+      assert.equal(
+        copied(quoted, { row: 0, col: 6 }, "y", "a", '"'),
+        '"hi there"',
+      );
+      assert.equal(
+        copied(["say 'hi' ok"], { row: 0, col: 5 }, "y", "i", "'"),
+        "hi",
+      );
+      assert.equal(
+        copied(["say `hi` ok"], { row: 0, col: 5 }, "y", "i", "`"),
+        "hi",
+      );
+      assert.equal(
+        press(["no brackets"], { row: 0, col: 0 }, "y", "i", "(").effect,
+        undefined,
+      );
+    });
+
+    test("an operator that gets no motion is dropped, not run as a key", () => {
+      for (const keys of [
+        ["y", "q"],
+        ["y", "escape"],
+        ["y", "i", "z"],
+        ["y", "o"],
+      ]) {
+        const dropped = press(["foo bar baz"], { row: 0, col: 0 }, ...keys);
+        assert.equal(dropped.effect, undefined, keys.join(" "));
+        assert.equal(dropped.state.mode, "normal");
+        assert.equal(dropped.state.operator, null);
+        assert.deepEqual(dropped.state.cursor, { row: 0, col: 0 });
+      }
+      const failed = press(["foo bar baz"], { row: 0, col: 0 }, "y", "f", "q");
+      assert.deepEqual(failed.effect, {
+        type: "notice",
+        text: "Nothing to yank",
+      });
+    });
+
+    test("yy and y. still take the row and the code block", () => {
+      const code = ["```js", "let a = 1;", "```"];
+      assert.equal(copied(code, { row: 1, col: 0 }, "y", "."), "let a = 1;");
+      assert.equal(
+        copied(["alpha beta"], { row: 0, col: 4 }, "y", "y"),
+        "alpha beta",
+      );
+    });
+
+    test("]] copies the rows up to the next message, [[ from the one before", () => {
+      const lines = ["msg one", "reply one", "msg two", "reply two"];
+      const at = (row) =>
+        reader(
+          lines,
+          { row, col: 0 },
+          {
+            lineMeta: [0, 1, 2, 3],
+            userMessages: [true, false, true, false],
+          },
+        );
+      assert.equal(
+        pressState(at(0), "y", "]", "]").effect.text,
+        "msg one\nreply one",
+      );
+      assert.equal(
+        pressState(at(2), "y", "[", "[").effect.text,
+        "msg one\nreply one\nmsg two",
+      );
+    });
+
+    test("an operator leaves the cursor on the first character it copied", () => {
+      const yanked = press(["foo bar baz"], { row: 0, col: 10 }, "y", "b");
+      assert.deepEqual(yanked.effect, { type: "copy", text: "ba" });
+      assert.deepEqual(yanked.state.cursor, { row: 0, col: 8 });
     });
   });
 
