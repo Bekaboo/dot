@@ -666,6 +666,8 @@ interface Bounds {
    * are character offsets, so a row of wide characters is selected narrower
    * than the same rectangle over narrow ones. */
   block: boolean;
+  /** A block whose right edge is each row's own end, as blockwise `$` leaves it. */
+  toLineEnd: boolean;
 }
 
 const SELECT_MODES: Record<"select" | "selectLine" | "selectBlock", Mode> = {
@@ -2126,7 +2128,9 @@ function selectionOnRow(text: string, row: number, bounds: Bounds): Range {
   if (bounds.block) {
     return {
       start: Math.min(bounds.start.col, text.length),
-      end: Math.min(bounds.end.col + 1, text.length),
+      end: bounds.toLineEnd
+        ? text.length
+        : Math.min(bounds.end.col + 1, text.length),
     };
   }
   if (bounds.linewise) return { start: 0, end: Math.max(1, text.length) };
@@ -3048,6 +3052,9 @@ function selectionBounds(state: State): Bounds | null {
       },
       linewise: false,
       block: true,
+      // Blockwise `$` wants the widest column there is, which in a rectangle
+      // means the end of every row it covers.
+      toLineEnd: state.wantCol === MAX_COL,
     };
   }
   const anchorFirst =
@@ -3058,6 +3065,7 @@ function selectionBounds(state: State): Bounds | null {
     end: anchorFirst ? cursor : anchor,
     linewise: mode === "visual-line",
     block: false,
+    toLineEnd: false,
   };
 }
 
