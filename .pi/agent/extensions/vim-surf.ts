@@ -248,7 +248,8 @@ export const DEFAULT_KEYS = {
   yank: ["y"],
   yankLine: ["yy"],
   yankToEnd: ["Y"],
-  swapEnds: ["o", "O"],
+  swapEnds: ["o"],
+  swapSides: ["O"],
   yankCode: ["y."],
   openUrl: ["gx"],
   openFile: ["gf", "]f"],
@@ -2722,10 +2723,9 @@ export function runAction(
         },
       };
     case "swapEnds":
-      if (state.anchor === null) return { state };
-      return {
-        state: { ...state, cursor: state.anchor, anchor: state.cursor },
-      };
+      return swapEnds(state);
+    case "swapSides":
+      return swapEnds(state, true);
     case "yankCode": {
       const code = codeBlockAt(state.lines, state.cursor.row);
       return code === null
@@ -3084,6 +3084,38 @@ function select(state: State, mode: Mode): HandleResult {
   const anchor = state.mode === "normal" ? state.cursor : state.anchor;
   // Output that keeps arriving must not drag the cursor and grow the selection.
   return { state: { ...state, mode, anchor, following: false } };
+}
+
+/**
+ * `o` and `O`: put the cursor on the other end of the selection. `sideways`,
+ * which `O` asks for in a block, keeps each end on its own row and trades only
+ * the columns, so the cursor crosses to the other side of the rectangle. Either
+ * way the column every row aims for starts over, which drops blockwise `$`'s
+ * widened right edge down to the far corner's column, as vim does.
+ *
+ * @param sideways - Trade columns instead of corners.
+ */
+function swapEnds(state: State, sideways = false): HandleResult {
+  const anchor = state.anchor;
+  if (anchor === null) return { state };
+  const cursor = state.cursor;
+  if (!sideways || state.mode !== "visual-block") {
+    return {
+      state: { ...state, cursor: anchor, anchor: cursor, wantCol: null },
+    };
+  }
+  // Vim keeps a swapped column that sits past the shorter row's end; a
+  // position here always names a character, so each one clips to its row.
+  const anchorCol = clampCol(state, anchor.row, cursor.col);
+  const cursorCol = clampCol(state, cursor.row, anchor.col);
+  return {
+    state: {
+      ...state,
+      cursor: { row: cursor.row, col: cursorCol },
+      anchor: { row: anchor.row, col: anchorCol },
+      wantCol: null,
+    },
+  };
 }
 
 /**

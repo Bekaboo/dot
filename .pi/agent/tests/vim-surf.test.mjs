@@ -1858,6 +1858,60 @@ describe("vim-surf", () => {
       });
     });
 
+    test("swapSides crosses a block to its other side, on the cursor's row", () => {
+      const state = run(
+        createState(["ab", "ghijkl"], { height: 2, follow: false }),
+        "selectBlock",
+        "down",
+        "right",
+        "right",
+      );
+      const crossed = run(state, "swapSides");
+      assert.deepEqual(crossed.cursor, { row: 1, col: 0 });
+      assert.deepEqual(
+        crossed.anchor,
+        { row: 0, col: 1 },
+        "the anchor keeps its row and its column clips to the shorter row",
+      );
+      assert.deepEqual(runAction(crossed, "yank").effect, {
+        type: "copy",
+        text: "ab\ngh",
+      });
+    });
+
+    test("swapSides swaps the ends outside a block, as swapEnds does", () => {
+      const state = run(
+        createState(["alpha beta"], { height: 2, follow: false }),
+        "select",
+        "right",
+        "right",
+      );
+      const swapped = run(state, "swapSides");
+      assert.deepEqual(swapped.cursor, { row: 0, col: 0 });
+      assert.deepEqual(swapped.anchor, { row: 0, col: 2 });
+    });
+
+    test("swapEnds drops the blockwise $ widening of a block", () => {
+      const state = run(
+        createState(["abcdefghij", "klmn"], { height: 2, follow: false }),
+        "right",
+        "right",
+        "selectBlock",
+        "down",
+        "lineEnd",
+      );
+      assert.deepEqual(runAction(state, "yank").effect, {
+        type: "copy",
+        text: "cdefghij\nmn",
+      });
+      const swapped = run(state, "swapEnds");
+      assert.deepEqual(
+        runAction(swapped, "yank").effect,
+        { type: "copy", text: "cd\nmn" },
+        "the right edge is the far corner's column again, as vim's curswant",
+      );
+    });
+
     test("reselect puts back the area the last selection covered", () => {
       const state = run(
         createState(["alpha beta"], { height: 2, follow: false }),
