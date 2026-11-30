@@ -11,28 +11,39 @@
  *
  * Default keys, all replaceable in `vimSurf.keys`:
  *
- * - Move: `hjkl w b e W B E ge gE 0 $ { } %`, with `gg`/`G` for the ends or,
- *   after a count, for a line. `f`/`F`/`t`/`T` take a character; `;` and `,`
- *   repeat that search, the second one the other way.
- * - Copy with a motion: `yw`, `y$`, `y3j`, `yf,`, `ygg` and the rest of them;
- *   `yiw`/`yaw` and `yiW`/`yaW`, `yip`/`yap`, `yi(`/`ya(` and the other
- *   brackets, `yi"`/`ya"` and `'`/`` ` ``. `yy` copies a row, `y.` a code
- *   block, and a count multiplies, as in `2y3w`.
- * - Scroll and viewport: `ctrl+d`/`ctrl+u` half a page, `ctrl+f`/`ctrl+b` a
- *   page, `ctrl+e`/`ctrl+y` a row, `zt`/`zz`/`zb` to put the cursor row at the
- *   top, the middle or the bottom.
- * - Messages: `]]` and `[[` for the next and previous message you sent.
- * - Search: `/` and `?` with `n`/`N`, and `*`/`#` for the word or selection
- *   under the cursor.
- * - Select and copy: `v`, `V`, `ctrl+v` then `y`; `o`/`O` swap the ends; `Y`
- *   copies to the end of the row.
+ * - Move:
+ *   - `w`, `b`, `e`, the WORDS `W`, `B`, `E`, and `ge`/`gE` back
+ *   - `0` and `$` within one, `gg`/`G` to the ends of the buffer or, after a
+ *     count, to that row, `{`/`}` between paragraphs
+ *   - `f`/`F`/`t`/`T` and then a character; `;` and `,` repeat that search,
+ *     the second one the other way
+ *   - `%` to the matching one
+ * - Text selection and copying:
+ *   - `v`/`V`/`ctrl+v` enters visual mode
+ *   - `y` in visual mode copies the selected text
+ *   - `o`/`O` swap ends in visual mode
+ *   - `yiw`/`yaw` and `yiW`/`yaW`, paragraphs: `yip`/`yap`
+ *   - `yi(`, `ya(`, `ib`, `aB` and the `[`, `{` and `<` pairs
+ *   - `yi"`/`ya"`, and the same with `'` and `` ` ``
+ *   - `y` in visual mode copies the selected text
+ *   - `Y` copies to the end of the row
+ * - Scrolling:
+ *   - `ctrl+d`/`ctrl+u` half of one, `ctrl+f`/`ctrl+b` a whole one
+ *   - `ctrl+e`/`ctrl+y` a single one
+ *   - `zt`, `zz` and `zb` put the cursor row at the top/middle/bottom
+ * - Messages: `]` and `[[` for the next and previous message you sent
+ * - Search:
+ *   - `/` and `?` with `n`/`N`
+ *   - `*`/`#` for the word or selection under the cursor
  * - Links and files: `gx` opens a URL, `gf`/`]f` open a file at its line in
- *   `$VISUAL`/`$EDITOR`.
- * - Folds: `za`, `zo` and `zc` open, toggle and close the tool output or the
- *   thinking of the block under the cursor.
- * - Open and close: `vimSurf.open` (`ctrl+q`) from anywhere; `q` returns to
- *   the prompt, `i` returns and keeps typing (INSERT), `esc` closes or leaves
- *   a selection.
+ *   `$VISUAL`/`$EDITOR`
+ * - Folds: `za`, `zo` and `zc` toggle, open and close the tool output or the
+ *   thinking of the block under the cursor
+ * - Entering and exit the transcript zone:
+ *   - `vimSurf.open` (`ctrl+q`) to enter transcript and start surfing
+ *   - `q` returns to the prompt
+ *   - `i` returns and keeps typing (INSERT)
+ *   - `esc` closes or leaves a selection
  *
  * A count repeats the next motion: `5j`, `3gg`, `2ctrl+d`, `5yy`.
  */
