@@ -55,6 +55,13 @@ const keymap = compileKeys();
 /** pi-tui key decoding, as the extension's entry wires it. */
 const KEY_OPTIONS = { parseKey, decodePrintable: decodeKittyPrintable };
 
+/** Styles that mark a run with brackets, so paint tests never pin escape bytes. */
+const MARK_STYLE = {
+  cursor: (text) => `[${text}]`,
+  selection: (text) => `{${text}}`,
+  match: (text) => `<${text}>`,
+};
+
 const lines = ["hello there", "answer one here", "", "question two", "tail"];
 const lineMeta = [0, 1, 1, 2, 2];
 const userMessages = [true, false, true];
@@ -64,2024 +71,2053 @@ function open(height = 3) {
   return createState(lines, { lineMeta, userMessages, height });
 }
 
-describe("text", () => {
-  test("w stops at the start of the next word, and an empty row is its own stop", () => {
-    const buffer = ["one two", "", "three.four"];
-    assert.deepEqual(wordForward(buffer, { row: 0, col: 0 }), {
-      row: 0,
-      col: 4,
-    });
-    assert.deepEqual(wordForward(buffer, { row: 0, col: 4 }), {
-      row: 1,
-      col: 0,
-    });
-    assert.deepEqual(wordForward(buffer, { row: 1, col: 0 }), {
-      row: 2,
-      col: 0,
-    });
-    assert.deepEqual(wordForward(buffer, { row: 2, col: 0 }), {
-      row: 2,
-      col: 5,
-    });
-    assert.deepEqual(wordForward(buffer, { row: 2, col: 9 }), {
-      row: 2,
-      col: 9,
-    });
-  });
-
-  test("e stops on the last character of the word", () => {
-    const buffer = ["foo bar", "baz"];
-    assert.deepEqual(wordEnd(buffer, { row: 0, col: 0 }), { row: 0, col: 2 });
-    assert.deepEqual(wordEnd(buffer, { row: 0, col: 2 }), { row: 0, col: 6 });
-    assert.deepEqual(wordEnd(buffer, { row: 0, col: 6 }), { row: 1, col: 2 });
-  });
-
-  test("b stops at the start of the word before", () => {
-    const buffer = ["foo bar", "baz"];
-    assert.deepEqual(wordBackward(buffer, { row: 0, col: 6 }), {
-      row: 0,
-      col: 4,
-    });
-    assert.deepEqual(wordBackward(buffer, { row: 0, col: 4 }), {
-      row: 0,
-      col: 0,
-    });
-    assert.deepEqual(wordBackward(buffer, { row: 1, col: 0 }), {
-      row: 0,
-      col: 4,
-    });
-  });
-
-  test("% finds the bracket that matches the one under the cursor, counting nesting", () => {
-    const buffer = ["f(a, [b], c)"];
-    assert.deepEqual(matchingBracket(buffer, { row: 0, col: 1 }), {
-      row: 0,
-      col: 11,
-    });
-    assert.deepEqual(matchingBracket(buffer, { row: 0, col: 11 }), {
-      row: 0,
-      col: 1,
-    });
-    assert.deepEqual(matchingBracket(buffer, { row: 0, col: 5 }), {
-      row: 0,
-      col: 7,
-    });
-    assert.equal(
-      matchingBracket(buffer, { row: 0, col: 3 }),
-      null,
-      "not on a bracket",
-    );
-  });
-
-  test("% matches a bracket across rows, and an unclosed bracket goes nowhere", () => {
-    assert.deepEqual(
-      matchingBracket(["call(", "  arg", ")"], { row: 0, col: 4 }),
-      {
+describe("vim-surf", () => {
+  describe("text", () => {
+    test("w stops at the start of the next word, and an empty row is its own stop", () => {
+      const buffer = ["one two", "", "three.four"];
+      assert.deepEqual(wordForward(buffer, { row: 0, col: 0 }), {
+        row: 0,
+        col: 4,
+      });
+      assert.deepEqual(wordForward(buffer, { row: 0, col: 4 }), {
+        row: 1,
+        col: 0,
+      });
+      assert.deepEqual(wordForward(buffer, { row: 1, col: 0 }), {
         row: 2,
         col: 0,
-      },
-    );
-    assert.equal(matchingBracket(["call(", "  arg"], { row: 0, col: 4 }), null);
-  });
-
-  test("} and { stop on the blank rows between blocks", () => {
-    const buffer = ["a", "b", "", "c", "", "d"];
-    assert.deepEqual(paragraphForward(buffer, { row: 0, col: 0 }), {
-      row: 2,
-      col: 0,
+      });
+      assert.deepEqual(wordForward(buffer, { row: 2, col: 0 }), {
+        row: 2,
+        col: 5,
+      });
+      assert.deepEqual(wordForward(buffer, { row: 2, col: 9 }), {
+        row: 2,
+        col: 9,
+      });
     });
-    assert.deepEqual(paragraphForward(buffer, { row: 2, col: 0 }), {
-      row: 4,
-      col: 0,
+
+    test("e stops on the last character of the word", () => {
+      const buffer = ["foo bar", "baz"];
+      assert.deepEqual(wordEnd(buffer, { row: 0, col: 0 }), { row: 0, col: 2 });
+      assert.deepEqual(wordEnd(buffer, { row: 0, col: 2 }), { row: 0, col: 6 });
+      assert.deepEqual(wordEnd(buffer, { row: 0, col: 6 }), { row: 1, col: 2 });
     });
-    assert.deepEqual(paragraphForward(buffer, { row: 4, col: 0 }), {
-      row: 5,
-      col: 0,
+
+    test("b stops at the start of the word before", () => {
+      const buffer = ["foo bar", "baz"];
+      assert.deepEqual(wordBackward(buffer, { row: 0, col: 6 }), {
+        row: 0,
+        col: 4,
+      });
+      assert.deepEqual(wordBackward(buffer, { row: 0, col: 4 }), {
+        row: 0,
+        col: 0,
+      });
+      assert.deepEqual(wordBackward(buffer, { row: 1, col: 0 }), {
+        row: 0,
+        col: 4,
+      });
     });
-    assert.deepEqual(paragraphBackward(buffer, { row: 5, col: 0 }), {
-      row: 4,
-      col: 0,
+
+    test("% finds the bracket that matches the one under the cursor, counting nesting", () => {
+      const buffer = ["f(a, [b], c)"];
+      assert.deepEqual(matchingBracket(buffer, { row: 0, col: 1 }), {
+        row: 0,
+        col: 11,
+      });
+      assert.deepEqual(matchingBracket(buffer, { row: 0, col: 11 }), {
+        row: 0,
+        col: 1,
+      });
+      assert.deepEqual(matchingBracket(buffer, { row: 0, col: 5 }), {
+        row: 0,
+        col: 7,
+      });
+      assert.equal(
+        matchingBracket(buffer, { row: 0, col: 3 }),
+        null,
+        "not on a bracket",
+      );
     });
-    assert.deepEqual(paragraphBackward(buffer, { row: 4, col: 0 }), {
-      row: 2,
-      col: 0,
+
+    test("% matches a bracket across rows, and an unclosed bracket goes nowhere", () => {
+      assert.deepEqual(
+        matchingBracket(["call(", "  arg", ")"], { row: 0, col: 4 }),
+        {
+          row: 2,
+          col: 0,
+        },
+      );
+      assert.equal(
+        matchingBracket(["call(", "  arg"], { row: 0, col: 4 }),
+        null,
+      );
     });
-    assert.deepEqual(paragraphBackward(buffer, { row: 2, col: 0 }), {
-      row: 0,
-      col: 0,
-    });
-  });
-});
 
-describe("blocks and references", () => {
-  test("a fenced block is found from any of its rows, without the fences", () => {
-    const buffer = ["text", "```ts", "const a = 1;", "```", "after"];
-    assert.equal(codeBlockAt(buffer, 2), "const a = 1;");
-    assert.equal(
-      codeBlockAt(buffer, 1),
-      "const a = 1;",
-      "the fence row counts as inside",
-    );
-    assert.equal(codeBlockAt(buffer, 0), null);
-    assert.equal(codeBlockAt(["```", "open ended"], 1), "open ended");
-    assert.equal(codeBlockAt(["~~~", "x", "~~~"], 1), "x");
-  });
-
-  test("findInLine takes every occurrence, or only whole words", () => {
-    assert.deepEqual(findInLine("cat concatenate cat", "cat"), [
-      { start: 0, end: 3 },
-      { start: 7, end: 10 },
-      { start: 16, end: 19 },
-    ]);
-    assert.deepEqual(findInLine("cat concatenate cat", "cat", true), [
-      { start: 0, end: 3 },
-      { start: 16, end: 19 },
-    ]);
-    assert.deepEqual(findInLine("CATS", "cat", true), []);
-  });
-
-  test("wordAt takes the word at or after the cursor on its row", () => {
-    const buffer = ["call (alpha) end"];
-    assert.equal(wordAt(buffer, { row: 0, col: 0 }), "call");
-    assert.equal(wordAt(buffer, { row: 0, col: 5 }), "alpha");
-    assert.equal(wordAt(buffer, { row: 0, col: 17 }), null);
-  });
-
-  test("non-ASCII text is a word of its own and a searchable query", () => {
-    assert.equal(wordAt(["中文 ab"], { row: 0, col: 0 }), "中文");
-    assert.deepEqual(findInLine("漢字 x 漢字", "漢字"), [
-      { start: 0, end: 2 },
-      { start: 5, end: 7 },
-    ]);
-    assert.deepEqual(normalizeKey("漢", KEY_OPTIONS), ["漢"]);
-    assert.deepEqual(normalizeKey("é", KEY_OPTIONS), ["é"]);
-  });
-
-  test("case folding never shifts the match offsets", () => {
-    // "İ".toLowerCase() is two code units, which would move every later offset.
-    assert.deepEqual(findInLine("İx x", "x"), [
-      { start: 1, end: 2 },
-      { start: 3, end: 4 },
-    ]);
-  });
-
-  test("a fenced block loses the fence's own indentation", () => {
-    const buffer = ["  ```sh", "  make test", "  ```"];
-    assert.equal(codeBlockAt(buffer, 1), "make test");
-  });
-
-  test("a URL is found under the cursor and loses the punctuation after it", () => {
-    const line =
-      "see https://example.com/a?b=1, and (https://example.com/b) too";
-    assert.equal(urlAt(line, 6), "https://example.com/a?b=1");
-    assert.equal(urlAt(line, 0), null);
-    assert.equal(
-      urlAt(line, line.indexOf("(https") + 1),
-      "https://example.com/b",
-    );
-  });
-
-  test("a file reference keeps its line number and ignores URLs and plain words", () => {
-    assert.deepEqual(fileAt("src/core.ts:42:7", 3), {
-      path: "src/core.ts",
-      line: 42,
-    });
-    assert.deepEqual(fileAt("see `src/core.ts` now", 6), {
-      path: "src/core.ts",
-    });
-    assert.deepEqual(fileAt("~/notes.md", 2), { path: "~/notes.md" });
-    assert.equal(fileAt("https://example.com/x.ts", 8), null);
-    assert.equal(fileAt("hello world", 2), null);
-    assert.equal(fileAt("src/core.ts 42", 13), null, "a space has no file");
-  });
-});
-
-describe("keys", () => {
-  test("a spec is one key or a vim-style sequence of single characters", () => {
-    assert.deepEqual(parseKeySpec("j"), ["j"]);
-    assert.deepEqual(parseKeySpec("G"), ["G"]);
-    assert.deepEqual(parseKeySpec("ctrl+d"), ["ctrl+d"]);
-    assert.deepEqual(parseKeySpec("escape"), ["escape"]);
-    assert.deepEqual(parseKeySpec("gg"), ["g", "g"]);
-    assert.deepEqual(parseKeySpec("]]"), ["]", "]"]);
-    assert.deepEqual(parseKeySpec("y."), ["y", "."]);
-    assert.equal(parseKeySpec("ctrl+ctrl+d"), undefined);
-  });
-
-  test("modifier order and shift+letter mean the same on both sides", () => {
-    assert.equal(canonicalKeyId("shift+ctrl+a"), "ctrl+shift+a");
-    assert.equal(canonicalKeyId("shift+g"), "G");
-    const keys = compileKeys({ down: "ctrl+shift+a", fileEnd: "shift+g" });
-    const ctrlShiftA = normalizeKey("\x1b[97;6u", {
-      parseKey: () => "shift+ctrl+a",
-    });
-    assert.deepEqual(ctrlShiftA, ["ctrl+shift+a"]);
-    assert.equal(
-      handleKey(createState(["row"], { height: 1 }), ctrlShiftA[0], keys).state
-        .mode,
-      "normal",
-    );
-    assert.deepEqual(
-      resolveKeys(keys, [], "G"),
-      { action: "fileEnd", pending: [] },
-      "shift+g is G",
-    );
-  });
-
-  test("key ids normalize modifier order and named-key spelling", () => {
-    assert.equal(canonicalKeyId("shift+ctrl+p"), "ctrl+shift+p");
-    assert.equal(canonicalKeyId("alt+pageup"), "alt+pageUp");
-    assert.equal(canonicalKeyId("return"), "enter");
-    assert.equal(canonicalKeyId("nope"), undefined);
-    assert.equal(canonicalKeyId("cmd+a"), undefined);
-  });
-
-  test("every action's default keys reach that action", () => {
-    for (const [action, specs] of Object.entries(DEFAULT_KEYS)) {
-      for (const spec of specs) {
-        const tokens = parseKeySpec(spec);
-        // A single key runs at once in a visual mode, which is how `y` fires.
-        let pending = [];
-        let reached;
-        for (const token of tokens) {
-          const resolution = resolveKeys(
-            keymap,
-            pending,
-            token,
-            tokens.length === 1,
-          );
-          pending = resolution.pending;
-          reached = resolution.action ?? reached;
-        }
-        assert.equal(reached, action, `${action} on ${spec}`);
-      }
-    }
-  });
-
-  test("a sequence waits for its last key and then runs one action", () => {
-    assert.deepEqual(resolveKeys(keymap, [], "g"), { pending: ["g"] });
-    assert.deepEqual(resolveKeys(keymap, ["g"], "g"), {
-      action: "fileStart",
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(keymap, [], "]"), { pending: ["]"] });
-    assert.deepEqual(resolveKeys(keymap, ["]"], "]"), {
-      action: "messageNext",
-      pending: [],
+    test("} and { stop on the blank rows between blocks", () => {
+      const buffer = ["a", "b", "", "c", "", "d"];
+      assert.deepEqual(paragraphForward(buffer, { row: 0, col: 0 }), {
+        row: 2,
+        col: 0,
+      });
+      assert.deepEqual(paragraphForward(buffer, { row: 2, col: 0 }), {
+        row: 4,
+        col: 0,
+      });
+      assert.deepEqual(paragraphForward(buffer, { row: 4, col: 0 }), {
+        row: 5,
+        col: 0,
+      });
+      assert.deepEqual(paragraphBackward(buffer, { row: 5, col: 0 }), {
+        row: 4,
+        col: 0,
+      });
+      assert.deepEqual(paragraphBackward(buffer, { row: 4, col: 0 }), {
+        row: 2,
+        col: 0,
+      });
+      assert.deepEqual(paragraphBackward(buffer, { row: 2, col: 0 }), {
+        row: 0,
+        col: 0,
+      });
     });
   });
 
-  test("a false start drops the held keys and the new key starts over", () => {
-    assert.deepEqual(resolveKeys(keymap, ["g"], "j"), {
-      action: "down",
-      pending: [],
+  describe("blocks and references", () => {
+    test("a fenced block is found from any of its rows, without the fences", () => {
+      const buffer = ["text", "```ts", "const a = 1;", "```", "after"];
+      assert.equal(codeBlockAt(buffer, 2), "const a = 1;");
+      assert.equal(
+        codeBlockAt(buffer, 1),
+        "const a = 1;",
+        "the fence row counts as inside",
+      );
+      assert.equal(codeBlockAt(buffer, 0), null);
+      assert.equal(codeBlockAt(["```", "open ended"], 1), "open ended");
+      assert.equal(codeBlockAt(["~~~", "x", "~~~"], 1), "x");
     });
-    assert.deepEqual(resolveKeys(keymap, ["g"], "Q"), { pending: [] });
-  });
 
-  test("settings replace only the actions they name", () => {
-    const custom = compileKeys({ down: ["ctrl+n"] });
-    assert.deepEqual(resolveKeys(custom, [], "ctrl+n"), {
-      action: "down",
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
-    assert.deepEqual(resolveKeys(custom, [], "k"), {
-      action: "up",
-      pending: [],
-    });
-  });
-
-  test("an empty list disables the action; strings and lists both work", () => {
-    const custom = compileKeys({
-      down: [],
-      up: "ctrl+p",
-      fileStart: ["gg", "Z"],
-    });
-    assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
-    assert.deepEqual(resolveKeys(custom, [], "ctrl+p"), {
-      action: "up",
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(custom, [], "Z"), {
-      action: "fileStart",
-      pending: [],
-    });
-  });
-
-  test("a bad setting fails loudly and names the property", () => {
-    assert.throws(
-      () => compileKeys({ downn: "j" }),
-      /vimSurf\.keys\.downn: not an action/,
-    );
-    assert.throws(
-      () => compileKeys({ down: "ctrl+ctrl+j" }),
-      /vimSurf\.keys\.down: .* is not a key/,
-    );
-    assert.throws(
-      () => compileKeys({ down: 7 }),
-      /vimSurf\.keys\.down: expected a key/,
-    );
-    assert.throws(
-      () => compileKeys({ down: "k" }),
-      /vimSurf\.keys\.up: "k" is already bound to down/,
-    );
-  });
-
-  test("raw input becomes tokens, including arrows, control keys and pasted text", () => {
-    assert.deepEqual(normalizeKey("j", KEY_OPTIONS), ["j"]);
-    assert.deepEqual(normalizeKey(" ", KEY_OPTIONS), ["space"]);
-    assert.deepEqual(normalizeKey("\x1b[A", KEY_OPTIONS), ["up"]);
-    assert.deepEqual(normalizeKey("\x04", KEY_OPTIONS), ["ctrl+d"]);
-    assert.deepEqual(normalizeKey("\x1b", KEY_OPTIONS), ["escape"]);
-    assert.deepEqual(normalizeKey("\x1b[1;5A", KEY_OPTIONS), ["ctrl+up"]);
-    assert.deepEqual(normalizeKey("hi there", KEY_OPTIONS), [
-      "h",
-      "i",
-      "space",
-      "t",
-      "h",
-      "e",
-      "r",
-      "e",
-    ]);
-    assert.deepEqual(
-      normalizeKey("\x1b[106u", { decodePrintable: () => "j" }),
-      ["j"],
-      "a Kitty printable wins over the key id",
-    );
-  });
-});
-
-describe("config", () => {
-  test("without vimSurf settings the defaults apply", () => {
-    const config = readConfig({});
-    assert.deepEqual(config.open, [DEFAULT_OPEN]);
-    assert.deepEqual(resolveKeys(config.keys, [], "j"), {
-      action: "down",
-      pending: [],
-    });
-  });
-
-  test("open takes one key id or a list; an empty list leaves only /surf", () => {
-    assert.deepEqual(readConfig({ vimSurf: { open: "alt+s" } }).open, [
-      "alt+s",
-    ]);
-    assert.deepEqual(
-      readConfig({ vimSurf: { open: ["alt+a", "ctrl+v"] } }).open,
-      ["alt+a", "ctrl+v"],
-    );
-    assert.deepEqual(readConfig({ vimSurf: { open: [] } }).open, []);
-  });
-
-  test("fromPrompt defaults to Escape, takes a key id, or null to turn it off", () => {
-    assert.equal(readConfig({}).fromPrompt, DEFAULT_FROM_PROMPT);
-    assert.equal(readConfig({ vimSurf: {} }).fromPrompt, "escape");
-    assert.equal(
-      readConfig({ vimSurf: { fromPrompt: "ctrl+e" } }).fromPrompt,
-      "ctrl+e",
-    );
-    assert.equal(
-      readConfig({ vimSurf: { fromPrompt: null } }).fromPrompt,
-      null,
-    );
-    assert.equal(
-      readConfig({ vimSurf: { fromPrompt: false } }).fromPrompt,
-      null,
-    );
-    assert.throws(
-      () => readConfig({ vimSurf: { fromPrompt: "nope+" } }),
-      /vimSurf\.fromPrompt/,
-    );
-  });
-
-  test("thinking starts folded only when Pi's setting says so", () => {
-    assert.equal(readConfig({}).thinkingHidden, false);
-    assert.equal(readConfig({ hideThinkingBlock: true }).thinkingHidden, true);
-    assert.equal(
-      readConfig({ hideThinkingBlock: "yes" }).thinkingHidden,
-      false,
-    );
-  });
-
-  test("vimSurf.keys replaces the default keys of the actions it names", () => {
-    const config = readConfig({
-      vimSurf: { keys: { down: ["ctrl+n"], up: [], fileStart: "Z" } },
-    });
-    assert.deepEqual(resolveKeys(config.keys, [], "ctrl+n"), {
-      action: "down",
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(config.keys, [], "k"), { pending: [] });
-    assert.deepEqual(resolveKeys(config.keys, [], "Z"), {
-      action: "fileStart",
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(config.keys, [], "i"), {
-      action: "closeInsert",
-      pending: [],
-    });
-  });
-
-  test("bad settings fail loudly, naming the property", () => {
-    assert.throws(
-      () => readConfig({ vimSurf: { open: "nope+" } }),
-      /vimSurf\.open/,
-    );
-    assert.throws(
-      () => readConfig({ vimSurf: "alt+a" }),
-      /vimSurf must be an object/,
-    );
-    assert.throws(
-      () => readConfig({ vimSurf: { keys: { jump: "j" } } }),
-      /vimSurf\.keys\.jump: not an action/,
-    );
-    assert.throws(
-      () => readConfig({ vimSurf: { keys: [] } }),
-      /vimSurf\.keys must be an object/,
-    );
-    assert.throws(
-      () => readConfig({ vimSurf: { keyz: {} } }),
-      /vimSurf\.keyz: not a setting/,
-    );
-  });
-
-  test("loadConfig reads settings.json from the agent directory", () => {
-    const path = join("/agent", "settings.json");
-    const read = (file) =>
-      file === path
-        ? JSON.stringify({ vimSurf: { open: "alt+s" } })
-        : undefined;
-    assert.deepEqual(loadConfig("/agent", read).open, ["alt+s"]);
-    assert.deepEqual(loadConfig("/other", read).open, [DEFAULT_OPEN]);
-    assert.throws(
-      () => loadConfig("/agent", () => "{ nope"),
-      /settings\.json is not valid JSON/,
-    );
-  });
-});
-
-describe("core", () => {
-  /**
-   * Run actions in order, as their keys would.
-   *
-   * @param state - Reader state to start from.
-   * @param actions - Action ids from the keymap.
-   */
-  const run = (state, ...actions) =>
-    actions.reduce(
-      (current, action) => runAction(current, action).state,
-      state,
-    );
-
-  /**
-   * Press keys of one keymap in order.
-   *
-   * @param keys - Keymap to press with.
-   * @param state - Reader state to start from.
-   * @param list - Key tokens, as `normalizeKey` would produce them.
-   */
-  const press = (keys, state, ...list) =>
-    list.reduce(
-      (current, token) => handleKey(current, token, keys).state,
-      state,
-    );
-
-  /** A buffer of `count` numbered rows. */
-  const numbered = (count) =>
-    Array.from({ length: count }, (_, index) => `row ${index}`);
-
-  /**
-   * Type text into the search prompt, one character per key.
-   *
-   * @param state - State of a reader in search mode.
-   * @param text - Characters to type.
-   */
-  const type = (state, text) =>
-    [...text].reduce(
-      (current, char) => handleKey(current, char, keymap).state,
-      state,
-    );
-
-  /** Open the search prompt with the action, then type the query into it. */
-  const find = (state, text, forward = true) =>
-    type(run(state, forward ? "search" : "searchBack"), text);
-
-  /** Enter in the search prompt runs the query. */
-  const enter = (state) => handleKey(state, "enter", keymap).state;
-
-  test("opens on the last row and follows live output", () => {
-    const state = open();
-    assert.equal(state.cursor.row, 4);
-    assert.equal(state.top, 2);
-    assert.equal(state.following, true);
-  });
-
-  test("down and up move by a row and remember the column", () => {
-    const state = run(
-      open(5),
-      "fileStart",
-      "right",
-      "right",
-      "right",
-      "right",
-      "right",
-    );
-    assert.deepEqual(state.cursor, { row: 0, col: 5 });
-    const down = run(state, "down");
-    assert.deepEqual(
-      down.cursor,
-      { row: 1, col: 5 },
-      "same column on a long row",
-    );
-    const clamped = run(down, "down");
-    assert.deepEqual(
-      clamped.cursor,
-      { row: 2, col: 0 },
-      "an empty row clamps the column",
-    );
-    assert.deepEqual(
-      run(clamped, "up").cursor,
-      { row: 1, col: 5 },
-      "up restores the wanted column",
-    );
-  });
-
-  test("left, right, lineStart and lineEnd stay on the row", () => {
-    const state = open(2);
-    assert.deepEqual(run(state, "lineStart").cursor, { row: 4, col: 0 });
-    assert.deepEqual(run(state, "lineStart", "right", "right").cursor, {
-      row: 4,
-      col: 2,
-    });
-    assert.deepEqual(run(state, "lineStart", "left").cursor, {
-      row: 4,
-      col: 0,
-    });
-    assert.deepEqual(run(state, "lineEnd").cursor, { row: 4, col: 3 });
-    assert.deepEqual(run(state, "lineEnd", "right").cursor, { row: 4, col: 3 });
-  });
-
-  test("wordNext, wordPrev and wordEnd walk words", () => {
-    const top = run(open(), "fileStart");
-    assert.deepEqual(run(top, "wordNext").cursor, { row: 0, col: 6 });
-    assert.deepEqual(run(top, "wordNext", "wordNext").cursor, {
-      row: 1,
-      col: 0,
-    });
-    assert.deepEqual(run(top, "wordEnd").cursor, { row: 0, col: 4 });
-    assert.deepEqual(run(top, "wordNext", "wordNext", "wordPrev").cursor, {
-      row: 0,
-      col: 6,
-    });
-    assert.deepEqual(run(top, "wordNext", "wordPrev").cursor, {
-      row: 0,
-      col: 0,
-    });
-  });
-
-  test("fileStart goes to the top and fileEnd to the last row, following again", () => {
-    const top = run(open(), "fileStart");
-    assert.deepEqual(top.cursor, { row: 0, col: 0 });
-    assert.equal(top.following, false);
-    const bottom = run(top, "fileEnd");
-    assert.deepEqual(bottom.cursor, { row: 4, col: 0 });
-    assert.equal(bottom.following, true);
-  });
-
-  test("halfDown and halfUp move by half a page", () => {
-    const long = Array.from({ length: 30 }, (_, index) => `line ${index}`);
-    const state = createState(long, { height: 10, follow: false });
-    assert.deepEqual([state.cursor.row, state.top], [0, 0]);
-    const down = run(state, "halfDown");
-    assert.deepEqual([down.cursor.row, down.top], [5, 5]);
-    const up = run(down, "halfUp");
-    assert.deepEqual([up.cursor.row, up.top], [0, 0]);
-    assert.equal(run(state, "halfUp").cursor.row, 0);
-  });
-
-  test("paragraphNext and paragraphPrev jump between the blank rows", () => {
-    const top = run(open(5), "fileStart");
-    assert.deepEqual(run(top, "paragraphNext").cursor, { row: 2, col: 0 });
-    assert.deepEqual(run(top, "paragraphNext", "paragraphNext").cursor, {
-      row: 4,
-      col: 0,
-    });
-    assert.deepEqual(
-      run(top, "paragraphNext", "paragraphNext", "paragraphPrev").cursor,
-      { row: 2, col: 0 },
-    );
-    assert.deepEqual(run(top, "paragraphPrev").cursor, { row: 0, col: 0 });
-  });
-
-  test("matchBracket moves to the next bracket on the row and its partner", () => {
-    const state = createState(["a (b)", "c"], { height: 2, follow: false });
-    assert.deepEqual(run(state, "matchBracket").cursor, { row: 0, col: 4 });
-    const nested = createState(["f(g(h))"], { height: 2 });
-    assert.deepEqual(
-      run(nested, "lineStart", "matchBracket").cursor,
-      { row: 0, col: 6 },
-      "first bracket on the row",
-    );
-    assert.deepEqual(
-      run(nested, "lineEnd", "matchBracket").cursor,
-      { row: 0, col: 1 },
-      "the outer closing bracket matches the outer opening one",
-    );
-    assert.deepEqual(run(nested, "lineEnd", "left", "matchBracket").cursor, {
-      row: 0,
-      col: 3,
-    });
-  });
-
-  test("messageNext and messagePrev move between the messages the user sent", () => {
-    const top = run(open(), "fileStart");
-    assert.deepEqual(run(top, "messageNext").cursor, { row: 3, col: 0 });
-    assert.deepEqual(
-      run(top, "messageNext", "messageNext").cursor,
-      { row: 4, col: 0 },
-      "past the last one: the end",
-    );
-    assert.deepEqual(
-      run(top, "messageNext", "messageNext", "messagePrev").cursor,
-      { row: 3, col: 0 },
-    );
-    assert.deepEqual(
-      run(top, "messagePrev").cursor,
-      { row: 0, col: 0 },
-      "before the first one stays",
-    );
-  });
-
-  test("q leaves the reader, i leaves it into INSERT; cancel clears a selection first", () => {
-    const closed = { type: "close", insert: false };
-    assert.deepEqual(runAction(open(), "close").effect, closed);
-    assert.deepEqual(runAction(open(), "closeInsert").effect, {
-      type: "close",
-      insert: true,
-    });
-    assert.deepEqual(runAction(open(), "cancel").effect, closed);
-    const selected = run(open(), "select");
-    const cancelled = runAction(selected, "cancel");
-    assert.equal(cancelled.effect, undefined);
-    assert.equal(cancelled.state.mode, "normal");
-    assert.equal(cancelled.state.anchor, null);
-    assert.deepEqual(runAction(selected, "close").effect, closed);
-  });
-
-  test("a held sequence is dropped when the next key starts over", () => {
-    const custom = compileKeys({ fileStart: ["qq"], up: ["u"] });
-    const held = handleKey(open(), "q", custom).state;
-    assert.deepEqual(held.pending, ["q"]);
-    assert.deepEqual(handleKey(held, "q", custom).state.cursor, {
-      row: 0,
-      col: 0,
-    });
-    assert.deepEqual(handleKey(held, "u", custom).state.cursor, {
-      row: 3,
-      col: 0,
-    });
-  });
-
-  test("esc drops held keys instead of closing the reader", () => {
-    const custom = compileKeys({ fileStart: ["qq"] });
-    const held = handleKey(open(), "q", custom).state;
-    const escaped = handleKey(held, "escape", custom);
-    assert.equal(escaped.effect, undefined);
-    assert.deepEqual(escaped.state.pending, []);
-    assert.equal(escaped.state.mode, "normal");
-  });
-
-  test("horizontal motions step by grapheme, not by code unit", () => {
-    const state = createState(["e\u0301x", "👍x"], {
-      height: 2,
-      follow: false,
-    });
-    assert.deepEqual(run(state, "right").cursor, { row: 0, col: 2 });
-    assert.deepEqual(run(state, "right", "left").cursor, { row: 0, col: 0 });
-    assert.deepEqual(run(state, "lineEnd").cursor, { row: 0, col: 2 });
-    assert.deepEqual(run(state, "down", "right").cursor, { row: 1, col: 2 });
-  });
-
-  test("a wheel that cannot scroll leaves the cursor alone", () => {
-    const state = createState(["a", "b"], { height: 10, follow: false });
-    assert.deepEqual(scrollBy(state, 1), state);
-    assert.deepEqual(scrollBy(state, -1), state);
-  });
-
-  test("% does not move when the bracket under the cursor never closes", () => {
-    const state = createState(["x ( y"], { height: 2, follow: false });
-    assert.deepEqual(run(state, "right", "right", "matchBracket").cursor, {
-      row: 0,
-      col: 2,
-    });
-  });
-
-  test("a search that finds nothing says so", () => {
-    const found = handleKey(
-      find(run(open(5), "fileStart"), "nothing"),
-      "enter",
-    );
-    assert.deepEqual(found.effect, {
-      type: "notice",
-      text: "Pattern not found: nothing",
-    });
-  });
-
-  test("Y in a selection copies whole lines", () => {
-    const selected = run(
-      createState(["alpha beta"], { height: 2 }),
-      "select",
-      "right",
-      "right",
-    );
-    const copied = runAction(selected, "yankToEnd");
-    assert.deepEqual(copied.effect, { type: "copy", text: "alpha beta" });
-    assert.equal(copied.state.mode, "normal");
-  });
-
-  test("* survives a cancelled search prompt", () => {
-    const buffer = ["cat concatenate cat"];
-    const starred = runAction(
-      createState(buffer, { height: 2, follow: false }),
-      "searchWord",
-    ).state;
-    const prompt = runAction(starred, "search").state;
-    assert.equal(
-      prompt.searchWholeWord,
-      true,
-      "the flag is not touched until enter",
-    );
-    const cancelled = handleKey(prompt, "escape", keymap).state;
-    assert.equal(cancelled.searchWholeWord, true);
-    assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
-  });
-
-  test("digits repeat the next motion and are used up by it", () => {
-    const keys = compileKeys({ down: ["J"], right: ["L"] });
-    const start = createState(numbered(30), { height: 30, follow: false });
-    assert.equal(press(keys, start, "5", "J").cursor.row, 5);
-    assert.equal(press(keys, start, "1", "0", "J").cursor.row, 10);
-    assert.equal(
-      press(keys, start, "5", "0", "J").cursor.row,
-      29,
-      "a count clamps at the end",
-    );
-    assert.equal(press(keys, start, "3", "L").cursor.col, 3);
-    assert.equal(
-      press(keys, start, "5", "J").count,
-      null,
-      "the count is used up",
-    );
-    assert.equal(press(keys, start, "J").cursor.row, 1, "no count is one step");
-  });
-
-  test("0 without a count is still the start of the row", () => {
-    const state = run(open(2), "lineEnd");
-    assert.deepEqual(press(keymap, state, "0").cursor, { row: 4, col: 0 });
-    assert.equal(press(keymap, state, "0").count, null);
-  });
-
-  test("a count before a sequence goes to that line, and Esc drops a count", () => {
-    const start = createState(numbered(10), { height: 10, follow: false });
-    assert.equal(press(keymap, start, "5", "g", "g").cursor.row, 4);
-    assert.equal(press(keymap, start, "3", "G").cursor.row, 2);
-    const dropped = handleKey(press(keymap, start, "5"), "escape", keymap);
-    assert.equal(
-      dropped.effect,
-      undefined,
-      "Esc drops the count, not the reader",
-    );
-    assert.equal(dropped.state.count, null);
-  });
-
-  test("a count scales half pages, scrolls and copies", () => {
-    const keys = compileKeys({
-      halfDown: ["D"],
-      scrollDown: ["E"],
-      yankLine: ["Z"],
-      yankToEnd: [],
-    });
-    const start = createState(numbered(40), { height: 10, follow: false });
-    const halved = press(keys, start, "2", "D");
-    assert.deepEqual([halved.cursor.row, halved.top], [10, 10]);
-    assert.equal(press(keys, start, "3", "E").top, 3);
-    const copied = handleKey(press(keys, start, "3"), "Z", keys);
-    assert.deepEqual(copied.effect, {
-      type: "copy",
-      text: "row 0\nrow 1\nrow 2",
-    });
-  });
-
-  test("ctrl+e and ctrl+y scroll one row at a time", () => {
-    const keys = compileKeys({ scrollDown: ["E"], scrollUp: ["W"] });
-    const start = createState(numbered(10), { height: 4, follow: false });
-    assert.equal(press(keys, start, "E").top, 1);
-    assert.equal(press(keys, start, "E", "E", "W").top, 1);
-    assert.equal(press(keys, start, "W").top, 0, "already at the top");
-  });
-
-  test("ctrl+f and ctrl+b move a page, keeping two rows in view", () => {
-    const keys = compileKeys({ pageDown: ["F"], pageUp: ["B"] });
-    const start = createState(numbered(40), { height: 10, follow: false });
-    const down = press(keys, start, "F");
-    assert.deepEqual([down.cursor.row, down.top], [8, 8]);
-    const up = press(keys, down, "B");
-    assert.deepEqual([up.cursor.row, up.top], [0, 0]);
-    assert.deepEqual(
-      [press(keys, start, "2", "F").cursor.row],
-      [16],
-      "a count pages",
-    );
-  });
-
-  test("zt, zz and zb put the cursor row at the top, middle and bottom", () => {
-    const keys = compileKeys({
-      topLine: ["t"],
-      centerLine: ["c"],
-      bottomLine: ["x"],
-    });
-    const start = runAction(
-      createState(numbered(20), { height: 10, follow: false }),
-      "fileEnd",
-      9,
-    ).state;
-    assert.equal(start.cursor.row, 8);
-    assert.equal(press(keys, start, "t").top, 8);
-    assert.equal(press(keys, start, "c").top, 3);
-    assert.equal(press(keys, start, "b").top, 0, "a row near the top clamps");
-    const later = runAction(start, "fileEnd").state;
-    assert.equal(press(keys, later, "b").top, later.cursor.row - 9);
-  });
-
-  test("the wheel scrolls without moving a visible cursor, and follows at the end", () => {
-    const state = run(open(3), "fileStart", "down", "down");
-    assert.deepEqual([state.cursor.row, state.top], [2, 0]);
-    const scrolled = scrollBy(state, 1);
-    assert.equal(scrolled.top, 1);
-    assert.equal(
-      scrolled.cursor.row,
-      2,
-      "the cursor is still visible: it stays",
-    );
-    assert.equal(scrolled.following, false);
-    const end = scrollBy(scrolled, 10);
-    assert.equal(end.cursor.row, 4);
-    assert.equal(end.following, true);
-    assert.equal(scrollBy(scrolled, -5).top, 0);
-  });
-
-  test("a following reader stays at the end when the buffer grows", () => {
-    const following = setLines(
-      open(),
-      [...lines, "new tail"],
-      lineMeta,
-      userMessages,
-    );
-    assert.deepEqual(following.cursor, { row: 5, col: 0 });
-    assert.equal(following.following, true);
-    const scrolled = run(open(2), "fileStart");
-    const kept = setLines(
-      scrolled,
-      [...lines, "new tail"],
-      lineMeta,
-      userMessages,
-    );
-    assert.deepEqual(kept.cursor, { row: 0, col: 0 });
-    assert.equal(kept.following, false);
-    assert.equal(setHeight(kept, 2).height, 2);
-  });
-
-  test("the slice marks the cursor row and reports the buffer size", () => {
-    const slice = visibleSlice(run(open(2), "fileStart"));
-    assert.equal(slice.top, 0);
-    assert.equal(slice.total, 5);
-    assert.deepEqual(
-      slice.rows.map((row) => [row.row, row.cursorCol]),
-      [
-        [0, 0],
-        [1, undefined],
-      ],
-    );
-  });
-
-  test("search with enter jumps to the next match and keeps the query", () => {
-    const found = enter(find(run(open(5), "fileStart"), "tail"));
-    assert.equal(found.mode, "normal");
-    assert.equal(found.searchQuery, "tail");
-    assert.deepEqual(found.cursor, { row: 4, col: 0 });
-  });
-
-  test("cancel leaves search without moving", () => {
-    const typing = find(run(open(5), "fileStart"), "tail");
-    assert.equal(typing.mode, "search");
-    assert.equal(typing.searchInput, "tail");
-    const left = handleKey(typing, "escape", keymap).state;
-    assert.equal(left.mode, "normal");
-    assert.equal(left.searchInput, "");
-    assert.deepEqual(left.cursor, { row: 0, col: 0 });
-  });
-
-  test("searchNext and searchPrev repeat the search and wrap around", () => {
-    const buffer = ["alpha beta", "gamma alpha"];
-    const start = createState(buffer, { height: 2 });
-    const found = enter(find(start, "alpha"));
-    assert.deepEqual(
-      found.cursor,
-      { row: 1, col: 6 },
-      "the next match, not the one under the cursor",
-    );
-    assert.deepEqual(
-      run(found, "searchNext").cursor,
-      { row: 0, col: 0 },
-      "wraps to the top",
-    );
-    assert.deepEqual(run(found, "searchNext", "searchNext").cursor, {
-      row: 1,
-      col: 6,
-    });
-    assert.deepEqual(
-      run(found, "searchPrev").cursor,
-      { row: 0, col: 0 },
-      "searchPrev goes the other way",
-    );
-    assert.deepEqual(run(found, "searchPrev", "searchPrev").cursor, {
-      row: 1,
-      col: 6,
-    });
-  });
-
-  test("* searches the word under the cursor, whole words only, without moving first", () => {
-    const buffer = ["cat concatenate cat"];
-    const start = createState(buffer, { height: 2, follow: false });
-    const found = runAction(start, "searchWord").state;
-    assert.equal(found.searchQuery, "cat");
-    assert.equal(found.searchWholeWord, true);
-    assert.deepEqual(
-      found.cursor,
-      { row: 0, col: 16 },
-      "skips the longer word and the match under the cursor",
-    );
-    assert.deepEqual(run(found, "searchNext").cursor, { row: 0, col: 0 });
-    assert.deepEqual(runAction(found, "searchWordBack").state.cursor, {
-      row: 0,
-      col: 0,
-    });
-  });
-
-  test("* paints only whole-word matches", () => {
-    const buffer = ["cat concatenate cat"];
-    const state = runAction(
-      createState(buffer, { height: 2, follow: false }),
-      "searchWord",
-    ).state;
-    assert.deepEqual(visibleSlice(state).rows[0].matches, [
-      { start: 0, end: 3 },
-      { start: 16, end: 19 },
-    ]);
-  });
-
-  test("* in visual mode searches the selected text literally", () => {
-    const buffer = ["foo bar foo"];
-    const selected = run(
-      createState(buffer, { height: 2 }),
-      "right",
-      "right",
-      "right",
-      "right",
-      "select",
-      "right",
-      "right",
-    );
-    const found = runAction(selected, "searchWord").state;
-    assert.equal(found.searchQuery, "bar");
-    assert.equal(found.searchWholeWord, false);
-    assert.equal(found.mode, "normal");
-    assert.equal(found.anchor, null);
-    assert.deepEqual(found.cursor, { row: 0, col: 4 });
-  });
-
-  test("* in visual mode falls back to the word under the cursor for a multi-row selection", () => {
-    const selected = run(
-      createState(["alpha beta", "gamma"], { height: 2, follow: false }),
-      "select",
-      "down",
-    );
-    const found = runAction(selected, "searchWord").state;
-    assert.equal(found.searchQuery, "gamma");
-    assert.equal(found.searchWholeWord, true);
-  });
-
-  test("/ searches literally again after *", () => {
-    const state = run(
-      createState(["cat concatenate cat"], { height: 2 }),
-      "searchWord",
-    );
-    const typed = enter(find(state, "con"));
-    assert.equal(typed.searchWholeWord, false);
-    assert.equal(typed.searchQuery, "con");
-    assert.deepEqual(
-      typed.cursor,
-      { row: 0, col: 4 },
-      "matches inside a longer word",
-    );
-  });
-
-  test("/ inside a selection returns to it", () => {
-    const selected = run(
-      createState(["one two", "three"], { height: 2 }),
-      "select",
-      "right",
-    );
-    const typed = handleKey(selected, "/", keymap).state;
-    assert.equal(typed.mode, "search");
-    const back = handleKey(typed, "escape", keymap).state;
-    assert.equal(back.mode, "visual");
-    assert.deepEqual(back.anchor, { row: 1, col: 0 });
-  });
-
-  test("an uppercase query is case-sensitive", () => {
-    const state = enter(find(run(open(5), "fileStart"), "HELLO", false));
-    assert.equal(state.searchQuery, "HELLO");
-    assert.deepEqual(state.cursor, { row: 0, col: 0 });
-    assert.deepEqual(run(state, "searchNext").cursor, { row: 0, col: 0 });
-  });
-
-  test("select extends a characterwise selection and yank copies it", () => {
-    const state = run(
-      createState(["alpha beta"], { height: 2 }),
-      "select",
-      "right",
-      "right",
-    );
-    assert.equal(state.mode, "visual");
-    const copied = runAction(state, "yank");
-    assert.deepEqual(copied.effect, { type: "copy", text: "alp" });
-    assert.equal(copied.state.mode, "normal");
-    assert.equal(copied.state.anchor, null);
-    assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
-  });
-
-  test("selectLine copies whole rows", () => {
-    const state = run(
-      createState(["one", "two", "three"], { height: 3, follow: false }),
-      "selectLine",
-      "down",
-    );
-    const copied = runAction(state, "yank");
-    assert.deepEqual(copied.effect, { type: "copy", text: "one\ntwo" });
-    assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
-  });
-
-  test("yankToEnd copies to the end of the row and yankLine the whole row", () => {
-    const state = run(
-      createState(["alpha beta"], { height: 2 }),
-      "right",
-      "right",
-    );
-    assert.deepEqual(runAction(state, "yankToEnd").effect, {
-      type: "copy",
-      text: "pha beta",
-    });
-    assert.deepEqual(runAction(state, "yankLine").effect, {
-      type: "copy",
-      text: "alpha beta",
-    });
-  });
-
-  test("swapEnds swaps the two ends of the selection", () => {
-    const state = run(
-      createState(["alpha beta"], { height: 2 }),
-      "select",
-      "right",
-      "right",
-    );
-    const swapped = run(state, "swapEnds");
-    assert.deepEqual(swapped.cursor, { row: 0, col: 0 });
-    assert.deepEqual(swapped.anchor, { row: 0, col: 2 });
-    assert.deepEqual(runAction(swapped, "yank").effect, {
-      type: "copy",
-      text: "alp",
-    });
-  });
-
-  test("selectBlock selects a rectangle and yank copies each row's slice", () => {
-    const buffer = ["abcdef", "ghijkl", "mnopqr"];
-    const state = run(
-      createState(buffer, { height: 3, follow: false }),
-      "selectBlock",
-      "down",
-      "right",
-      "right",
-    );
-    assert.equal(state.mode, "visual-block");
-    assert.deepEqual(
-      visibleSlice(state).rows.map((row) => row.selection),
-      [{ start: 0, end: 3 }, { start: 0, end: 3 }, undefined],
-      "only the rows between the two ends are selected",
-    );
-    const copied = runAction(state, "yank");
-    assert.deepEqual(copied.effect, { type: "copy", text: "abc\nghi" });
-    assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
-  });
-
-  test("selectBlock clips each row to its own length", () => {
-    const state = run(
-      createState(["abcdef", "ghi", "jklmno"], { height: 3, follow: false }),
-      "right",
-      "selectBlock",
-      "down",
-      "down",
-      "right",
-      "right",
-      "right",
-    );
-    assert.deepEqual(
-      visibleSlice(state).rows.map((row) => row.selection),
-      [
-        { start: 1, end: 5 },
-        { start: 1, end: 3 },
-        { start: 1, end: 5 },
-      ],
-      "the short row keeps its own length",
-    );
-    assert.deepEqual(runAction(state, "yank").effect, {
-      type: "copy",
-      text: "bcde\nhi\nklmn",
-    });
-  });
-
-  test("the slice carries the selected columns of every row", () => {
-    const state = run(
-      createState(["abc", "def"], { height: 3, follow: false }),
-      "select",
-      "down",
-      "right",
-    );
-    assert.deepEqual(
-      visibleSlice(state).rows.map((row) => row.selection),
-      [
+    test("findInLine takes every occurrence, or only whole words", () => {
+      assert.deepEqual(findInLine("cat concatenate cat", "cat"), [
         { start: 0, end: 3 },
+        { start: 7, end: 10 },
+        { start: 16, end: 19 },
+      ]);
+      assert.deepEqual(findInLine("cat concatenate cat", "cat", true), [
+        { start: 0, end: 3 },
+        { start: 16, end: 19 },
+      ]);
+      assert.deepEqual(findInLine("CATS", "cat", true), []);
+    });
+
+    test("wordAt takes the word at or after the cursor on its row", () => {
+      const buffer = ["call (alpha) end"];
+      assert.equal(wordAt(buffer, { row: 0, col: 0 }), "call");
+      assert.equal(wordAt(buffer, { row: 0, col: 5 }), "alpha");
+      assert.equal(wordAt(buffer, { row: 0, col: 17 }), null);
+    });
+
+    test("non-ASCII text is a word of its own and a searchable query", () => {
+      assert.equal(wordAt(["中文 ab"], { row: 0, col: 0 }), "中文");
+      assert.deepEqual(findInLine("漢字 x 漢字", "漢字"), [
         { start: 0, end: 2 },
-      ],
-    );
+        { start: 5, end: 7 },
+      ]);
+      assert.deepEqual(normalizeKey("漢", KEY_OPTIONS), ["漢"]);
+      assert.deepEqual(normalizeKey("é", KEY_OPTIONS), ["é"]);
+    });
+
+    test("case folding never shifts the match offsets", () => {
+      // "İ".toLowerCase() is two code units, which would move every later offset.
+      assert.deepEqual(findInLine("İx x", "x"), [
+        { start: 1, end: 2 },
+        { start: 3, end: 4 },
+      ]);
+    });
+
+    test("a fenced block loses the fence's own indentation", () => {
+      const buffer = ["  ```sh", "  make test", "  ```"];
+      assert.equal(codeBlockAt(buffer, 1), "make test");
+    });
+
+    test("a URL is found under the cursor and loses the punctuation after it", () => {
+      const line =
+        "see https://example.com/a?b=1, and (https://example.com/b) too";
+      assert.equal(urlAt(line, 6), "https://example.com/a?b=1");
+      assert.equal(urlAt(line, 0), null);
+      assert.equal(
+        urlAt(line, line.indexOf("(https") + 1),
+        "https://example.com/b",
+      );
+    });
+
+    test("a file reference keeps its line number and ignores URLs and plain words", () => {
+      assert.deepEqual(fileAt("src/core.ts:42:7", 3), {
+        path: "src/core.ts",
+        line: 42,
+      });
+      assert.deepEqual(fileAt("see `src/core.ts` now", 6), {
+        path: "src/core.ts",
+      });
+      assert.deepEqual(fileAt("~/notes.md", 2), { path: "~/notes.md" });
+      assert.equal(fileAt("https://example.com/x.ts", 8), null);
+      assert.equal(fileAt("hello world", 2), null);
+      assert.equal(fileAt("src/core.ts 42", 13), null, "a space has no file");
+    });
   });
 
-  test("yankCode copies the code block under the cursor, or says there is none", () => {
-    const buffer = ["```js", "let a = 1;", "```", "text"];
-    const state = createState(buffer, { height: 4, follow: false });
-    assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
-      type: "copy",
-      text: "let a = 1;",
+  describe("keys", () => {
+    test("a spec is one key or a vim-style sequence of single characters", () => {
+      assert.deepEqual(parseKeySpec("j"), ["j"]);
+      assert.deepEqual(parseKeySpec("G"), ["G"]);
+      assert.deepEqual(parseKeySpec("ctrl+d"), ["ctrl+d"]);
+      assert.deepEqual(parseKeySpec("escape"), ["escape"]);
+      assert.deepEqual(parseKeySpec("gg"), ["g", "g"]);
+      assert.deepEqual(parseKeySpec("]]"), ["]", "]"]);
+      assert.deepEqual(parseKeySpec("y."), ["y", "."]);
+      assert.equal(parseKeySpec("ctrl+ctrl+d"), undefined);
     });
-    assert.deepEqual(
-      runAction(run(state, "down", "down", "down"), "yankCode").effect,
-      {
+
+    test("modifier order and shift+letter mean the same on both sides", () => {
+      assert.equal(canonicalKeyId("shift+ctrl+a"), "ctrl+shift+a");
+      assert.equal(canonicalKeyId("shift+g"), "G");
+      const keys = compileKeys({ down: "ctrl+shift+a", fileEnd: "shift+g" });
+      const ctrlShiftA = normalizeKey("\x1b[97;6u", {
+        parseKey: () => "shift+ctrl+a",
+      });
+      assert.deepEqual(ctrlShiftA, ["ctrl+shift+a"]);
+      assert.equal(
+        handleKey(createState(["row"], { height: 1 }), ctrlShiftA[0], keys)
+          .state.mode,
+        "normal",
+      );
+      assert.deepEqual(
+        resolveKeys(keys, [], "G"),
+        { action: "fileEnd", pending: [] },
+        "shift+g is G",
+      );
+    });
+
+    test("key ids normalize modifier order and named-key spelling", () => {
+      assert.equal(canonicalKeyId("shift+ctrl+p"), "ctrl+shift+p");
+      assert.equal(canonicalKeyId("alt+pageup"), "alt+pageUp");
+      assert.equal(canonicalKeyId("return"), "enter");
+      assert.equal(canonicalKeyId("nope"), undefined);
+      assert.equal(canonicalKeyId("cmd+a"), undefined);
+    });
+
+    test("every action's default keys reach that action", () => {
+      for (const [action, specs] of Object.entries(DEFAULT_KEYS)) {
+        for (const spec of specs) {
+          const tokens = parseKeySpec(spec);
+          // A single key runs at once in a visual mode, which is how `y` fires.
+          let pending = [];
+          let reached;
+          for (const token of tokens) {
+            const resolution = resolveKeys(
+              keymap,
+              pending,
+              token,
+              tokens.length === 1,
+            );
+            pending = resolution.pending;
+            reached = resolution.action ?? reached;
+          }
+          assert.equal(reached, action, `${action} on ${spec}`);
+        }
+      }
+    });
+
+    test("a sequence waits for its last key and then runs one action", () => {
+      assert.deepEqual(resolveKeys(keymap, [], "g"), { pending: ["g"] });
+      assert.deepEqual(resolveKeys(keymap, ["g"], "g"), {
+        action: "fileStart",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(keymap, [], "]"), { pending: ["]"] });
+      assert.deepEqual(resolveKeys(keymap, ["]"], "]"), {
+        action: "messageNext",
+        pending: [],
+      });
+    });
+
+    test("a false start drops the held keys and the new key starts over", () => {
+      assert.deepEqual(resolveKeys(keymap, ["g"], "j"), {
+        action: "down",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(keymap, ["g"], "Q"), { pending: [] });
+    });
+
+    test("settings replace only the actions they name", () => {
+      const custom = compileKeys({ down: ["ctrl+n"] });
+      assert.deepEqual(resolveKeys(custom, [], "ctrl+n"), {
+        action: "down",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
+      assert.deepEqual(resolveKeys(custom, [], "k"), {
+        action: "up",
+        pending: [],
+      });
+    });
+
+    test("an empty list disables the action; strings and lists both work", () => {
+      const custom = compileKeys({
+        down: [],
+        up: "ctrl+p",
+        fileStart: ["gg", "Z"],
+      });
+      assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
+      assert.deepEqual(resolveKeys(custom, [], "ctrl+p"), {
+        action: "up",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(custom, [], "Z"), {
+        action: "fileStart",
+        pending: [],
+      });
+    });
+
+    test("a bad setting fails loudly and names the property", () => {
+      assert.throws(
+        () => compileKeys({ downn: "j" }),
+        /vimSurf\.keys\.downn: not an action/,
+      );
+      assert.throws(
+        () => compileKeys({ down: "ctrl+ctrl+j" }),
+        /vimSurf\.keys\.down: .* is not a key/,
+      );
+      assert.throws(
+        () => compileKeys({ down: 7 }),
+        /vimSurf\.keys\.down: expected a key/,
+      );
+      assert.throws(
+        () => compileKeys({ down: "k" }),
+        /vimSurf\.keys\.up: "k" is already bound to down/,
+      );
+    });
+
+    test("raw input becomes tokens, including arrows, control keys and pasted text", () => {
+      assert.deepEqual(normalizeKey("j", KEY_OPTIONS), ["j"]);
+      assert.deepEqual(normalizeKey(" ", KEY_OPTIONS), ["space"]);
+      assert.deepEqual(normalizeKey("\x1b[A", KEY_OPTIONS), ["up"]);
+      assert.deepEqual(normalizeKey("\x04", KEY_OPTIONS), ["ctrl+d"]);
+      assert.deepEqual(normalizeKey("\x1b", KEY_OPTIONS), ["escape"]);
+      assert.deepEqual(normalizeKey("\x1b[1;5A", KEY_OPTIONS), ["ctrl+up"]);
+      assert.deepEqual(normalizeKey("hi there", KEY_OPTIONS), [
+        "h",
+        "i",
+        "space",
+        "t",
+        "h",
+        "e",
+        "r",
+        "e",
+      ]);
+      assert.deepEqual(
+        normalizeKey("\x1b[106u", { decodePrintable: () => "j" }),
+        ["j"],
+        "a Kitty printable wins over the key id",
+      );
+    });
+  });
+
+  describe("config", () => {
+    test("without vimSurf settings the defaults apply", () => {
+      const config = readConfig({});
+      assert.deepEqual(config.open, [DEFAULT_OPEN]);
+      assert.deepEqual(resolveKeys(config.keys, [], "j"), {
+        action: "down",
+        pending: [],
+      });
+    });
+
+    test("open takes one key id or a list; an empty list leaves only /surf", () => {
+      assert.deepEqual(readConfig({ vimSurf: { open: "alt+s" } }).open, [
+        "alt+s",
+      ]);
+      assert.deepEqual(
+        readConfig({ vimSurf: { open: ["alt+a", "ctrl+v"] } }).open,
+        ["alt+a", "ctrl+v"],
+      );
+      assert.deepEqual(readConfig({ vimSurf: { open: [] } }).open, []);
+    });
+
+    test("fromPrompt defaults to Escape, takes a key id, or null to turn it off", () => {
+      assert.equal(readConfig({}).fromPrompt, DEFAULT_FROM_PROMPT);
+      assert.equal(readConfig({ vimSurf: {} }).fromPrompt, "escape");
+      assert.equal(
+        readConfig({ vimSurf: { fromPrompt: "ctrl+e" } }).fromPrompt,
+        "ctrl+e",
+      );
+      assert.equal(
+        readConfig({ vimSurf: { fromPrompt: null } }).fromPrompt,
+        null,
+      );
+      assert.equal(
+        readConfig({ vimSurf: { fromPrompt: false } }).fromPrompt,
+        null,
+      );
+      assert.throws(
+        () => readConfig({ vimSurf: { fromPrompt: "nope+" } }),
+        /vimSurf\.fromPrompt/,
+      );
+    });
+
+    test("thinking starts folded only when Pi's setting says so", () => {
+      assert.equal(readConfig({}).thinkingHidden, false);
+      assert.equal(
+        readConfig({ hideThinkingBlock: true }).thinkingHidden,
+        true,
+      );
+      assert.equal(
+        readConfig({ hideThinkingBlock: "yes" }).thinkingHidden,
+        false,
+      );
+    });
+
+    test("vimSurf.keys replaces the default keys of the actions it names", () => {
+      const config = readConfig({
+        vimSurf: { keys: { down: ["ctrl+n"], up: [], fileStart: "Z" } },
+      });
+      assert.deepEqual(resolveKeys(config.keys, [], "ctrl+n"), {
+        action: "down",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(config.keys, [], "k"), { pending: [] });
+      assert.deepEqual(resolveKeys(config.keys, [], "Z"), {
+        action: "fileStart",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(config.keys, [], "i"), {
+        action: "closeInsert",
+        pending: [],
+      });
+    });
+
+    test("bad settings fail loudly, naming the property", () => {
+      assert.throws(
+        () => readConfig({ vimSurf: { open: "nope+" } }),
+        /vimSurf\.open/,
+      );
+      assert.throws(
+        () => readConfig({ vimSurf: "alt+a" }),
+        /vimSurf must be an object/,
+      );
+      assert.throws(
+        () => readConfig({ vimSurf: { keys: { jump: "j" } } }),
+        /vimSurf\.keys\.jump: not an action/,
+      );
+      assert.throws(
+        () => readConfig({ vimSurf: { keys: [] } }),
+        /vimSurf\.keys must be an object/,
+      );
+      assert.throws(
+        () => readConfig({ vimSurf: { keyz: {} } }),
+        /vimSurf\.keyz: not a setting/,
+      );
+    });
+
+    test("loadConfig reads settings.json from the agent directory", () => {
+      const path = join("/agent", "settings.json");
+      const read = (file) =>
+        file === path
+          ? JSON.stringify({ vimSurf: { open: "alt+s" } })
+          : undefined;
+      assert.deepEqual(loadConfig("/agent", read).open, ["alt+s"]);
+      assert.deepEqual(loadConfig("/other", read).open, [DEFAULT_OPEN]);
+      assert.throws(
+        () => loadConfig("/agent", () => "{ nope"),
+        /settings\.json is not valid JSON/,
+      );
+    });
+  });
+
+  describe("core", () => {
+    /**
+     * Run actions in order, as their keys would.
+     *
+     * @param state - Reader state to start from.
+     * @param actions - Action ids from the keymap.
+     */
+    const run = (state, ...actions) =>
+      actions.reduce(
+        (current, action) => runAction(current, action).state,
+        state,
+      );
+
+    /**
+     * Press keys of one keymap in order.
+     *
+     * @param keys - Keymap to press with.
+     * @param state - Reader state to start from.
+     * @param list - Key tokens, as `normalizeKey` would produce them.
+     */
+    const press = (keys, state, ...list) =>
+      list.reduce(
+        (current, token) => handleKey(current, token, keys).state,
+        state,
+      );
+
+    /** A buffer of `count` numbered rows. */
+    const numbered = (count) =>
+      Array.from({ length: count }, (_, index) => `row ${index}`);
+
+    /**
+     * Type text into the search prompt, one character per key.
+     *
+     * @param state - State of a reader in search mode.
+     * @param text - Characters to type.
+     */
+    const type = (state, text) =>
+      [...text].reduce(
+        (current, char) => handleKey(current, char, keymap).state,
+        state,
+      );
+
+    /** Open the search prompt with the action, then type the query into it. */
+    const find = (state, text, forward = true) =>
+      type(run(state, forward ? "search" : "searchBack"), text);
+
+    /** Enter in the search prompt runs the query. */
+    const enter = (state) => handleKey(state, "enter", keymap).state;
+
+    test("opens on the last row and follows live output", () => {
+      const state = open();
+      assert.equal(state.cursor.row, 4);
+      assert.equal(state.top, 2);
+      assert.equal(state.following, true);
+    });
+
+    test("down and up move by a row and remember the column", () => {
+      const state = run(
+        open(5),
+        "fileStart",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+      );
+      assert.deepEqual(state.cursor, { row: 0, col: 5 });
+      const down = run(state, "down");
+      assert.deepEqual(
+        down.cursor,
+        { row: 1, col: 5 },
+        "same column on a long row",
+      );
+      const clamped = run(down, "down");
+      assert.deepEqual(
+        clamped.cursor,
+        { row: 2, col: 0 },
+        "an empty row clamps the column",
+      );
+      assert.deepEqual(
+        run(clamped, "up").cursor,
+        { row: 1, col: 5 },
+        "up restores the wanted column",
+      );
+    });
+
+    test("left, right, lineStart and lineEnd stay on the row", () => {
+      const state = open(2);
+      assert.deepEqual(run(state, "lineStart").cursor, { row: 4, col: 0 });
+      assert.deepEqual(run(state, "lineStart", "right", "right").cursor, {
+        row: 4,
+        col: 2,
+      });
+      assert.deepEqual(run(state, "lineStart", "left").cursor, {
+        row: 4,
+        col: 0,
+      });
+      assert.deepEqual(run(state, "lineEnd").cursor, { row: 4, col: 3 });
+      assert.deepEqual(run(state, "lineEnd", "right").cursor, {
+        row: 4,
+        col: 3,
+      });
+    });
+
+    test("wordNext, wordPrev and wordEnd walk words", () => {
+      const top = run(open(), "fileStart");
+      assert.deepEqual(run(top, "wordNext").cursor, { row: 0, col: 6 });
+      assert.deepEqual(run(top, "wordNext", "wordNext").cursor, {
+        row: 1,
+        col: 0,
+      });
+      assert.deepEqual(run(top, "wordEnd").cursor, { row: 0, col: 4 });
+      assert.deepEqual(run(top, "wordNext", "wordNext", "wordPrev").cursor, {
+        row: 0,
+        col: 6,
+      });
+      assert.deepEqual(run(top, "wordNext", "wordPrev").cursor, {
+        row: 0,
+        col: 0,
+      });
+    });
+
+    test("fileStart goes to the top and fileEnd to the last row, following again", () => {
+      const top = run(open(), "fileStart");
+      assert.deepEqual(top.cursor, { row: 0, col: 0 });
+      assert.equal(top.following, false);
+      const bottom = run(top, "fileEnd");
+      assert.deepEqual(bottom.cursor, { row: 4, col: 0 });
+      assert.equal(bottom.following, true);
+    });
+
+    test("halfDown and halfUp move by half a page", () => {
+      const long = Array.from({ length: 30 }, (_, index) => `line ${index}`);
+      const state = createState(long, { height: 10, follow: false });
+      assert.deepEqual([state.cursor.row, state.top], [0, 0]);
+      const down = run(state, "halfDown");
+      assert.deepEqual([down.cursor.row, down.top], [5, 5]);
+      const up = run(down, "halfUp");
+      assert.deepEqual([up.cursor.row, up.top], [0, 0]);
+      assert.equal(run(state, "halfUp").cursor.row, 0);
+    });
+
+    test("paragraphNext and paragraphPrev jump between the blank rows", () => {
+      const top = run(open(5), "fileStart");
+      assert.deepEqual(run(top, "paragraphNext").cursor, { row: 2, col: 0 });
+      assert.deepEqual(run(top, "paragraphNext", "paragraphNext").cursor, {
+        row: 4,
+        col: 0,
+      });
+      assert.deepEqual(
+        run(top, "paragraphNext", "paragraphNext", "paragraphPrev").cursor,
+        { row: 2, col: 0 },
+      );
+      assert.deepEqual(run(top, "paragraphPrev").cursor, { row: 0, col: 0 });
+    });
+
+    test("matchBracket moves to the next bracket on the row and its partner", () => {
+      const state = createState(["a (b)", "c"], { height: 2, follow: false });
+      assert.deepEqual(run(state, "matchBracket").cursor, { row: 0, col: 4 });
+      const nested = createState(["f(g(h))"], { height: 2 });
+      assert.deepEqual(
+        run(nested, "lineStart", "matchBracket").cursor,
+        { row: 0, col: 6 },
+        "first bracket on the row",
+      );
+      assert.deepEqual(
+        run(nested, "lineEnd", "matchBracket").cursor,
+        { row: 0, col: 1 },
+        "the outer closing bracket matches the outer opening one",
+      );
+      assert.deepEqual(run(nested, "lineEnd", "left", "matchBracket").cursor, {
+        row: 0,
+        col: 3,
+      });
+    });
+
+    test("messageNext and messagePrev move between the messages the user sent", () => {
+      const top = run(open(), "fileStart");
+      assert.deepEqual(run(top, "messageNext").cursor, { row: 3, col: 0 });
+      assert.deepEqual(
+        run(top, "messageNext", "messageNext").cursor,
+        { row: 4, col: 0 },
+        "past the last one: the end",
+      );
+      assert.deepEqual(
+        run(top, "messageNext", "messageNext", "messagePrev").cursor,
+        { row: 3, col: 0 },
+      );
+      assert.deepEqual(
+        run(top, "messagePrev").cursor,
+        { row: 0, col: 0 },
+        "before the first one stays",
+      );
+    });
+
+    test("q leaves the reader, i leaves it into INSERT; cancel clears a selection first", () => {
+      const closed = { type: "close", insert: false };
+      assert.deepEqual(runAction(open(), "close").effect, closed);
+      assert.deepEqual(runAction(open(), "closeInsert").effect, {
+        type: "close",
+        insert: true,
+      });
+      assert.deepEqual(runAction(open(), "cancel").effect, closed);
+      const selected = run(open(), "select");
+      const cancelled = runAction(selected, "cancel");
+      assert.equal(cancelled.effect, undefined);
+      assert.equal(cancelled.state.mode, "normal");
+      assert.equal(cancelled.state.anchor, null);
+      assert.deepEqual(runAction(selected, "close").effect, closed);
+    });
+
+    test("a held sequence is dropped when the next key starts over", () => {
+      const custom = compileKeys({ fileStart: ["qq"], up: ["u"] });
+      const held = handleKey(open(), "q", custom).state;
+      assert.deepEqual(held.pending, ["q"]);
+      assert.deepEqual(handleKey(held, "q", custom).state.cursor, {
+        row: 0,
+        col: 0,
+      });
+      assert.deepEqual(handleKey(held, "u", custom).state.cursor, {
+        row: 3,
+        col: 0,
+      });
+    });
+
+    test("esc drops held keys instead of closing the reader", () => {
+      const custom = compileKeys({ fileStart: ["qq"] });
+      const held = handleKey(open(), "q", custom).state;
+      const escaped = handleKey(held, "escape", custom);
+      assert.equal(escaped.effect, undefined);
+      assert.deepEqual(escaped.state.pending, []);
+      assert.equal(escaped.state.mode, "normal");
+    });
+
+    test("horizontal motions step by grapheme, not by code unit", () => {
+      const state = createState(["e\u0301x", "👍x"], {
+        height: 2,
+        follow: false,
+      });
+      assert.deepEqual(run(state, "right").cursor, { row: 0, col: 2 });
+      assert.deepEqual(run(state, "right", "left").cursor, { row: 0, col: 0 });
+      assert.deepEqual(run(state, "lineEnd").cursor, { row: 0, col: 2 });
+      assert.deepEqual(run(state, "down", "right").cursor, { row: 1, col: 2 });
+    });
+
+    test("a wheel that cannot scroll leaves the cursor alone", () => {
+      const state = createState(["a", "b"], { height: 10, follow: false });
+      assert.deepEqual(scrollBy(state, 1), state);
+      assert.deepEqual(scrollBy(state, -1), state);
+    });
+
+    test("% does not move when the bracket under the cursor never closes", () => {
+      const state = createState(["x ( y"], { height: 2, follow: false });
+      assert.deepEqual(run(state, "right", "right", "matchBracket").cursor, {
+        row: 0,
+        col: 2,
+      });
+    });
+
+    test("a search that finds nothing says so", () => {
+      const found = handleKey(
+        find(run(open(5), "fileStart"), "nothing"),
+        "enter",
+      );
+      assert.deepEqual(found.effect, {
         type: "notice",
-        text: "No code block",
-      },
-    );
+        text: "Pattern not found: nothing",
+      });
+    });
+
+    test("Y in a selection copies whole lines", () => {
+      const selected = run(
+        createState(["alpha beta"], { height: 2 }),
+        "select",
+        "right",
+        "right",
+      );
+      const copied = runAction(selected, "yankToEnd");
+      assert.deepEqual(copied.effect, { type: "copy", text: "alpha beta" });
+      assert.equal(copied.state.mode, "normal");
+    });
+
+    test("* survives a cancelled search prompt", () => {
+      const buffer = ["cat concatenate cat"];
+      const starred = runAction(
+        createState(buffer, { height: 2, follow: false }),
+        "searchWord",
+      ).state;
+      const prompt = runAction(starred, "search").state;
+      assert.equal(
+        prompt.searchWholeWord,
+        true,
+        "the flag is not touched until enter",
+      );
+      const cancelled = handleKey(prompt, "escape", keymap).state;
+      assert.equal(cancelled.searchWholeWord, true);
+      assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
+    });
+
+    test("digits repeat the next motion and are used up by it", () => {
+      const keys = compileKeys({ down: ["J"], right: ["L"] });
+      const start = createState(numbered(30), { height: 30, follow: false });
+      assert.equal(press(keys, start, "5", "J").cursor.row, 5);
+      assert.equal(press(keys, start, "1", "0", "J").cursor.row, 10);
+      assert.equal(
+        press(keys, start, "5", "0", "J").cursor.row,
+        29,
+        "a count clamps at the end",
+      );
+      assert.equal(press(keys, start, "3", "L").cursor.col, 3);
+      assert.equal(
+        press(keys, start, "5", "J").count,
+        null,
+        "the count is used up",
+      );
+      assert.equal(
+        press(keys, start, "J").cursor.row,
+        1,
+        "no count is one step",
+      );
+    });
+
+    test("0 without a count is still the start of the row", () => {
+      const state = run(open(2), "lineEnd");
+      assert.deepEqual(press(keymap, state, "0").cursor, { row: 4, col: 0 });
+      assert.equal(press(keymap, state, "0").count, null);
+    });
+
+    test("a count before a sequence goes to that line, and Esc drops a count", () => {
+      const start = createState(numbered(10), { height: 10, follow: false });
+      assert.equal(press(keymap, start, "5", "g", "g").cursor.row, 4);
+      assert.equal(press(keymap, start, "3", "G").cursor.row, 2);
+      const dropped = handleKey(press(keymap, start, "5"), "escape", keymap);
+      assert.equal(
+        dropped.effect,
+        undefined,
+        "Esc drops the count, not the reader",
+      );
+      assert.equal(dropped.state.count, null);
+    });
+
+    test("a count scales half pages, scrolls and copies", () => {
+      const keys = compileKeys({
+        halfDown: ["D"],
+        scrollDown: ["E"],
+        yankLine: ["Z"],
+        yankToEnd: [],
+      });
+      const start = createState(numbered(40), { height: 10, follow: false });
+      const halved = press(keys, start, "2", "D");
+      assert.deepEqual([halved.cursor.row, halved.top], [10, 10]);
+      assert.equal(press(keys, start, "3", "E").top, 3);
+      const copied = handleKey(press(keys, start, "3"), "Z", keys);
+      assert.deepEqual(copied.effect, {
+        type: "copy",
+        text: "row 0\nrow 1\nrow 2",
+      });
+    });
+
+    test("ctrl+e and ctrl+y scroll one row at a time", () => {
+      const keys = compileKeys({ scrollDown: ["E"], scrollUp: ["W"] });
+      const start = createState(numbered(10), { height: 4, follow: false });
+      assert.equal(press(keys, start, "E").top, 1);
+      assert.equal(press(keys, start, "E", "E", "W").top, 1);
+      assert.equal(press(keys, start, "W").top, 0, "already at the top");
+    });
+
+    test("ctrl+f and ctrl+b move a page, keeping two rows in view", () => {
+      const keys = compileKeys({ pageDown: ["F"], pageUp: ["B"] });
+      const start = createState(numbered(40), { height: 10, follow: false });
+      const down = press(keys, start, "F");
+      assert.deepEqual([down.cursor.row, down.top], [8, 8]);
+      const up = press(keys, down, "B");
+      assert.deepEqual([up.cursor.row, up.top], [0, 0]);
+      assert.deepEqual(
+        [press(keys, start, "2", "F").cursor.row],
+        [16],
+        "a count pages",
+      );
+    });
+
+    test("zt, zz and zb put the cursor row at the top, middle and bottom", () => {
+      const keys = compileKeys({
+        topLine: ["t"],
+        centerLine: ["c"],
+        bottomLine: ["x"],
+      });
+      const start = runAction(
+        createState(numbered(20), { height: 10, follow: false }),
+        "fileEnd",
+        9,
+      ).state;
+      assert.equal(start.cursor.row, 8);
+      assert.equal(press(keys, start, "t").top, 8);
+      assert.equal(press(keys, start, "c").top, 3);
+      assert.equal(press(keys, start, "b").top, 0, "a row near the top clamps");
+      const later = runAction(start, "fileEnd").state;
+      assert.equal(press(keys, later, "b").top, later.cursor.row - 9);
+    });
+
+    test("the wheel scrolls without moving a visible cursor, and follows at the end", () => {
+      const state = run(open(3), "fileStart", "down", "down");
+      assert.deepEqual([state.cursor.row, state.top], [2, 0]);
+      const scrolled = scrollBy(state, 1);
+      assert.equal(scrolled.top, 1);
+      assert.equal(
+        scrolled.cursor.row,
+        2,
+        "the cursor is still visible: it stays",
+      );
+      assert.equal(scrolled.following, false);
+      const end = scrollBy(scrolled, 10);
+      assert.equal(end.cursor.row, 4);
+      assert.equal(end.following, true);
+      assert.equal(scrollBy(scrolled, -5).top, 0);
+    });
+
+    test("a following reader stays at the end when the buffer grows", () => {
+      const following = setLines(
+        open(),
+        [...lines, "new tail"],
+        lineMeta,
+        userMessages,
+      );
+      assert.deepEqual(following.cursor, { row: 5, col: 0 });
+      assert.equal(following.following, true);
+      const scrolled = run(open(2), "fileStart");
+      const kept = setLines(
+        scrolled,
+        [...lines, "new tail"],
+        lineMeta,
+        userMessages,
+      );
+      assert.deepEqual(kept.cursor, { row: 0, col: 0 });
+      assert.equal(kept.following, false);
+      assert.equal(setHeight(kept, 2).height, 2);
+    });
+
+    test("the slice marks the cursor row and reports the buffer size", () => {
+      const slice = visibleSlice(run(open(2), "fileStart"));
+      assert.equal(slice.top, 0);
+      assert.equal(slice.total, 5);
+      assert.deepEqual(
+        slice.rows.map((row) => [row.row, row.cursorCol]),
+        [
+          [0, 0],
+          [1, undefined],
+        ],
+      );
+    });
+
+    test("search with enter jumps to the next match and keeps the query", () => {
+      const found = enter(find(run(open(5), "fileStart"), "tail"));
+      assert.equal(found.mode, "normal");
+      assert.equal(found.searchQuery, "tail");
+      assert.deepEqual(found.cursor, { row: 4, col: 0 });
+    });
+
+    test("cancel leaves search without moving", () => {
+      const typing = find(run(open(5), "fileStart"), "tail");
+      assert.equal(typing.mode, "search");
+      assert.equal(typing.searchInput, "tail");
+      const left = handleKey(typing, "escape", keymap).state;
+      assert.equal(left.mode, "normal");
+      assert.equal(left.searchInput, "");
+      assert.deepEqual(left.cursor, { row: 0, col: 0 });
+    });
+
+    test("searchNext and searchPrev repeat the search and wrap around", () => {
+      const buffer = ["alpha beta", "gamma alpha"];
+      const start = createState(buffer, { height: 2 });
+      const found = enter(find(start, "alpha"));
+      assert.deepEqual(
+        found.cursor,
+        { row: 1, col: 6 },
+        "the next match, not the one under the cursor",
+      );
+      assert.deepEqual(
+        run(found, "searchNext").cursor,
+        { row: 0, col: 0 },
+        "wraps to the top",
+      );
+      assert.deepEqual(run(found, "searchNext", "searchNext").cursor, {
+        row: 1,
+        col: 6,
+      });
+      assert.deepEqual(
+        run(found, "searchPrev").cursor,
+        { row: 0, col: 0 },
+        "searchPrev goes the other way",
+      );
+      assert.deepEqual(run(found, "searchPrev", "searchPrev").cursor, {
+        row: 1,
+        col: 6,
+      });
+    });
+
+    test("* searches the word under the cursor, whole words only, without moving first", () => {
+      const buffer = ["cat concatenate cat"];
+      const start = createState(buffer, { height: 2, follow: false });
+      const found = runAction(start, "searchWord").state;
+      assert.equal(found.searchQuery, "cat");
+      assert.equal(found.searchWholeWord, true);
+      assert.deepEqual(
+        found.cursor,
+        { row: 0, col: 16 },
+        "skips the longer word and the match under the cursor",
+      );
+      assert.deepEqual(run(found, "searchNext").cursor, { row: 0, col: 0 });
+      assert.deepEqual(runAction(found, "searchWordBack").state.cursor, {
+        row: 0,
+        col: 0,
+      });
+    });
+
+    test("* paints only whole-word matches", () => {
+      const buffer = ["cat concatenate cat"];
+      const state = runAction(
+        createState(buffer, { height: 2, follow: false }),
+        "searchWord",
+      ).state;
+      assert.deepEqual(visibleSlice(state).rows[0].matches, [
+        { start: 0, end: 3 },
+        { start: 16, end: 19 },
+      ]);
+    });
+
+    test("* in visual mode searches the selected text literally", () => {
+      const buffer = ["foo bar foo"];
+      const selected = run(
+        createState(buffer, { height: 2 }),
+        "right",
+        "right",
+        "right",
+        "right",
+        "select",
+        "right",
+        "right",
+      );
+      const found = runAction(selected, "searchWord").state;
+      assert.equal(found.searchQuery, "bar");
+      assert.equal(found.searchWholeWord, false);
+      assert.equal(found.mode, "normal");
+      assert.equal(found.anchor, null);
+      assert.deepEqual(found.cursor, { row: 0, col: 4 });
+    });
+
+    test("* in visual mode falls back to the word under the cursor for a multi-row selection", () => {
+      const selected = run(
+        createState(["alpha beta", "gamma"], { height: 2, follow: false }),
+        "select",
+        "down",
+      );
+      const found = runAction(selected, "searchWord").state;
+      assert.equal(found.searchQuery, "gamma");
+      assert.equal(found.searchWholeWord, true);
+    });
+
+    test("/ searches literally again after *", () => {
+      const state = run(
+        createState(["cat concatenate cat"], { height: 2 }),
+        "searchWord",
+      );
+      const typed = enter(find(state, "con"));
+      assert.equal(typed.searchWholeWord, false);
+      assert.equal(typed.searchQuery, "con");
+      assert.deepEqual(
+        typed.cursor,
+        { row: 0, col: 4 },
+        "matches inside a longer word",
+      );
+    });
+
+    test("/ inside a selection returns to it", () => {
+      const selected = run(
+        createState(["one two", "three"], { height: 2 }),
+        "select",
+        "right",
+      );
+      const typed = handleKey(selected, "/", keymap).state;
+      assert.equal(typed.mode, "search");
+      const back = handleKey(typed, "escape", keymap).state;
+      assert.equal(back.mode, "visual");
+      assert.deepEqual(back.anchor, { row: 1, col: 0 });
+    });
+
+    test("an uppercase query is case-sensitive", () => {
+      const state = enter(find(run(open(5), "fileStart"), "HELLO", false));
+      assert.equal(state.searchQuery, "HELLO");
+      assert.deepEqual(state.cursor, { row: 0, col: 0 });
+      assert.deepEqual(run(state, "searchNext").cursor, { row: 0, col: 0 });
+    });
+
+    test("select extends a characterwise selection and yank copies it", () => {
+      const state = run(
+        createState(["alpha beta"], { height: 2 }),
+        "select",
+        "right",
+        "right",
+      );
+      assert.equal(state.mode, "visual");
+      const copied = runAction(state, "yank");
+      assert.deepEqual(copied.effect, { type: "copy", text: "alp" });
+      assert.equal(copied.state.mode, "normal");
+      assert.equal(copied.state.anchor, null);
+      assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
+    });
+
+    test("selectLine copies whole rows", () => {
+      const state = run(
+        createState(["one", "two", "three"], { height: 3, follow: false }),
+        "selectLine",
+        "down",
+      );
+      const copied = runAction(state, "yank");
+      assert.deepEqual(copied.effect, { type: "copy", text: "one\ntwo" });
+      assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
+    });
+
+    test("yankToEnd copies to the end of the row and yankLine the whole row", () => {
+      const state = run(
+        createState(["alpha beta"], { height: 2 }),
+        "right",
+        "right",
+      );
+      assert.deepEqual(runAction(state, "yankToEnd").effect, {
+        type: "copy",
+        text: "pha beta",
+      });
+      assert.deepEqual(runAction(state, "yankLine").effect, {
+        type: "copy",
+        text: "alpha beta",
+      });
+    });
+
+    test("swapEnds swaps the two ends of the selection", () => {
+      const state = run(
+        createState(["alpha beta"], { height: 2 }),
+        "select",
+        "right",
+        "right",
+      );
+      const swapped = run(state, "swapEnds");
+      assert.deepEqual(swapped.cursor, { row: 0, col: 0 });
+      assert.deepEqual(swapped.anchor, { row: 0, col: 2 });
+      assert.deepEqual(runAction(swapped, "yank").effect, {
+        type: "copy",
+        text: "alp",
+      });
+    });
+
+    test("selectBlock selects a rectangle and yank copies each row's slice", () => {
+      const buffer = ["abcdef", "ghijkl", "mnopqr"];
+      const state = run(
+        createState(buffer, { height: 3, follow: false }),
+        "selectBlock",
+        "down",
+        "right",
+        "right",
+      );
+      assert.equal(state.mode, "visual-block");
+      assert.deepEqual(
+        visibleSlice(state).rows.map((row) => row.selection),
+        [{ start: 0, end: 3 }, { start: 0, end: 3 }, undefined],
+        "only the rows between the two ends are selected",
+      );
+      const copied = runAction(state, "yank");
+      assert.deepEqual(copied.effect, { type: "copy", text: "abc\nghi" });
+      assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
+    });
+
+    test("selectBlock clips each row to its own length", () => {
+      const state = run(
+        createState(["abcdef", "ghi", "jklmno"], { height: 3, follow: false }),
+        "right",
+        "selectBlock",
+        "down",
+        "down",
+        "right",
+        "right",
+        "right",
+      );
+      assert.deepEqual(
+        visibleSlice(state).rows.map((row) => row.selection),
+        [
+          { start: 1, end: 5 },
+          { start: 1, end: 3 },
+          { start: 1, end: 5 },
+        ],
+        "the short row keeps its own length",
+      );
+      assert.deepEqual(runAction(state, "yank").effect, {
+        type: "copy",
+        text: "bcde\nhi\nklmn",
+      });
+    });
+
+    test("the slice carries the selected columns of every row", () => {
+      const state = run(
+        createState(["abc", "def"], { height: 3, follow: false }),
+        "select",
+        "down",
+        "right",
+      );
+      assert.deepEqual(
+        visibleSlice(state).rows.map((row) => row.selection),
+        [
+          { start: 0, end: 3 },
+          { start: 0, end: 2 },
+        ],
+      );
+    });
+
+    test("yankCode copies the code block under the cursor, or says there is none", () => {
+      const buffer = ["```js", "let a = 1;", "```", "text"];
+      const state = createState(buffer, { height: 4, follow: false });
+      assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
+        type: "copy",
+        text: "let a = 1;",
+      });
+      assert.deepEqual(
+        runAction(run(state, "down", "down", "down"), "yankCode").effect,
+        {
+          type: "notice",
+          text: "No code block",
+        },
+      );
+    });
+
+    test("openUrl opens the URL under the cursor, and says when there is none", () => {
+      const state = createState(["see https://example.com/x now"], {
+        height: 2,
+      });
+      const onUrl = run(state, "right", "right", "right", "right");
+      assert.deepEqual(runAction(onUrl, "openUrl").effect, {
+        type: "open-url",
+        url: "https://example.com/x",
+      });
+      assert.deepEqual(runAction(run(state, "lineStart"), "openUrl").effect, {
+        type: "notice",
+        text: "No URL under cursor",
+      });
+    });
+
+    test("openFile opens the file under the cursor at its line", () => {
+      const state = run(
+        createState(["at src/core.ts:42 here"], { height: 2 }),
+        "right",
+        "right",
+        "right",
+      );
+      assert.deepEqual(runAction(state, "openFile").effect, {
+        type: "open-file",
+        path: "src/core.ts",
+        line: 42,
+      });
+      assert.deepEqual(runAction(run(state, "lineStart"), "openFile").effect, {
+        type: "notice",
+        text: "No file under cursor",
+      });
+    });
+
+    test("the fold keys ask for open, toggle and close, outside a selection", () => {
+      const state = open();
+      assert.deepEqual(runAction(state, "toggleFold").effect, {
+        type: "fold",
+        mode: "toggle",
+      });
+      assert.deepEqual(runAction(state, "openFold").effect, {
+        type: "fold",
+        mode: "open",
+      });
+      assert.deepEqual(runAction(state, "closeFold").effect, {
+        type: "fold",
+        mode: "close",
+      });
+      assert.equal(
+        runAction(run(state, "select"), "toggleFold").effect,
+        undefined,
+        "folding would move the selection",
+      );
+    });
   });
 
-  test("openUrl opens the URL under the cursor, and says when there is none", () => {
-    const state = createState(["see https://example.com/x now"], { height: 2 });
-    const onUrl = run(state, "right", "right", "right", "right");
-    assert.deepEqual(runAction(onUrl, "openUrl").effect, {
-      type: "open-url",
-      url: "https://example.com/x",
-    });
-    assert.deepEqual(runAction(run(state, "lineStart"), "openUrl").effect, {
-      type: "notice",
-      text: "No URL under cursor",
-    });
-  });
-
-  test("openFile opens the file under the cursor at its line", () => {
-    const state = run(
-      createState(["at src/core.ts:42 here"], { height: 2 }),
-      "right",
-      "right",
-      "right",
-    );
-    assert.deepEqual(runAction(state, "openFile").effect, {
-      type: "open-file",
-      path: "src/core.ts",
-      line: 42,
-    });
-    assert.deepEqual(runAction(run(state, "lineStart"), "openFile").effect, {
-      type: "notice",
-      text: "No file under cursor",
-    });
-  });
-
-  test("the fold keys ask for open, toggle and close, outside a selection", () => {
-    const state = open();
-    assert.deepEqual(runAction(state, "toggleFold").effect, {
-      type: "fold",
-      mode: "toggle",
-    });
-    assert.deepEqual(runAction(state, "openFold").effect, {
-      type: "fold",
-      mode: "open",
-    });
-    assert.deepEqual(runAction(state, "closeFold").effect, {
-      type: "fold",
-      mode: "close",
-    });
-    assert.equal(
-      runAction(run(state, "select"), "toggleFold").effect,
-      undefined,
-      "folding would move the selection",
-    );
-  });
-});
-
-describe("chat", () => {
-  const text = (rendered) => ({ render: () => rendered });
-  const container = (children) => ({ render: () => [], children });
-  const userBlock = (rendered) => ({
-    text: "hi",
-    markdownTheme: {},
-    render: () => rendered,
-  });
-  const expandable = (rendered, expanded) => {
-    const block = {
-      expanded,
-      setExpanded(next) {
-        block.expanded = next;
-      },
+  describe("chat", () => {
+    const text = (rendered) => ({ render: () => rendered });
+    const container = (children) => ({ render: () => [], children });
+    const userBlock = (rendered) => ({
+      text: "hi",
+      markdownTheme: {},
       render: () => rendered,
+    });
+    const expandable = (rendered, expanded) => {
+      const block = {
+        expanded,
+        setExpanded(next) {
+          block.expanded = next;
+        },
+        render: () => rendered,
+      };
+      return block;
     };
-    return block;
-  };
 
-  test("findChat takes the content of the chat's scroll view", () => {
-    const content = container([text(["a"])]);
-    assert.equal(
-      findChat({ getPrimaryScrollView: () => ({ child: content }) }),
-      content,
-    );
-    assert.equal(
-      findChat({ getPrimaryScrollView: () => undefined }),
-      undefined,
-    );
-    assert.equal(findChat({}), undefined);
+    test("findChat takes the content of the chat's scroll view", () => {
+      const content = container([text(["a"])]);
+      assert.equal(
+        findChat({ getPrimaryScrollView: () => ({ child: content }) }),
+        content,
+      );
+      assert.equal(
+        findChat({ getPrimaryScrollView: () => undefined }),
+        undefined,
+      );
+      assert.equal(findChat({}), undefined);
+    });
+
+    test("rows keep their message and chat child; spacers join the message before them", () => {
+      const chat = container([
+        userBlock(["you said"]),
+        text([""]),
+        text(["answer", "more"]),
+      ]);
+      const transcript = readChat(chat, 80);
+      assert.deepEqual(transcript.lines, ["you said", "", "answer", "more"]);
+      assert.deepEqual(transcript.meta, [0, 0, 1, 1]);
+      assert.deepEqual(transcript.user, [true, false]);
+      assert.deepEqual(transcript.child, [0, 1, 2, 2]);
+    });
+
+    test("blank rows join the message before them", () => {
+      const chat = container([userBlock(["a"]), text(["", ""]), text(["b"])]);
+      const transcript = readChat(chat, 80);
+      assert.deepEqual(transcript.lines, ["a", "", "", "b"]);
+      assert.deepEqual(transcript.meta, [0, 0, 0, 1]);
+    });
+
+    test("rows keep the chat's own styled line beside the plain text", () => {
+      const chat = container([{ render: () => ["\x1b[31mred\x1b[0m  "] }]);
+      const transcript = readChat(chat, 10);
+      assert.deepEqual(transcript.lines, ["red"]);
+      assert.deepEqual(transcript.styled, ["\x1b[31mred\x1b[0m  "]);
+    });
+
+    test("a tool block opens, closes and toggles its own output", () => {
+      const block = expandable(["x"], false);
+      assert.equal(foldBlock(block, "open", false), "Expanded block");
+      assert.equal(block.expanded, true);
+      assert.equal(foldBlock(block, "close", false), "Collapsed block");
+      assert.equal(block.expanded, false);
+      assert.equal(foldBlock(block, "toggle", false), "Expanded block");
+      assert.equal(block.expanded, true);
+    });
+
+    test("an assistant message folds its thinking, remembering the state it set", () => {
+      const states = [];
+      const message = {
+        render: () => ["thinking"],
+        setHideThinkingBlock: (hidden) => states.push(hidden),
+      };
+      assert.equal(foldBlock(message, "open", true), "Thinking shown");
+      assert.equal(foldBlock(message, "close", false), "Thinking hidden");
+      assert.equal(
+        foldBlock(message, "toggle", true),
+        "Thinking shown",
+        "the reader's own last state wins over Pi's setting",
+      );
+      assert.deepEqual(states, [false, true, false]);
+    });
+
+    test("a block that folds nothing answers null", () => {
+      assert.equal(foldBlock(text(["a"]), "toggle", false), null);
+      assert.equal(foldBlock(undefined, "toggle", false), null);
+    });
+
+    test("plain drops CSI colors, OSC links and APC markers, and the right padding", () => {
+      assert.equal(plain("\x1b[38;5;2mgreen\x1b[0m  "), "green");
+      assert.equal(
+        plain("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"),
+        "link",
+      );
+      assert.equal(plain("\x1b_apc\x1b\\text"), "text");
+    });
   });
 
-  test("rows keep their message and chat child; spacers join the message before them", () => {
-    const chat = container([
-      userBlock(["you said"]),
-      text([""]),
-      text(["answer", "more"]),
-    ]);
-    const transcript = readChat(chat, 80);
-    assert.deepEqual(transcript.lines, ["you said", "", "answer", "more"]);
-    assert.deepEqual(transcript.meta, [0, 0, 1, 1]);
-    assert.deepEqual(transcript.user, [true, false]);
-    assert.deepEqual(transcript.child, [0, 1, 2, 2]);
-  });
+  describe("paint", () => {
+    /**
+     * One painted row.
+     *
+     * @param text - Row text.
+     * @param cursorCol - Cursor column, or undefined for none.
+     * @param width - Row width.
+     */
+    const paint = (text, cursorCol, width, matches = []) =>
+      paintRows(
+        {
+          top: 0,
+          total: 1,
+          rows: [
+            {
+              row: 0,
+              text,
+              matches,
+              ...(cursorCol === undefined ? {} : { cursorCol }),
+            },
+          ],
+        },
+        width,
+        1,
+        MARK_STYLE,
+      )[0];
 
-  test("blank rows join the message before them", () => {
-    const chat = container([userBlock(["a"]), text(["", ""]), text(["b"])]);
-    const transcript = readChat(chat, 80);
-    assert.deepEqual(transcript.lines, ["a", "", "", "b"]);
-    assert.deepEqual(transcript.meta, [0, 0, 0, 1]);
-  });
+    test("the cursor cell is marked and the row is padded to the width", () => {
+      assert.equal(paint("abc", 1, 5), "a[b]c  ");
+      assert.equal(paint("abc", 0, 3), "[a]bc");
+    });
 
-  test("rows keep the chat's own styled line beside the plain text", () => {
-    const chat = container([{ render: () => ["\x1b[31mred\x1b[0m  "] }]);
-    const transcript = readChat(chat, 10);
-    assert.deepEqual(transcript.lines, ["red"]);
-    assert.deepEqual(transcript.styled, ["\x1b[31mred\x1b[0m  "]);
-  });
+    test("a cursor on the end of the row draws a marked space", () => {
+      assert.equal(paint("abc", 3, 5), "abc[ ] ");
+      assert.equal(paint("", 0, 2), "[ ] ");
+    });
 
-  test("a tool block opens, closes and toggles its own output", () => {
-    const block = expandable(["x"], false);
-    assert.equal(foldBlock(block, "open", false), "Expanded block");
-    assert.equal(block.expanded, true);
-    assert.equal(foldBlock(block, "close", false), "Collapsed block");
-    assert.equal(block.expanded, false);
-    assert.equal(foldBlock(block, "toggle", false), "Expanded block");
-    assert.equal(block.expanded, true);
-  });
+    test("pi-tui widths decide the layout, tabs count 3 columns", () => {
+      assert.equal(paint("\tab", undefined, 5), "   ab");
+      assert.equal(paint("漢字", undefined, 4), "漢字");
+      assert.equal(paint("漢字", undefined, 3), "漢 ");
+      assert.equal(paint("abcdef", undefined, 4), "abcd");
+    });
 
-  test("an assistant message folds its thinking, remembering the state it set", () => {
-    const states = [];
-    const message = {
-      render: () => ["thinking"],
-      setHideThinkingBlock: (hidden) => states.push(hidden),
-    };
-    assert.equal(foldBlock(message, "open", true), "Thinking shown");
-    assert.equal(foldBlock(message, "close", false), "Thinking hidden");
-    assert.equal(
-      foldBlock(message, "toggle", true),
-      "Thinking shown",
-      "the reader's own last state wins over Pi's setting",
-    );
-    assert.deepEqual(states, [false, true, false]);
-  });
+    test("a combining mark stays in one cell", () => {
+      const e = "e\u0301";
+      assert.equal(paint(`a${e}b`, 1, 3), `a[${e}]b`);
+    });
 
-  test("a block that folds nothing answers null", () => {
-    assert.equal(foldBlock(text(["a"]), "toggle", false), null);
-    assert.equal(foldBlock(undefined, "toggle", false), null);
-  });
+    test("search matches are marked", () => {
+      assert.equal(
+        paint("a match and match", undefined, 17, [
+          { start: 2, end: 7 },
+          { start: 12, end: 17 },
+        ]),
+        "a <match> and <match>",
+      );
+    });
 
-  test("plain drops CSI colors, OSC links and APC markers, and the right padding", () => {
-    assert.equal(plain("\x1b[38;5;2mgreen\x1b[0m  "), "green");
-    assert.equal(
-      plain("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"),
-      "link",
-    );
-    assert.equal(plain("\x1b_apc\x1b\\text"), "text");
-  });
-});
+    test("a selection is marked, and an empty selected row keeps one cell", () => {
+      const slice = (text, selection) => ({
+        top: 0,
+        total: 1,
+        rows: [{ row: 0, text, selection, matches: [] }],
+      });
+      assert.equal(
+        paintRows(slice("abc", { start: 0, end: 2 }), 3, 1, MARK_STYLE)[0],
+        "{ab}c",
+      );
+      assert.equal(
+        paintRows(
+          slice("", { start: 0, end: 1 }),
+          3,
+          1,
+          MARK_STYLE,
+        )[0].trimEnd(),
+        "{ }",
+        "one cell, not two",
+      );
+    });
 
-/** Styles that mark a run with brackets, so paint tests never pin escape bytes. */
-const MARK_STYLE = {
-  cursor: (text) => `[${text}]`,
-  selection: (text) => `{${text}}`,
-  match: (text) => `<${text}>`,
-};
-
-describe("paint", () => {
-  /**
-   * One painted row.
-   *
-   * @param text - Row text.
-   * @param cursorCol - Cursor column, or undefined for none.
-   * @param width - Row width.
-   */
-  const paint = (text, cursorCol, width, matches = []) =>
-    paintRows(
-      {
+    test("the cursor wins over the selection, which wins over a match", () => {
+      const slice = {
         top: 0,
         total: 1,
         rows: [
           {
             row: 0,
-            text,
-            matches,
-            ...(cursorCol === undefined ? {} : { cursorCol }),
+            text: "abc",
+            cursorCol: 1,
+            selection: { start: 0, end: 3 },
+            matches: [{ start: 0, end: 3 }],
           },
         ],
-      },
-      width,
-      1,
-      MARK_STYLE,
-    )[0];
-
-  test("the cursor cell is marked and the row is padded to the width", () => {
-    assert.equal(paint("abc", 1, 5), "a[b]c  ");
-    assert.equal(paint("abc", 0, 3), "[a]bc");
-  });
-
-  test("a cursor on the end of the row draws a marked space", () => {
-    assert.equal(paint("abc", 3, 5), "abc[ ] ");
-    assert.equal(paint("", 0, 2), "[ ] ");
-  });
-
-  test("pi-tui widths decide the layout, tabs count 3 columns", () => {
-    assert.equal(paint("\tab", undefined, 5), "   ab");
-    assert.equal(paint("漢字", undefined, 4), "漢字");
-    assert.equal(paint("漢字", undefined, 3), "漢 ");
-    assert.equal(paint("abcdef", undefined, 4), "abcd");
-  });
-
-  test("a combining mark stays in one cell", () => {
-    const e = "e\u0301";
-    assert.equal(paint(`a${e}b`, 1, 3), `a[${e}]b`);
-  });
-
-  test("search matches are marked", () => {
-    assert.equal(
-      paint("a match and match", undefined, 17, [
-        { start: 2, end: 7 },
-        { start: 12, end: 17 },
-      ]),
-      "a <match> and <match>",
-    );
-  });
-
-  test("a selection is marked, and an empty selected row keeps one cell", () => {
-    const slice = (text, selection) => ({
-      top: 0,
-      total: 1,
-      rows: [{ row: 0, text, selection, matches: [] }],
+      };
+      assert.equal(paintRows(slice, 3, 1, MARK_STYLE)[0], "{a}[b]{c}");
     });
-    assert.equal(
-      paintRows(slice("abc", { start: 0, end: 2 }), 3, 1, MARK_STYLE)[0],
-      "{ab}c",
-    );
-    assert.equal(
-      paintRows(slice("", { start: 0, end: 1 }), 3, 1, MARK_STYLE)[0].trimEnd(),
-      "{ }",
-      "one cell, not two",
-    );
-  });
 
-  test("the cursor wins over the selection, which wins over a match", () => {
-    const slice = {
-      top: 0,
-      total: 1,
-      rows: [
-        {
-          row: 0,
-          text: "abc",
-          cursorCol: 1,
-          selection: { start: 0, end: 3 },
-          matches: [{ start: 0, end: 3 }],
-        },
-      ],
-    };
-    assert.equal(paintRows(slice, 3, 1, MARK_STYLE)[0], "{a}[b]{c}");
-  });
-
-  test("a styled row keeps the chat's colors and carries the mark", () => {
-    const slice = {
-      top: 0,
-      total: 1,
-      rows: [
-        {
-          row: 0,
-          text: "red",
-          styled: "\x1b[31mred\x1b[0m",
-          cursorCol: 1,
-          matches: [],
-        },
-      ],
-    };
-    const painted = paintRows(slice, 3, 1, MARK_STYLE)[0];
-    assert.match(painted, /\x1b\[31m/, "the chat's color is still there");
-    assert.equal(painted.replace(/\x1b\[[0-9;]*m/g, "").trimEnd(), "r[e]d");
-  });
-
-  test("a match on a styled row is marked inside the colors", () => {
-    const slice = {
-      top: 0,
-      total: 1,
-      rows: [
-        {
-          row: 0,
-          text: "red",
-          styled: "\x1b[31mred\x1b[0m",
-          matches: [{ start: 0, end: 3 }],
-        },
-      ],
-    };
-    const painted = paintRows(slice, 3, 1, MARK_STYLE)[0];
-    assert.equal(painted.replace(/\x1b\[[0-9;]*m/g, "").trimEnd(), "<red>");
-  });
-
-  test("blank rows fill the height", () => {
-    assert.deepEqual(
-      paintRows({ top: 0, total: 0, rows: [] }, 3, 2, MARK_STYLE),
-      ["   ", "   "],
-    );
-  });
-});
-
-describe("region", () => {
-  const terminal = { rows: 24, columns: 80 };
-
-  test("a chat box inside the terminal becomes the overlay margins", () => {
-    assert.deepEqual(
-      regionFromRect(
-        { x: 2, y: 3, width: 40, height: 10 },
-        { rows: 24, columns: 80 },
-      ),
-      { top: 3, left: 2, right: 38, bottom: 11, rows: 10, columns: 40 },
-    );
-  });
-
-  test("a missing or impossible box means the whole terminal", () => {
-    assert.equal(regionFromRect(undefined, terminal).rows, 24);
-    assert.equal(
-      regionFromRect({ x: 70, y: 0, width: 40, height: 5 }, terminal).rows,
-      24,
-      "a box that leaves the terminal",
-    );
-    assert.equal(
-      regionFromRect({ x: 0, y: 0, width: 0, height: 5 }, terminal).rows,
-      24,
-      "an empty box",
-    );
-  });
-
-  test("the scroll view's box is found wherever the layout puts it", () => {
-    const scrollView = { id: "sv" };
-    const layout = {
-      root: {
-        rect: { x: 0, y: 0, width: 80, height: 24 },
-        children: [{ rect: { x: 0, y: 1, width: 60, height: 10 }, scrollView }],
-      },
-    };
-    assert.deepEqual(findScrollRect(layout, scrollView), {
-      x: 0,
-      y: 1,
-      width: 60,
-      height: 10,
+    test("a styled row keeps the chat's colors and carries the mark", () => {
+      const slice = {
+        top: 0,
+        total: 1,
+        rows: [
+          {
+            row: 0,
+            text: "red",
+            styled: "\x1b[31mred\x1b[0m",
+            cursorCol: 1,
+            matches: [],
+          },
+        ],
+      };
+      const painted = paintRows(slice, 3, 1, MARK_STYLE)[0];
+      assert.match(painted, /\x1b\[31m/, "the chat's color is still there");
+      assert.equal(painted.replace(/\x1b\[[0-9;]*m/g, "").trimEnd(), "r[e]d");
     });
-    assert.equal(findScrollRect(layout, { id: "other" }), undefined);
-  });
 
-  test("the region is written into the overlay options in place, once", () => {
-    const options = {
-      anchor: "top-left",
-      width: "100%",
-      maxHeight: "100%",
-      margin: {},
-    };
-    const region = regionFromRect(
-      { x: 1, y: 2, width: 10, height: 5 },
-      { rows: 24, columns: 20 },
-    );
-    assert.equal(applyMargin(options, region), true);
-    assert.deepEqual(options, {
-      anchor: "top-left",
-      width: 10,
-      maxHeight: 5,
-      margin: { top: 2, right: 9, bottom: 17, left: 1 },
+    test("a match on a styled row is marked inside the colors", () => {
+      const slice = {
+        top: 0,
+        total: 1,
+        rows: [
+          {
+            row: 0,
+            text: "red",
+            styled: "\x1b[31mred\x1b[0m",
+            matches: [{ start: 0, end: 3 }],
+          },
+        ],
+      };
+      const painted = paintRows(slice, 3, 1, MARK_STYLE)[0];
+      assert.equal(painted.replace(/\x1b\[[0-9;]*m/g, "").trimEnd(), "<red>");
     });
-    assert.equal(
-      applyMargin(options, region),
-      false,
-      "the same region changes nothing",
-    );
+
+    test("blank rows fill the height", () => {
+      assert.deepEqual(
+        paintRows({ top: 0, total: 0, rows: [] }, 3, 2, MARK_STYLE),
+        ["   ", "   "],
+      );
+    });
   });
 
-  test("chatRegion reads the scroll view's box through the layout", () => {
-    const scrollView = { id: "sv" };
-    const tui = {
-      terminal: { rows: 20, columns: 60 },
-      getPrimaryScrollView: () => scrollView,
-      currentLayout: {
+  describe("region", () => {
+    const terminal = { rows: 24, columns: 80 };
+
+    test("a chat box inside the terminal becomes the overlay margins", () => {
+      assert.deepEqual(
+        regionFromRect(
+          { x: 2, y: 3, width: 40, height: 10 },
+          { rows: 24, columns: 80 },
+        ),
+        { top: 3, left: 2, right: 38, bottom: 11, rows: 10, columns: 40 },
+      );
+    });
+
+    test("a missing or impossible box means the whole terminal", () => {
+      assert.equal(regionFromRect(undefined, terminal).rows, 24);
+      assert.equal(
+        regionFromRect({ x: 70, y: 0, width: 40, height: 5 }, terminal).rows,
+        24,
+        "a box that leaves the terminal",
+      );
+      assert.equal(
+        regionFromRect({ x: 0, y: 0, width: 0, height: 5 }, terminal).rows,
+        24,
+        "an empty box",
+      );
+    });
+
+    test("the scroll view's box is found wherever the layout puts it", () => {
+      const scrollView = { id: "sv" };
+      const layout = {
         root: {
+          rect: { x: 0, y: 0, width: 80, height: 24 },
           children: [
-            { rect: { x: 0, y: 2, width: 40, height: 8 }, scrollView },
+            { rect: { x: 0, y: 1, width: 60, height: 10 }, scrollView },
           ],
         },
-      },
-    };
-    assert.deepEqual(chatRegion(tui), {
-      top: 2,
-      left: 0,
-      right: 20,
-      bottom: 10,
-      rows: 8,
-      columns: 40,
-    });
-    assert.equal(
-      chatRegion({ terminal: { rows: 20, columns: 60 } }).rows,
-      20,
-      "without a layout the whole terminal is used",
-    );
-  });
-});
-
-describe("view", () => {
-  const block = (rendered) => ({ render: () => rendered });
-
-  /** One macrotask, enough for a resolved clipboard or opener promise. */
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-  /** Rows without the attribute resets the painter adds after each mark. */
-  const text = (rows) => rows.map((row) => row.replace(/\x1b\[0m/g, ""));
-
-  /**
-   * Mount the overlay on a fake chat.
-   *
-   * @param children - Chat blocks, each a `render()` function or several.
-   * @param overrides - Dependencies to replace, such as the clipboard.
-   */
-  function mount(children, overrides = {}) {
-    const several =
-      Array.isArray(children) &&
-      !children.every((child) => typeof child === "string");
-    const blocks = several ? children : [block(children)];
-    const chat = { render: () => [], children: blocks };
-    const closed = [];
-    const view = new SurfView({
-      rows: () => 4,
-      columns: () => 20,
-      chat: () => chat,
-      keymap,
-      normalize: (data) => normalizeKey(data, KEY_OPTIONS),
-      copy: async () => {},
-      open: async () => {},
-      fold: () => null,
-      notify: () => {},
-      style: MARK_STYLE,
-      requestRender: () => {},
-      close: () => closed.push(true),
-      ...overrides,
-    });
-    return { view, chat, closed };
-  }
-
-  test("renders the chat rows with the cursor on the last line", () => {
-    const { view } = mount(["one", "two"]);
-    const rows = view.render(20);
-    assert.equal(rows.length, 4, "the overlay fills the terminal");
-    assert.match(
-      text(rows)[1],
-      /^\[t\]wo/,
-      "the cursor starts on the last row",
-    );
-    assert.equal(rows[2].trim(), "");
-  });
-
-  test("actions move the cursor and close the overlay", () => {
-    const { view, closed } = mount(["one", "two"]);
-    view.perform("up");
-    assert.match(text(view.render(20))[0], /^\[o\]ne/);
-    view.perform("close");
-    assert.equal(closed.length, 1);
-  });
-
-  test("q leaves the reader and i leaves it asking for INSERT", () => {
-    const closed = [];
-    const { view } = mount(["one"], {
-      close: (insert) => closed.push(insert),
-    });
-    view.perform("close");
-    view.perform("closeInsert");
-    assert.deepEqual(closed, [false, true]);
-  });
-
-  test("yank copies the selection through the clipboard", async () => {
-    const copied = [];
-    const { view } = mount(["alpha"], {
-      copy: async (text) => copied.push(text),
-    });
-    view.perform("select");
-    view.perform("right");
-    view.perform("right");
-    view.perform("yank");
-    await tick();
-    assert.deepEqual(copied, ["alp"]);
-  });
-
-  test("a failing clipboard write is reported instead of thrown", async () => {
-    const notices = [];
-    const { view } = mount(["alpha"], {
-      copy: async () => {
-        throw new Error("no clipboard");
-      },
-      notify: (text, level) => notices.push([text, level]),
-    });
-    view.perform("yankLine");
-    await tick();
-    assert.deepEqual(notices, [["Copy failed: no clipboard", "error"]]);
-  });
-
-  test("openUrl hands the URL to the opener, and a failure is reported", async () => {
-    const opened = [];
-    const notices = [];
-    const { view } = mount(["https://example.com/x"], {
-      open: async (target) => opened.push(target),
-      notify: (text, level) => notices.push([text, level]),
-    });
-    view.perform("openUrl");
-    await tick();
-    assert.deepEqual(opened, [
-      { type: "open-url", url: "https://example.com/x" },
-    ]);
-    assert.deepEqual(notices, []);
-
-    const failing = mount(["https://example.com/x"], {
-      open: async () => {
-        throw new Error("no browser");
-      },
-      notify: (text, level) => notices.push([text, level]),
-    });
-    failing.view.perform("openUrl");
-    await tick();
-    assert.deepEqual(notices, [["Open failed: no browser", "error"]]);
-  });
-
-  test("an action with no target warns instead of doing nothing", () => {
-    const notices = [];
-    const { view } = mount(["nothing here"], {
-      notify: (text, level) => notices.push([text, level]),
-    });
-    view.perform("yankCode");
-    assert.deepEqual(notices, [["No code block", "warning"]]);
-  });
-
-  test("folding keeps the cursor on the folded block's first row", () => {
-    let expanded = false;
-    const target = {
-      render: () => (expanded ? ["b1", "b2", "b3"] : ["b1", "b2"]),
-    };
-    const notices = [];
-    const { view } = mount([block(["a1", "a2"]), target], {
-      fold: (child, mode) => {
-        if (child !== 1) return null;
-        expanded = mode !== "close";
-        return expanded ? "Expanded block" : "Collapsed block";
-      },
-      notify: (text, level) => notices.push([text, level]),
-    });
-    view.render(20);
-    view.perform("toggleFold");
-    const rows = view.render(20);
-    assert.deepEqual(notices, [["Expanded block", "info"]]);
-    assert.match(
-      text(rows).join("\n"),
-      /\[b\]1/,
-      "the cursor sits on the block's first row",
-    );
-  });
-
-  test("a row that folds nothing says nothing", () => {
-    const notices = [];
-    const { view } = mount(["a", "b"], {
-      fold: () => null,
-      notify: (text, level) => notices.push([text, level]),
-    });
-    view.perform("toggleFold");
-    assert.deepEqual(notices, []);
-  });
-
-  test("typing shows the search prompt on the last row and keeps its tail", () => {
-    const { view } = mount(["one", "two", "one"]);
-    view.perform("search");
-    view.handleInput("o");
-    const rows = view.render(20);
-    assert.equal(
-      rows.length,
-      4,
-      "the transcript and the prompt share the screen",
-    );
-    assert.match(text(rows)[3], /^\/o\[ \]/);
-
-    view.handleInput("123456789012345678901");
-    const long = text(view.render(20))[3];
-    assert.doesNotMatch(
-      long,
-      /^\//,
-      "a long query drops its head, not its end",
-    );
-    assert.match(
-      long,
-      /901\[ \]$/,
-      "the end of the query stays beside the cursor",
-    );
-  });
-
-  test("the wheel scrolls the reader and the next frame shows the new top", () => {
-    const { view } = mount(["a", "b", "c", "d", "e", "f"]);
-    assert.match(view.render(20)[0], /^c/, "starts at the end of the chat");
-    view.handleMouse({ type: "wheel", wheelDelta: -2 });
-    assert.match(view.render(20)[0], /^a/, "two rows up");
-  });
-});
-
-describe("prompt entry", () => {
-  const VIM_EDITOR = Symbol.for("pi-vim-editor");
-
-  /**
-   * A prompt editor with the vim status published on it.
-   *
-   * @param status - What `pi-vim-editor` reports, or undefined for a plain editor.
-   * @param jumpMode - Pi's pending character jump.
-   */
-  function editor(status, jumpMode = null) {
-    const keys = [];
-    const result = {
-      keys,
-      jumpMode,
-      handleInput: (data) => keys.push(data),
-    };
-    if (status !== undefined) {
-      Object.defineProperty(result, VIM_EDITOR, {
-        value: { version: 1, status: () => status },
-      });
-    }
-    return result;
-  }
-
-  /** An editor slot holding `build`, with the factory it ends up with. */
-  function slot(build) {
-    let factory = () => build;
-    const ui = {
-      getEditorComponent: () => factory,
-      setEditorComponent: (next) => {
-        factory = next;
-      },
-    };
-    return {
-      ui,
-      build: () => factory({}, {}, {}),
-      factory: () => factory,
-    };
-  }
-
-  const normal = { mode: "normal", pending: "", label: "NORMAL" };
-
-  test("Esc leaves the prompt only from NORMAL with nothing pending", () => {
-    const at = editor(normal);
-    assert.equal(entersReader("\x1b", at, "escape"), true);
-    assert.equal(
-      entersReader("\x1b", editor({ mode: "insert", pending: "" }), "escape"),
-      false,
-      "insert keeps Esc",
-    );
-    assert.equal(
-      entersReader("\x1b", editor({ mode: "normal", pending: "g" }), "escape"),
-      false,
-      "a half-typed command keeps Esc",
-    );
-    assert.equal(
-      entersReader("\x1b", editor({ mode: "visual", pending: "" }), "escape"),
-      false,
-      "visual mode keeps Esc",
-    );
-    assert.equal(entersReader("\x1b", editor(undefined), "escape"), false);
-    assert.equal(
-      entersReader("\x1b", editor(normal, { pending: true }), "escape"),
-      false,
-      "Pi's character jump keeps Esc",
-    );
-  });
-
-  test("a configured key is matched instead of Escape", () => {
-    const at = editor(normal);
-    assert.equal(entersReader("\x05", at, "ctrl+e"), true);
-    assert.equal(entersReader("\x05", at, "escape"), false);
-  });
-
-  test("the wrapper opens the reader once and forwards every other key", () => {
-    const at = editor(normal);
-    const { ui, build, factory } = slot(at);
-    let entered = 0;
-    installPromptEntry(ui, "escape", () => {
-      entered += 1;
-    });
-    assert.notEqual(factory(), undefined, "the slot is replaced by a wrapper");
-    const wrapped = build();
-    assert.equal(wrapped, at, "the same editor instance is wrapped");
-    wrapped.handleInput("\x1b");
-    assert.equal(entered, 1);
-    assert.deepEqual(at.keys, [], "the editor does not see the key");
-    wrapped.handleInput("j");
-    assert.deepEqual(at.keys, ["j"], "other keys still reach the editor");
-  });
-
-  test("installing twice wraps once", () => {
-    const at = editor(normal);
-    const { ui, build } = slot(at);
-    let entered = 0;
-    installPromptEntry(ui, "escape", () => {
-      entered += 1;
-    });
-    installPromptEntry(ui, "escape", () => {
-      entered += 1;
-    });
-    build().handleInput("\x1b");
-    assert.equal(entered, 1);
-    assert.deepEqual(at.keys, []);
-  });
-
-  test("enterInsert asks a modal prompt for INSERT, and only when needed", () => {
-    const status = { mode: "normal", pending: "" };
-    const modal = editor(status);
-    const modalSlot = slot(modal);
-    installPromptEntry(modalSlot.ui, "escape", () => {});
-    modalSlot.build();
-    enterInsert();
-    assert.deepEqual(modal.keys, ["i"], "NORMAL gets its own insert key");
-    modal.keys.length = 0;
-    status.mode = "insert";
-    enterInsert();
-    assert.deepEqual(modal.keys, [], "INSERT needs no key");
-
-    const plain = editor(undefined);
-    const plainSlot = slot(plain);
-    installPromptEntry(plainSlot.ui, "escape", () => {});
-    plainSlot.build();
-    enterInsert();
-    assert.deepEqual(plain.keys, [], "a plain editor is always typing");
-  });
-
-  test("a slot without editor support, or a plain editor, is left alone", () => {
-    const plain = editor(undefined);
-    const { ui, build } = slot(plain);
-    installPromptEntry(ui, "escape", () => {
-      throw new Error("must not open");
-    });
-    build().handleInput("\x1b");
-    assert.deepEqual(plain.keys, ["\x1b"], "without vim status Esc stays Pi's");
-    assert.doesNotThrow(() => installPromptEntry({}, "escape", () => {}));
-  });
-});
-
-describe("entry", () => {
-  const chat = { render: () => [], children: [{ render: () => ["hello"] }] };
-  const theme = { inverse: (text) => text, bg: (_color, text) => text };
-
-  test("registers the open key and the command, and mounts the reader in a TUI", async () => {
-    const agentDir = mkdtempSync(join(tmpdir(), "vim-surf-"));
-    const previous = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    try {
-      const shortcuts = new Map();
-      const commands = new Map();
-      const listeners = new Map();
-      const on = (event, handler) => {
-        const list = listeners.get(event) ?? [];
-        list.push(handler);
-        listeners.set(event, list);
-        return () => {
-          const current = listeners.get(event) ?? [];
-          const index = current.indexOf(handler);
-          if (index >= 0) current.splice(index, 1);
-        };
       };
-      const watching = () => (listeners.get("message_end") ?? []).length;
-      vimSurf({
-        registerShortcut: (key, options) => shortcuts.set(key, options),
-        registerCommand: (name, options) => commands.set(name, options),
-        on,
+      assert.deepEqual(findScrollRect(layout, scrollView), {
+        x: 0,
+        y: 1,
+        width: 60,
+        height: 10,
       });
-      assert.deepEqual([...shortcuts.keys()], [DEFAULT_OPEN]);
-      assert.equal(
-        (listeners.get("session_start") ?? []).length,
-        1,
-        "the prompt entry installs itself on session start",
+      assert.equal(findScrollRect(layout, { id: "other" }), undefined);
+    });
+
+    test("the region is written into the overlay options in place, once", () => {
+      const options = {
+        anchor: "top-left",
+        width: "100%",
+        maxHeight: "100%",
+        margin: {},
+      };
+      const region = regionFromRect(
+        { x: 1, y: 2, width: 10, height: 5 },
+        { rows: 24, columns: 20 },
       );
-      const command = commands.get("surf");
-      assert.ok(command, "the command exists for hosts without the shortcut");
-
-      // Outside the TUI nothing opens.
-      let mounts = 0;
-      await command.handler("", {
-        mode: "rpc",
-        ui: {
-          custom: () => {
-            mounts += 1;
-            return Promise.resolve(undefined);
-          },
-        },
+      assert.equal(applyMargin(options, region), true);
+      assert.deepEqual(options, {
+        anchor: "top-left",
+        width: 10,
+        maxHeight: 5,
+        margin: { top: 2, right: 9, bottom: 17, left: 1 },
       });
-      assert.equal(mounts, 0);
+      assert.equal(
+        applyMargin(options, region),
+        false,
+        "the same region changes nothing",
+      );
+    });
 
-      // In the TUI the overlay mounts over the chat only, paints it and closes.
-      let component;
-      let finish;
-      let options;
-      const scrollView = { child: chat };
+    test("chatRegion reads the scroll view's box through the layout", () => {
+      const scrollView = { id: "sv" };
       const tui = {
-        terminal: { rows: 6, columns: 30 },
-        requestRender: () => {},
+        terminal: { rows: 20, columns: 60 },
         getPrimaryScrollView: () => scrollView,
         currentLayout: {
           root: {
             children: [
-              { rect: { x: 0, y: 1, width: 30, height: 4 }, scrollView },
+              { rect: { x: 0, y: 2, width: 40, height: 8 }, scrollView },
             ],
           },
         },
       };
-      const opening = command.handler("", {
-        mode: "tui",
-        cwd: agentDir,
-        ui: {
-          custom: (factory, overlay) => {
-            options = overlay;
-            const mounted = new Promise((resolve) => {
-              finish = resolve;
-            });
-            component = factory(tui, theme, {}, finish);
-            return mounted;
-          },
-          notify: () => {},
-        },
+      assert.deepEqual(chatRegion(tui), {
+        top: 2,
+        left: 0,
+        right: 20,
+        bottom: 10,
+        rows: 8,
+        columns: 40,
       });
-      assert.ok(
-        component instanceof SurfView,
-        "the overlay component is mounted",
+      assert.equal(
+        chatRegion({ terminal: { rows: 20, columns: 60 } }).rows,
+        20,
+        "without a layout the whole terminal is used",
       );
-      assert.equal(watching(), 1, "live output is watched while open");
-      assert.deepEqual(
-        { overlay: options.overlay, ...options.overlayOptions },
-        {
-          overlay: true,
-          anchor: "top-left",
-          width: 30,
-          maxHeight: 4,
-          margin: { top: 1, right: 0, bottom: 1, left: 0 },
-        },
-        "the overlay covers the chat, not the prompt or the status line",
-      );
-      assert.equal(component.render(30).length, 4, "one row per chat row");
-      component.perform("close");
-      await opening;
-      assert.equal(watching(), 0, "closing releases the listener");
-    } finally {
-      if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-      else process.env.PI_CODING_AGENT_DIR = previous;
-      rmSync(agentDir, { recursive: true, force: true });
+    });
+  });
+
+  describe("view", () => {
+    const block = (rendered) => ({ render: () => rendered });
+
+    /** One macrotask, enough for a resolved clipboard or opener promise. */
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    /** Rows without the attribute resets the painter adds after each mark. */
+    const text = (rows) => rows.map((row) => row.replace(/\x1b\[0m/g, ""));
+
+    /**
+     * Mount the overlay on a fake chat.
+     *
+     * @param children - Chat blocks, each a `render()` function or several.
+     * @param overrides - Dependencies to replace, such as the clipboard.
+     */
+    function mount(children, overrides = {}) {
+      const several =
+        Array.isArray(children) &&
+        !children.every((child) => typeof child === "string");
+      const blocks = several ? children : [block(children)];
+      const chat = { render: () => [], children: blocks };
+      const closed = [];
+      const view = new SurfView({
+        rows: () => 4,
+        columns: () => 20,
+        chat: () => chat,
+        keymap,
+        normalize: (data) => normalizeKey(data, KEY_OPTIONS),
+        copy: async () => {},
+        open: async () => {},
+        fold: () => null,
+        notify: () => {},
+        style: MARK_STYLE,
+        requestRender: () => {},
+        close: () => closed.push(true),
+        ...overrides,
+      });
+      return { view, chat, closed };
     }
+
+    test("renders the chat rows with the cursor on the last line", () => {
+      const { view } = mount(["one", "two"]);
+      const rows = view.render(20);
+      assert.equal(rows.length, 4, "the overlay fills the terminal");
+      assert.match(
+        text(rows)[1],
+        /^\[t\]wo/,
+        "the cursor starts on the last row",
+      );
+      assert.equal(rows[2].trim(), "");
+    });
+
+    test("actions move the cursor and close the overlay", () => {
+      const { view, closed } = mount(["one", "two"]);
+      view.perform("up");
+      assert.match(text(view.render(20))[0], /^\[o\]ne/);
+      view.perform("close");
+      assert.equal(closed.length, 1);
+    });
+
+    test("q leaves the reader and i leaves it asking for INSERT", () => {
+      const closed = [];
+      const { view } = mount(["one"], {
+        close: (insert) => closed.push(insert),
+      });
+      view.perform("close");
+      view.perform("closeInsert");
+      assert.deepEqual(closed, [false, true]);
+    });
+
+    test("yank copies the selection through the clipboard", async () => {
+      const copied = [];
+      const { view } = mount(["alpha"], {
+        copy: async (text) => copied.push(text),
+      });
+      view.perform("select");
+      view.perform("right");
+      view.perform("right");
+      view.perform("yank");
+      await tick();
+      assert.deepEqual(copied, ["alp"]);
+    });
+
+    test("a failing clipboard write is reported instead of thrown", async () => {
+      const notices = [];
+      const { view } = mount(["alpha"], {
+        copy: async () => {
+          throw new Error("no clipboard");
+        },
+        notify: (text, level) => notices.push([text, level]),
+      });
+      view.perform("yankLine");
+      await tick();
+      assert.deepEqual(notices, [["Copy failed: no clipboard", "error"]]);
+    });
+
+    test("openUrl hands the URL to the opener, and a failure is reported", async () => {
+      const opened = [];
+      const notices = [];
+      const { view } = mount(["https://example.com/x"], {
+        open: async (target) => opened.push(target),
+        notify: (text, level) => notices.push([text, level]),
+      });
+      view.perform("openUrl");
+      await tick();
+      assert.deepEqual(opened, [
+        { type: "open-url", url: "https://example.com/x" },
+      ]);
+      assert.deepEqual(notices, []);
+
+      const failing = mount(["https://example.com/x"], {
+        open: async () => {
+          throw new Error("no browser");
+        },
+        notify: (text, level) => notices.push([text, level]),
+      });
+      failing.view.perform("openUrl");
+      await tick();
+      assert.deepEqual(notices, [["Open failed: no browser", "error"]]);
+    });
+
+    test("an action with no target warns instead of doing nothing", () => {
+      const notices = [];
+      const { view } = mount(["nothing here"], {
+        notify: (text, level) => notices.push([text, level]),
+      });
+      view.perform("yankCode");
+      assert.deepEqual(notices, [["No code block", "warning"]]);
+    });
+
+    test("folding keeps the cursor on the folded block's first row", () => {
+      let expanded = false;
+      const target = {
+        render: () => (expanded ? ["b1", "b2", "b3"] : ["b1", "b2"]),
+      };
+      const notices = [];
+      const { view } = mount([block(["a1", "a2"]), target], {
+        fold: (child, mode) => {
+          if (child !== 1) return null;
+          expanded = mode !== "close";
+          return expanded ? "Expanded block" : "Collapsed block";
+        },
+        notify: (text, level) => notices.push([text, level]),
+      });
+      view.render(20);
+      view.perform("toggleFold");
+      const rows = view.render(20);
+      assert.deepEqual(notices, [["Expanded block", "info"]]);
+      assert.match(
+        text(rows).join("\n"),
+        /\[b\]1/,
+        "the cursor sits on the block's first row",
+      );
+    });
+
+    test("a row that folds nothing says nothing", () => {
+      const notices = [];
+      const { view } = mount(["a", "b"], {
+        fold: () => null,
+        notify: (text, level) => notices.push([text, level]),
+      });
+      view.perform("toggleFold");
+      assert.deepEqual(notices, []);
+    });
+
+    test("typing shows the search prompt on the last row and keeps its tail", () => {
+      const { view } = mount(["one", "two", "one"]);
+      view.perform("search");
+      view.handleInput("o");
+      const rows = view.render(20);
+      assert.equal(
+        rows.length,
+        4,
+        "the transcript and the prompt share the screen",
+      );
+      assert.match(text(rows)[3], /^\/o\[ \]/);
+
+      view.handleInput("123456789012345678901");
+      const long = text(view.render(20))[3];
+      assert.doesNotMatch(
+        long,
+        /^\//,
+        "a long query drops its head, not its end",
+      );
+      assert.match(
+        long,
+        /901\[ \]$/,
+        "the end of the query stays beside the cursor",
+      );
+    });
+
+    test("the wheel scrolls the reader and the next frame shows the new top", () => {
+      const { view } = mount(["a", "b", "c", "d", "e", "f"]);
+      assert.match(view.render(20)[0], /^c/, "starts at the end of the chat");
+      view.handleMouse({ type: "wheel", wheelDelta: -2 });
+      assert.match(view.render(20)[0], /^a/, "two rows up");
+    });
+  });
+
+  describe("prompt entry", () => {
+    const VIM_EDITOR = Symbol.for("pi-vim-editor");
+
+    /**
+     * A prompt editor with the vim status published on it.
+     *
+     * @param status - What `pi-vim-editor` reports, or undefined for a plain editor.
+     * @param jumpMode - Pi's pending character jump.
+     */
+    function editor(status, jumpMode = null) {
+      const keys = [];
+      const result = {
+        keys,
+        jumpMode,
+        handleInput: (data) => keys.push(data),
+      };
+      if (status !== undefined) {
+        Object.defineProperty(result, VIM_EDITOR, {
+          value: { version: 1, status: () => status },
+        });
+      }
+      return result;
+    }
+
+    /** An editor slot holding `build`, with the factory it ends up with. */
+    function slot(build) {
+      let factory = () => build;
+      const ui = {
+        getEditorComponent: () => factory,
+        setEditorComponent: (next) => {
+          factory = next;
+        },
+      };
+      return {
+        ui,
+        build: () => factory({}, {}, {}),
+        factory: () => factory,
+      };
+    }
+
+    const normal = { mode: "normal", pending: "", label: "NORMAL" };
+
+    test("Esc leaves the prompt only from NORMAL with nothing pending", () => {
+      const at = editor(normal);
+      assert.equal(entersReader("\x1b", at, "escape"), true);
+      assert.equal(
+        entersReader("\x1b", editor({ mode: "insert", pending: "" }), "escape"),
+        false,
+        "insert keeps Esc",
+      );
+      assert.equal(
+        entersReader(
+          "\x1b",
+          editor({ mode: "normal", pending: "g" }),
+          "escape",
+        ),
+        false,
+        "a half-typed command keeps Esc",
+      );
+      assert.equal(
+        entersReader("\x1b", editor({ mode: "visual", pending: "" }), "escape"),
+        false,
+        "visual mode keeps Esc",
+      );
+      assert.equal(entersReader("\x1b", editor(undefined), "escape"), false);
+      assert.equal(
+        entersReader("\x1b", editor(normal, { pending: true }), "escape"),
+        false,
+        "Pi's character jump keeps Esc",
+      );
+    });
+
+    test("a configured key is matched instead of Escape", () => {
+      const at = editor(normal);
+      assert.equal(entersReader("\x05", at, "ctrl+e"), true);
+      assert.equal(entersReader("\x05", at, "escape"), false);
+    });
+
+    test("the wrapper opens the reader once and forwards every other key", () => {
+      const at = editor(normal);
+      const { ui, build, factory } = slot(at);
+      let entered = 0;
+      installPromptEntry(ui, "escape", () => {
+        entered += 1;
+      });
+      assert.notEqual(
+        factory(),
+        undefined,
+        "the slot is replaced by a wrapper",
+      );
+      const wrapped = build();
+      assert.equal(wrapped, at, "the same editor instance is wrapped");
+      wrapped.handleInput("\x1b");
+      assert.equal(entered, 1);
+      assert.deepEqual(at.keys, [], "the editor does not see the key");
+      wrapped.handleInput("j");
+      assert.deepEqual(at.keys, ["j"], "other keys still reach the editor");
+    });
+
+    test("installing twice wraps once", () => {
+      const at = editor(normal);
+      const { ui, build } = slot(at);
+      let entered = 0;
+      installPromptEntry(ui, "escape", () => {
+        entered += 1;
+      });
+      installPromptEntry(ui, "escape", () => {
+        entered += 1;
+      });
+      build().handleInput("\x1b");
+      assert.equal(entered, 1);
+      assert.deepEqual(at.keys, []);
+    });
+
+    test("enterInsert asks a modal prompt for INSERT, and only when needed", () => {
+      const status = { mode: "normal", pending: "" };
+      const modal = editor(status);
+      const modalSlot = slot(modal);
+      installPromptEntry(modalSlot.ui, "escape", () => {});
+      modalSlot.build();
+      enterInsert();
+      assert.deepEqual(modal.keys, ["i"], "NORMAL gets its own insert key");
+      modal.keys.length = 0;
+      status.mode = "insert";
+      enterInsert();
+      assert.deepEqual(modal.keys, [], "INSERT needs no key");
+
+      const plain = editor(undefined);
+      const plainSlot = slot(plain);
+      installPromptEntry(plainSlot.ui, "escape", () => {});
+      plainSlot.build();
+      enterInsert();
+      assert.deepEqual(plain.keys, [], "a plain editor is always typing");
+    });
+
+    test("a slot without editor support, or a plain editor, is left alone", () => {
+      const plain = editor(undefined);
+      const { ui, build } = slot(plain);
+      installPromptEntry(ui, "escape", () => {
+        throw new Error("must not open");
+      });
+      build().handleInput("\x1b");
+      assert.deepEqual(
+        plain.keys,
+        ["\x1b"],
+        "without vim status Esc stays Pi's",
+      );
+      assert.doesNotThrow(() => installPromptEntry({}, "escape", () => {}));
+    });
+  });
+
+  describe("entry", () => {
+    const chat = { render: () => [], children: [{ render: () => ["hello"] }] };
+    const theme = { inverse: (text) => text, bg: (_color, text) => text };
+
+    test("registers the open key and the command, and mounts the reader in a TUI", async () => {
+      const agentDir = mkdtempSync(join(tmpdir(), "vim-surf-"));
+      const previous = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      try {
+        const shortcuts = new Map();
+        const commands = new Map();
+        const listeners = new Map();
+        const on = (event, handler) => {
+          const list = listeners.get(event) ?? [];
+          list.push(handler);
+          listeners.set(event, list);
+          return () => {
+            const current = listeners.get(event) ?? [];
+            const index = current.indexOf(handler);
+            if (index >= 0) current.splice(index, 1);
+          };
+        };
+        const watching = () => (listeners.get("message_end") ?? []).length;
+        vimSurf({
+          registerShortcut: (key, options) => shortcuts.set(key, options),
+          registerCommand: (name, options) => commands.set(name, options),
+          on,
+        });
+        assert.deepEqual([...shortcuts.keys()], [DEFAULT_OPEN]);
+        assert.equal(
+          (listeners.get("session_start") ?? []).length,
+          1,
+          "the prompt entry installs itself on session start",
+        );
+        const command = commands.get("surf");
+        assert.ok(command, "the command exists for hosts without the shortcut");
+
+        // Outside the TUI nothing opens.
+        let mounts = 0;
+        await command.handler("", {
+          mode: "rpc",
+          ui: {
+            custom: () => {
+              mounts += 1;
+              return Promise.resolve(undefined);
+            },
+          },
+        });
+        assert.equal(mounts, 0);
+
+        // In the TUI the overlay mounts over the chat only, paints it and closes.
+        let component;
+        let finish;
+        let options;
+        const scrollView = { child: chat };
+        const tui = {
+          terminal: { rows: 6, columns: 30 },
+          requestRender: () => {},
+          getPrimaryScrollView: () => scrollView,
+          currentLayout: {
+            root: {
+              children: [
+                { rect: { x: 0, y: 1, width: 30, height: 4 }, scrollView },
+              ],
+            },
+          },
+        };
+        const opening = command.handler("", {
+          mode: "tui",
+          cwd: agentDir,
+          ui: {
+            custom: (factory, overlay) => {
+              options = overlay;
+              const mounted = new Promise((resolve) => {
+                finish = resolve;
+              });
+              component = factory(tui, theme, {}, finish);
+              return mounted;
+            },
+            notify: () => {},
+          },
+        });
+        assert.ok(
+          component instanceof SurfView,
+          "the overlay component is mounted",
+        );
+        assert.equal(watching(), 1, "live output is watched while open");
+        assert.deepEqual(
+          { overlay: options.overlay, ...options.overlayOptions },
+          {
+            overlay: true,
+            anchor: "top-left",
+            width: 30,
+            maxHeight: 4,
+            margin: { top: 1, right: 0, bottom: 1, left: 0 },
+          },
+          "the overlay covers the chat, not the prompt or the status line",
+        );
+        assert.equal(component.render(30).length, 4, "one row per chat row");
+        component.perform("close");
+        await opening;
+        assert.equal(watching(), 0, "closing releases the listener");
+      } finally {
+        if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = previous;
+        rmSync(agentDir, { recursive: true, force: true });
+      }
+    });
   });
 });
