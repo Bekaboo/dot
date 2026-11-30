@@ -2083,9 +2083,7 @@ function takeCharArgument(state: State, token: string): HandleResult {
     state.cursor,
   );
   if (run.hit === null) {
-    const message =
-      operator === null ? `Character not found: ${char}` : "Nothing to yank";
-    return { state: run.state, effect: { type: "notice", text: message } };
+    return operator === null ? { state: run.state } : nothingToYank(run.state);
   }
   if (operator === null) return { state: move(run.state, run.hit.pos) };
   const forward = FORWARD_CHAR_MOTIONS.has(waiting.kind);
@@ -2558,13 +2556,9 @@ function repeatCharSearch(
     searchStart(state.cursor, search.at, FORWARD_CHAR_MOTIONS.has(kind)),
     search.kind,
   );
-  if (run.hit === null) {
-    return {
-      state: run.state,
-      effect: { type: "notice", text: `Character not found: ${search.char}` },
-    };
-  }
-  return { state: move(run.state, run.hit.pos) };
+  return run.hit === null
+    ? { state: run.state }
+    : { state: move(run.state, run.hit.pos) };
 }
 
 /**

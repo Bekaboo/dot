@@ -1913,17 +1913,21 @@ describe("vim-surf", () => {
       );
     });
 
-    test("a character motion that finds nothing says so and stays put", () => {
+    test("a character motion that finds nothing stays put and says nothing", () => {
       const failed = press(["a-b"], { row: 0, col: 0 }, "f", "z");
-      assert.deepEqual(failed.effect, {
-        type: "notice",
-        text: "Character not found: z",
-      });
+      assert.equal(failed.effect, undefined);
       assert.deepEqual(failed.state.cursor, { row: 0, col: 0 });
       const escaped = press(["a-b"], { row: 0, col: 0 }, "f", "escape");
       assert.equal(escaped.effect, undefined);
       assert.equal(escaped.state.charWaiting, null);
       assert.equal(press(["a-b"], { row: 0, col: 0 }, ";").effect, undefined);
+      const missing = press(["a-b"], { row: 0, col: 1 }, "f", "-", ";");
+      assert.equal(
+        missing.effect,
+        undefined,
+        "and a repeat that misses is quiet",
+      );
+      assert.deepEqual(missing.state.cursor, { row: 0, col: 1 });
     });
 
     test("charRepeat repeats the character search and charRepeatBack takes it the other way", () => {
