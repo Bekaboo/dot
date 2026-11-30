@@ -1268,6 +1268,11 @@ describe("vim-surf", () => {
       assert.equal(keys(withText("abc"), "backspace").searchInput, "ab");
       assert.equal(keys(withText("abc"), "ctrl+h").searchInput, "ab");
       assert.equal(
+        keys(withText("ab"), "space").searchInput,
+        "ab ",
+        "the space key types a space",
+      );
+      assert.equal(
         keys(withText("abc"), "ctrl+a", "delete").searchInput,
         "bc",
         "delete takes the character under the cursor",
@@ -2042,6 +2047,11 @@ describe("vim-surf", () => {
         press(["a-b", "c-d"], { row: 0, col: 0 }, "f", "-").state.cursor,
         { row: 0, col: 1 },
         "not across rows",
+      );
+      assert.deepEqual(
+        press(["ab cd"], { row: 0, col: 0 }, "f", "space").state.cursor,
+        { row: 0, col: 2 },
+        "the space key searches for a space",
       );
     });
 

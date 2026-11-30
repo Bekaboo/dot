@@ -1142,6 +1142,10 @@ function objectBracket(key: string): string | undefined {
   return undefined;
 }
 
+/** Whether a token is the `i` or `a` that prefixes a text object. */
+const isObjectPrefix = (token: string): token is "i" | "a" =>
+  token === "i" || token === "a";
+
 /**
  * The text `i` or `a` plus `key` selects around `cur`, repeated `count` times
  * forward as `2aw` does; null when the key names no object or none surrounds
@@ -1603,6 +1607,15 @@ export function fileAt(line: string, col: number): FileRef | null {
 const isPrintable = (text: string): boolean =>
   [...text].length === 1 && !/\p{C}/u.test(text);
 
+/** The token a printable character arrives as: a space types as `space`. */
+const charToken = (char: string): string => (char === " " ? "space" : char);
+
+/** The character a token types, or null for a key that types none. */
+function typedChar(token: string): string | null {
+  const char = token === "space" ? " " : token;
+  return [...char].length === 1 ? char : null;
+}
+
 /**
  * Canonical key id for a settings value, or undefined when no key matches.
  * Single uppercase characters stay as they are: vim's `G` and `V` are
@@ -1611,7 +1624,7 @@ const isPrintable = (text: string): boolean =>
 export function canonicalKeyId(raw: string): string | undefined {
   const text = raw.trim();
   if (text === "") return undefined;
-  if (isPrintable(text)) return text === " " ? "space" : text;
+  if (isPrintable(text)) return charToken(text);
   let rest = text;
   const seen = new Set<string>();
   for (
@@ -1625,11 +1638,9 @@ export function canonicalKeyId(raw: string): string | undefined {
     rest = rest.slice(match[0].length);
   }
   const base =
-    rest === " "
-      ? "space"
-      : rest.length === 1
-        ? rest.toLowerCase()
-        : NAMED_KEYS.get(rest.toLowerCase());
+    rest.length === 1
+      ? charToken(rest.toLowerCase())
+      : NAMED_KEYS.get(rest.toLowerCase());
   if (base === undefined) return undefined;
   // Vim spells shift+letter as the uppercase letter, and so does the token set.
   if (seen.size === 1 && seen.has("shift") && /^[a-z]$/.test(base)) {
@@ -1748,9 +1759,7 @@ export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
   // A single character pi-tui does not name (non-ASCII) and pasted text: one
   // token per code point. Escape sequences fail `isPrintable` and stay dropped.
   const chars = [...data];
-  return chars.every(isPrintable)
-    ? chars.map((ch) => (ch === " " ? "space" : ch))
-    : [];
+  return chars.every(isPrintable) ? chars.map(charToken) : [];
 }
 
 /**
@@ -2049,7 +2058,7 @@ export function handleKey(
     return startOperator(state, token);
   }
   // In a selection `i` and `a` name a text object, as vim's visual mode does.
-  if (visual && !held && (token === "i" || token === "a")) {
+  if (visual && !held && isObjectPrefix(token)) {
     return { state: { ...state, visualObject: token } };
   }
   // Digits in front of a key repeat it; `0` without a count is the line start.
@@ -2119,7 +2128,7 @@ function handleOperatorKey(
       ? copyRows(state, object.start.row, object.end.row)
       : copyRange(state, object.start, object.end);
   }
-  if (state.operatorKeys.length === 0 && (token === "i" || token === "a")) {
+  if (state.operatorKeys.length === 0 && isObjectPrefix(token)) {
     return { state: { ...state, operator: { ...operator, object: token } } };
   }
   if (isCountDigit(token, state.count)) {
@@ -2183,8 +2192,8 @@ function takeCharArgument(state: State, token: string): HandleResult {
   if (waiting === null) return { state };
   const operator = state.operator;
   const bare: State = clearOperator({ ...state, charWaiting: null });
-  const char = token === "space" ? " " : token;
-  if (token === "escape" || [...char].length !== 1) return { state: bare };
+  const char = typedChar(token);
+  if (char === null) return { state: bare };
   const run = runCharSearch(
     bare,
     waiting.kind,
@@ -3142,8 +3151,8 @@ function searchEdit(
     default:
       break;
   }
-  const char = token === "space" ? " " : token;
-  if ([...char].length !== 1) return null;
+  const char = typedChar(token);
+  if (char === null) return null;
   const inserted = text.slice(0, cursor) + char + text.slice(cursor);
   return { text: inserted, cursor: cursor + char.length };
 }
