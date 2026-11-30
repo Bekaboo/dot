@@ -2962,28 +2962,46 @@ function yankSelection(state: State, asLines?: boolean): HandleResult {
   return { state: move(done, cursor), effect: { type: "copy", text } };
 }
 
+/** A key the prompt runs itself; null hands the key to the prompt editor. */
+type PromptControl = (
+  state: State,
+  prompt: SearchPrompt,
+) => HandleResult | null;
+
+/** Backspace erases what is typed; with nothing typed, vim aborts the prompt. */
+function abortWhenEmpty(
+  state: State,
+  prompt: SearchPrompt,
+): HandleResult | null {
+  if (state.searchInput !== "") return null;
+  return { state: cancelPrompt(state, prompt) };
+}
+
+/**
+ * Vim's own prompt keys, keyed by token: Escape aborts, Enter keeps the query,
+ * ctrl+g and ctrl+t step the preview. They are prompt controls, not actions, so
+ * `vimSurf.keys` does not reach them.
+ */
+const PROMPT_CONTROLS: ReadonlyMap<string, PromptControl> = new Map([
+  ["escape", (state, prompt) => ({ state: cancelPrompt(state, prompt) })],
+  ["enter", finishPrompt],
+  ["ctrl+g", (state) => stepMatch(state, true)],
+  ["ctrl+t", (state) => stepMatch(state, false)],
+  ["backspace", abortWhenEmpty],
+  ["ctrl+h", abortWhenEmpty],
+]);
+
 /**
  * Type into the search prompt. The query applies as it is typed, the way vim's
  * `incsearch` does, so matches light up and the cursor moves to the first one;
- * Enter keeps what the cursor reached, Esc puts the cursor and the search it
- * replaced back. Backspace on an empty query aborts the prompt the way vim does
- * when its `backspace` option lets the cursor run off the start.
+ * Enter keeps what the cursor reached and Esc puts the cursor and the search it
+ * replaced back. Every key the prompt does not control edits the query.
  */
 function handleSearchKey(state: State, token: string): HandleResult {
   const prompt = state.prompt;
   if (prompt === null) return { state: closePrompt(state) };
-  if (token === "escape") return { state: cancelPrompt(state, prompt) };
-  if (
-    (token === "backspace" || token === "ctrl+h") &&
-    state.searchInput === ""
-  ) {
-    return { state: cancelPrompt(state, prompt) };
-  }
-  if (token === "enter") return finishPrompt(state, prompt);
-  // Vim's prompt steps the preview without touching the pattern: ctrl+g to the
-  // next match, ctrl+t to the previous one.
-  if (token === "ctrl+g") return stepMatch(state, true);
-  if (token === "ctrl+t") return stepMatch(state, false);
+  const controlled = PROMPT_CONTROLS.get(token)?.(state, prompt);
+  if (controlled !== null && controlled !== undefined) return controlled;
   const edit = searchEdit(
     state.searchInput,
     state.searchCursor,
