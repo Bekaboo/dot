@@ -85,7 +85,7 @@ function open(height = 3) {
 
 describe("vim-surf", () => {
   describe("text", () => {
-    test("w stops at the start of the next word, and an empty row is its own stop", () => {
+    test("wordForward stops at the start of the next word, and an empty row is its own stop", () => {
       const buffer = ["one two", "", "three.four"];
       assert.deepEqual(wordForward(buffer, { row: 0, col: 0 }), {
         row: 0,
@@ -109,14 +109,14 @@ describe("vim-surf", () => {
       });
     });
 
-    test("e stops on the last character of the word", () => {
+    test("wordEnd stops on the last character of the word", () => {
       const buffer = ["foo bar", "baz"];
       assert.deepEqual(wordEnd(buffer, { row: 0, col: 0 }), { row: 0, col: 2 });
       assert.deepEqual(wordEnd(buffer, { row: 0, col: 2 }), { row: 0, col: 6 });
       assert.deepEqual(wordEnd(buffer, { row: 0, col: 6 }), { row: 1, col: 2 });
     });
 
-    test("b stops at the start of the word before", () => {
+    test("wordBackward stops at the start of the word before", () => {
       const buffer = ["foo bar", "baz"];
       assert.deepEqual(wordBackward(buffer, { row: 0, col: 6 }), {
         row: 0,
@@ -132,7 +132,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("% finds the bracket that matches the one under the cursor, counting nesting", () => {
+    test("matchBracket finds the bracket that matches the one under the cursor, counting nesting", () => {
       const buffer = ["f(a, [b], c)"];
       assert.deepEqual(matchingBracket(buffer, { row: 0, col: 1 }), {
         row: 0,
@@ -153,7 +153,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("% matches a bracket across rows, and an unclosed bracket goes nowhere", () => {
+    test("matchBracket matches a bracket across rows, and an unclosed bracket goes nowhere", () => {
       assert.deepEqual(
         matchingBracket(["call(", "  arg", ")"], { row: 0, col: 4 }),
         {
@@ -457,7 +457,7 @@ describe("vim-surf", () => {
       assert.deepEqual(readConfig({ vimSurf: { open: [] } }).open, []);
     });
 
-    test("fromPrompt defaults to Escape, takes a key id, or null to turn it off", () => {
+    test("fromPrompt defaults to the escape key id, takes a key id, or null to turn it off", () => {
       assert.equal(readConfig({}).fromPrompt, DEFAULT_FROM_PROMPT);
       assert.equal(readConfig({ vimSurf: {} }).fromPrompt, "escape");
       assert.equal(
@@ -810,7 +810,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("q leaves the reader, i leaves it into INSERT; cancel clears a selection first", () => {
+    test("close leaves the reader, closeInsert leaves it into INSERT; cancel clears a selection first", () => {
       const closed = { type: "close", insert: false };
       assert.deepEqual(runAction(open(), "close").effect, closed);
       assert.deepEqual(runAction(open(), "closeInsert").effect, {
@@ -840,7 +840,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("esc drops held keys instead of closing the reader", () => {
+    test("cancel drops held keys instead of closing the reader", () => {
       const custom = compileKeys({ fileStart: ["qq"] });
       const held = handleKey(open(), "q", custom).state;
       const escaped = handleKey(held, "escape", custom);
@@ -866,7 +866,7 @@ describe("vim-surf", () => {
       assert.deepEqual(scrollBy(state, -1), state);
     });
 
-    test("% does not move when the bracket under the cursor never closes", () => {
+    test("matchBracket does not move when the bracket under the cursor never closes", () => {
       const state = createState(["x ( y"], { height: 2, follow: false });
       assert.deepEqual(run(state, "right", "right", "matchBracket").cursor, {
         row: 0,
@@ -885,7 +885,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("Y in a selection copies whole lines", () => {
+    test("yankToEnd in a selection copies whole lines", () => {
       const selected = run(
         createState(["alpha beta"], { height: 2 }),
         "select",
@@ -897,7 +897,7 @@ describe("vim-surf", () => {
       assert.equal(copied.state.mode, "normal");
     });
 
-    test("* survives a cancelled search prompt", () => {
+    test("searchWord survives a cancelled search prompt", () => {
       const buffer = ["cat concatenate cat"];
       const starred = runAction(
         createState(buffer, { height: 2, follow: false }),
@@ -937,13 +937,13 @@ describe("vim-surf", () => {
       );
     });
 
-    test("0 without a count is still the start of the row", () => {
+    test("lineStart without a count is still the start of the row", () => {
       const state = run(open(2), "lineEnd");
       assert.deepEqual(press(keymap, state, "0").cursor, { row: 4, col: 0 });
       assert.equal(press(keymap, state, "0").count, null);
     });
 
-    test("a count before a sequence goes to that line, and Esc drops a count", () => {
+    test("a count before a sequence goes to that line, and cancel drops a count", () => {
       const start = createState(numbered(10), { height: 10, follow: false });
       assert.equal(press(keymap, start, "5", "g", "g").cursor.row, 4);
       assert.equal(press(keymap, start, "3", "G").cursor.row, 2);
@@ -974,7 +974,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("ctrl+e and ctrl+y scroll one row at a time", () => {
+    test("scrollDown and scrollUp scroll one row at a time", () => {
       const keys = compileKeys({ scrollDown: ["R"], scrollUp: ["U"] });
       const start = createState(numbered(10), { height: 4, follow: false });
       assert.equal(press(keys, start, "R").top, 1);
@@ -982,7 +982,7 @@ describe("vim-surf", () => {
       assert.equal(press(keys, start, "U").top, 0, "already at the top");
     });
 
-    test("ctrl+f and ctrl+b move a page, keeping two rows in view", () => {
+    test("pageDown and pageUp move a page, keeping two rows in view", () => {
       const keys = compileKeys({ pageDown: ["J"], pageUp: ["K"] });
       const start = createState(numbered(40), { height: 10, follow: false });
       const down = press(keys, start, "J");
@@ -996,7 +996,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("zt, zz and zb put the cursor row at the top, middle and bottom", () => {
+    test("topLine, centerLine and bottomLine put the cursor row at the top, middle and bottom", () => {
       const keys = compileKeys({
         topLine: ["P"],
         centerLine: ["M"],
@@ -1066,7 +1066,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("search with enter jumps to the next match and keeps the query", () => {
+    test("a search that is run jumps to the next match and keeps the query", () => {
       const found = enter(find(run(open(5), "fileStart"), "tail"));
       assert.equal(found.mode, "normal");
       assert.equal(found.searchQuery, "tail");
@@ -1105,7 +1105,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("the query applies as it is typed, each key from where the search started", () => {
+    test("the query applies as it is typed, from where the search started", () => {
       const start = createState(["alpha beta", "gamma alpha"], {
         height: 2,
         follow: false,
@@ -1127,7 +1127,7 @@ describe("vim-surf", () => {
       assert.deepEqual(back.cursor, { row: 0, col: 4 });
     });
 
-    test("ctrl+g and ctrl+t step the preview without touching the pattern", () => {
+    test("the preview steps to the next and previous match without touching the pattern", () => {
       const start = createState(["one two one", "zzz one"], {
         height: 3,
         follow: false,
@@ -1172,7 +1172,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("ctrl+g steps nothing before a pattern is typed", () => {
+    test("stepping the preview does nothing before a pattern is typed", () => {
       const opened = run(
         createState(["one"], { height: 2, follow: false }),
         "search",
@@ -1184,7 +1184,7 @@ describe("vim-surf", () => {
       assert.equal(handleKey(opened, "ctrl+t", keymap).state.mode, "search");
     });
 
-    test("enter keeps the match a step reached", () => {
+    test("finishing the prompt keeps the match a step reached", () => {
       const start = createState(["one two one", "zzz one"], {
         height: 3,
         follow: false,
@@ -1201,7 +1201,7 @@ describe("vim-surf", () => {
       assert.equal(done.searchQuery, "one");
     });
 
-    test("enter keeps the match the typing reached", () => {
+    test("finishing the prompt keeps the match the typing reached", () => {
       const start = createState(["alpha beta", "gamma alpha"], {
         height: 2,
         follow: false,
@@ -1215,7 +1215,7 @@ describe("vim-surf", () => {
       assert.deepEqual(run(done, "searchNext").cursor, { row: 0, col: 0 });
     });
 
-    test("esc puts the cursor and the search the prompt replaced back", () => {
+    test("cancelling puts the cursor and the search the prompt replaced back", () => {
       const starred = runAction(
         createState(["cat concatenate cat"], { height: 2, follow: false }),
         "searchWord",
@@ -1232,7 +1232,7 @@ describe("vim-surf", () => {
       assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
     });
 
-    test("a query that matches nothing moves nothing and reports on enter", () => {
+    test("a query that matches nothing moves nothing and reports when finished", () => {
       const typed = type(
         run(
           createState(["alpha beta"], { height: 2, follow: false }),
@@ -1252,7 +1252,7 @@ describe("vim-surf", () => {
       assert.deepEqual(entered.state.cursor, { row: 0, col: 0 });
     });
 
-    test("? searches backward as it is typed and an empty enter repeats the last search", () => {
+    test("a backward search moves as it is typed, and finishing an empty pattern repeats the last search", () => {
       const start = {
         ...createState(["alpha beta", "gamma alpha"], {
           height: 2,
@@ -1284,7 +1284,7 @@ describe("vim-surf", () => {
       assert.deepEqual(repeated.cursor, { row: 0, col: 6 });
     });
 
-    test("a live search extends a visual selection, and esc takes it back", () => {
+    test("a live search extends a visual selection, and cancelling takes it back", () => {
       const selected = run(
         createState(["one two one"], { height: 3 }),
         "select",
@@ -1331,7 +1331,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("* searches the word under the cursor, whole words only, without moving first", () => {
+    test("searchWord searches the word under the cursor, whole words only, without moving first", () => {
       const buffer = ["cat concatenate cat"];
       const start = createState(buffer, { height: 2, follow: false });
       const found = runAction(start, "searchWord").state;
@@ -1373,7 +1373,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("esc after clearing leaves the highlights off, and keeps the pattern", () => {
+    test("cancelling after clearing leaves the highlights off, and keeps the pattern", () => {
       const starred = runAction(
         createState(["cat cat"], { height: 2, follow: false }),
         "searchWord",
@@ -1390,7 +1390,7 @@ describe("vim-surf", () => {
       assert.equal(cancelled.searchQuery, "cat");
     });
 
-    test("* paints only whole-word matches", () => {
+    test("searchWord paints only whole-word matches", () => {
       const buffer = ["cat concatenate cat"];
       const state = runAction(
         createState(buffer, { height: 2, follow: false }),
@@ -1402,7 +1402,7 @@ describe("vim-surf", () => {
       ]);
     });
 
-    test("* in visual mode searches the selected text literally", () => {
+    test("searchWord in visual mode searches the selected text literally", () => {
       const buffer = ["foo bar foo"];
       const selected = run(
         createState(buffer, { height: 2 }),
@@ -1422,7 +1422,7 @@ describe("vim-surf", () => {
       assert.deepEqual(found.cursor, { row: 0, col: 4 });
     });
 
-    test("* in visual mode falls back to the word under the cursor for a multi-row selection", () => {
+    test("searchWord in visual mode falls back to the word under the cursor for a multi-row selection", () => {
       const selected = run(
         createState(["alpha beta", "gamma"], { height: 2, follow: false }),
         "select",
@@ -1433,7 +1433,7 @@ describe("vim-surf", () => {
       assert.equal(found.searchWholeWord, true);
     });
 
-    test("/ searches literally again after *", () => {
+    test("a typed search is literal again after searchWord", () => {
       const state = run(
         createState(["cat concatenate cat"], { height: 2 }),
         "searchWord",
@@ -1448,7 +1448,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("/ inside a selection returns to it", () => {
+    test("the search prompt inside a selection returns to it", () => {
       const selected = run(
         createState(["one two", "three"], { height: 2 }),
         "select",
@@ -1637,7 +1637,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("the fold keys ask for open, toggle and close, outside a selection", () => {
+    test("openFold, toggleFold and closeFold ask for open, toggle and close, outside a selection", () => {
       const state = open();
       assert.deepEqual(runAction(state, "toggleFold").effect, {
         type: "fold",
@@ -1690,7 +1690,7 @@ describe("vim-surf", () => {
       return effect.text;
     };
 
-    test("W, B and E walk WORDS, punctuation and all", () => {
+    test("bigWordNext, bigWordPrev and bigWordEnd walk WORDS, punctuation and all", () => {
       const lines = ["foo.bar baz-qux", "next word"];
       const at = (cursor, ...list) =>
         press(lines, cursor, ...list).state.cursor;
@@ -1711,7 +1711,7 @@ describe("vim-surf", () => {
       assert.deepEqual(at("E"), { row: 0, col: 6 });
     });
 
-    test("ge and gE go to the end of the word before the cursor", () => {
+    test("wordEndBack and bigWordEndBack go to the end of the word before the cursor", () => {
       const lines = ["foo bar baz"];
       const at = (cursor, ...list) =>
         press(lines, cursor, ...list).state.cursor;
@@ -1730,7 +1730,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("f, F, t and T take a character and stay on the row", () => {
+    test("charNext, charPrev, tillNext and tillPrev take a character and stay on the row", () => {
       const lines = ["a-b-c d-e"];
       const at = (cursor, ...list) =>
         press(lines, cursor, ...list).state.cursor;
@@ -1768,7 +1768,7 @@ describe("vim-surf", () => {
       assert.equal(press(["a-b"], { row: 0, col: 0 }, ";").effect, undefined);
     });
 
-    test("; repeats the character search and , takes it the other way", () => {
+    test("charRepeat repeats the character search and charRepeatBack takes it the other way", () => {
       const lines = ["a-b-c d-e"];
       const at = (...list) =>
         press(lines, { row: 0, col: 0 }, ...list).state.cursor;
@@ -1811,7 +1811,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("y copies the characters a motion covers", () => {
+    test("yank copies the characters a motion covers", () => {
       const lines = ["foo bar baz"];
       assert.equal(copied(lines, { row: 0, col: 0 }, "y", "w"), "foo ");
       assert.equal(copied(lines, { row: 0, col: 0 }, "y", "e"), "foo");
@@ -1885,7 +1885,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("iw and aw take the word, iW and aW the WORD", () => {
+    test("textObject takes the word and the WORD, inside and around", () => {
       const lines = ["foo bar baz"];
       assert.equal(copied(lines, { row: 0, col: 5 }, "y", "i", "w"), "bar");
       assert.equal(copied(lines, { row: 0, col: 5 }, "y", "a", "w"), "bar ");
@@ -1998,7 +1998,7 @@ describe("vim-surf", () => {
       });
     });
 
-    test("yy and y. still take the row and the code block", () => {
+    test("yankLine and yankCode still take the row and the code block", () => {
       const code = ["```js", "let a = 1;", "```"];
       assert.equal(copied(code, { row: 1, col: 0 }, "y", "."), "let a = 1;");
       assert.equal(
@@ -2007,7 +2007,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("]] copies the rows up to the next message, [[ from the one before", () => {
+    test("messageNext copies the rows up to the next message, messagePrev from the one before", () => {
       const lines = ["msg one", "reply one", "msg two", "reply two"];
       const at = (row) =>
         reader(
@@ -2543,7 +2543,7 @@ describe("vim-surf", () => {
       assert.equal(closed.length, 1);
     });
 
-    test("q leaves the reader and i leaves it asking for INSERT", () => {
+    test("close leaves the reader and closeInsert leaves it asking for INSERT", () => {
       const closed = [];
       const { view } = mount(["one"], {
         close: (insert) => closed.push(insert),
@@ -2637,7 +2637,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("fold keys reach a block Pi wrapped in a container", () => {
+    test("folding reaches a block Pi wrapped in a container", () => {
       const stacking = (children) => ({
         children,
         render: (width) => children.flatMap((child) => child.render(width)),
@@ -2727,7 +2727,7 @@ describe("vim-surf", () => {
       assert.match(long, /901\[/, "the end of the query keeps the cursor");
     });
 
-    test("the match counter follows a ctrl+g and ctrl+t step", () => {
+    test("the match counter follows the preview steps", () => {
       const { view } = mount(["one two one", "zzz one"]);
       view.perform("fileStart");
       view.perform("search");
@@ -2812,7 +2812,7 @@ describe("vim-surf", () => {
 
     const normal = { mode: "normal", pending: "", label: "NORMAL" };
 
-    test("Esc leaves the prompt only from NORMAL with nothing pending", () => {
+    test("the entry key leaves the prompt only from NORMAL with nothing pending", () => {
       const at = editor(normal);
       assert.equal(entersReader("\x1b", at, "escape"), true);
       assert.equal(
@@ -2842,7 +2842,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("a configured key is matched instead of Escape", () => {
+    test("a configured key is matched instead of the default one", () => {
       const at = editor(normal);
       assert.equal(entersReader("\x05", at, "ctrl+e"), true);
       assert.equal(entersReader("\x05", at, "escape"), false);
