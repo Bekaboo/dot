@@ -217,8 +217,8 @@ export const DEFAULT_KEYS = {
   lineEnd: ["$", "end"],
   fileStart: ["gg"],
   fileEnd: ["G"],
-  halfDown: ["ctrl+d"],
-  halfUp: ["ctrl+u"],
+  halfPageDown: ["ctrl+d"],
+  halfPageUp: ["ctrl+u"],
   pageDown: ["ctrl+f", "pageDown"],
   pageUp: ["ctrl+b", "pageUp"],
   scrollDown: ["ctrl+e"],
@@ -2632,9 +2632,9 @@ function counted(
     case "fileEnd":
       // `3gg` and `5G` go to line 3 and line 5, as in vim.
       return { state: jumpTo(state, count - 1) };
-    case "halfDown":
+    case "halfPageDown":
       return { state: scrollHalf(state, 1, count) };
-    case "halfUp":
+    case "halfPageUp":
       return { state: scrollHalf(state, -1, count) };
     case "pageDown":
       return { state: scrollPage(state, 1, count) };
@@ -2760,9 +2760,9 @@ export function runAction(
       }
       return { state, effect: { type: "open-file", ...ref } };
     }
-    case "halfDown":
+    case "halfPageDown":
       return { state: scrollHalf(state, 1) };
-    case "halfUp":
+    case "halfPageUp":
       return { state: scrollHalf(state, -1) };
     case "pageDown":
       return { state: scrollPage(state, 1) };

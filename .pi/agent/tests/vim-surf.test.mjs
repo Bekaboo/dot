@@ -755,15 +755,15 @@ describe("vim-surf", () => {
       assert.equal(end.cursor.row, 29, "the end of the buffer wins");
     });
 
-    test("halfDown and halfUp move by half a page", () => {
+    test("halfPageDown and halfPageUp move by half a page", () => {
       const long = Array.from({ length: 30 }, (_, index) => `line ${index}`);
       const state = createState(long, { height: 10, follow: false });
       assert.deepEqual([state.cursor.row, state.top], [0, 0]);
-      const down = run(state, "halfDown");
+      const down = run(state, "halfPageDown");
       assert.deepEqual([down.cursor.row, down.top], [5, 5]);
-      const up = run(down, "halfUp");
+      const up = run(down, "halfPageUp");
       assert.deepEqual([up.cursor.row, up.top], [0, 0]);
-      assert.equal(run(state, "halfUp").cursor.row, 0);
+      assert.equal(run(state, "halfPageUp").cursor.row, 0);
     });
 
     test("paragraphNext and paragraphPrev jump between the blank rows", () => {
@@ -1027,7 +1027,7 @@ describe("vim-surf", () => {
 
     test("a count scales half pages, scrolls and copies", () => {
       const keys = compileKeys({
-        halfDown: ["D"],
+        halfPageDown: ["D"],
         scrollDown: ["R"],
         yankLine: ["Z"],
         yankToEnd: [],
@@ -3680,7 +3680,7 @@ describe("vim-surf", () => {
       assert.deepEqual(synced.at(-1), [7, true], "opens following the end");
       view.perform("fileStart");
       assert.deepEqual(synced.at(-1), [0, false]);
-      view.perform("halfDown");
+      view.perform("halfPageDown");
       assert.deepEqual(synced.at(-1), [1, false]);
       view.perform("fileEnd");
       assert.deepEqual(synced.at(-1), [7, true]);
