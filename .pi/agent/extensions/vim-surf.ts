@@ -3800,89 +3800,125 @@ const KEY_OPTIONS: KeyOptions = {
 const readIfExists = (path: string): string | undefined =>
   existsSync(path) ? readFileSync(path, "utf8") : undefined;
 
-/**
- * Register the reader with Pi.
- *
- * @param pi - Extension API used to register the shortcut, the command and the
- *   live-output listeners.
- */
-export default function vimSurf(pi: ExtensionAPI): void {
-  const config = loadConfig(getAgentDir(), readIfExists);
-  let session: ExtensionContext | undefined;
+/** One open of the reader: Pi's overlay slot, the TUI it draws on, and its end. */
+interface OverlayMount {
+  readonly ctx: ExtensionContext;
+  readonly tui: TUI;
+  readonly theme: Theme;
+  /** Pi's overlay options, shrunk to the chat region in place every frame. */
+  readonly options: Record<string, unknown>;
+  /** Unsubscribers to run when the reader closes. */
+  readonly stops: Array<() => void>;
+  readonly done: (result: undefined) => void;
+}
 
-  const open = async (ctx: ExtensionContext): Promise<void> => {
-    if (ctx.mode !== "tui") return;
-    const unsubscribers: Array<() => void> = [];
-    // pi-tui keeps this object by reference and re-resolves it every frame, so
-    // the factory can shrink it to the chat region in place.
-    const overlayOptions: Record<string, unknown> = { ...OVERLAY };
-    setPromptCursor(true);
-    try {
-      await ctx.ui.custom<void>(
-        (tui, theme, _keybindings, done) => {
-          unsubscribers.push(pi.on("message_end", () => tui.requestRender()));
-          // Cover only the chat: the prompt, the status line and the side panels
-          // stay on screen, exactly where Pi drew them.
-          let region = chatRegion(tui);
-          applyMargin(overlayOptions, region);
-          return new SurfView({
-            rows: () => region.rows,
-            columns: () => region.columns,
-            beforeRender: () => {
-              region = chatRegion(tui);
-              if (applyMargin(overlayOptions, region)) tui.requestRender();
-            },
-            chat: () => findChat(tui),
-            scrolloff: config.scrolloff,
-            keymap: config.keys,
-            normalize: (data) => normalizeKey(data, KEY_OPTIONS),
-            copy: (text) => copyToClipboard(text),
-            open: (target) =>
-              openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
-            fold: (block, mode) =>
-              foldBlock(block, mode, config.thinkingHidden),
-            notify: (text, level) => ctx.ui.notify(text, level),
-            style: themed(theme),
-            requestRender: () => tui.requestRender(),
-            close: (insert) => {
-              // The prompt's own cursor comes back before the frame is painted.
-              setPromptCursor(false);
-              done(undefined);
-              // Force a full repaint so the overlay's last frame leaves no stale cells.
-              tui.requestRender(true);
-              if (insert) enterInsert();
-            },
-          });
-        },
-        { overlay: true, overlayOptions },
-      );
-    } finally {
-      setPromptCursor(false);
-      for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
-    }
-  };
+/** The reader across sessions: Pi's API, the settings, and the session to reopen on. */
+class Surf {
+  private readonly pi: ExtensionAPI;
+  readonly config: Config;
+  private session: ExtensionContext | undefined;
 
-  const fromPrompt = config.fromPrompt;
-  pi.on("session_start", (_event, ctx) => {
-    session = ctx;
+  constructor(pi: ExtensionAPI, config: Config) {
+    this.pi = pi;
+    this.config = config;
+  }
+
+  /** Keep the session the prompt entry needs, and take over the prompt's Esc key. */
+  remember(ctx: ExtensionContext): void {
+    this.session = ctx;
     if (ctx.mode !== "tui") return;
     // Other extensions decorate the editor in their own handler; take the
     // installed one, after them, and leave the slot as they left it.
     setTimeout(() => {
-      installPromptEntry(ctx.ui, fromPrompt, () => {
-        if (session !== undefined) void open(session);
+      installPromptEntry(ctx.ui, this.config.fromPrompt, () => {
+        if (this.session !== undefined) void this.open(this.session);
       });
     }, 0);
-  });
+  }
 
-  for (const key of config.open) {
-    pi.registerShortcut(key as KeyId, {
-      description: DESCRIPTION,
-      handler: open,
+  /** Open the reader over the chat: the shortcut, the command and the prompt all land here. */
+  async open(ctx: ExtensionContext): Promise<void> {
+    if (ctx.mode !== "tui") return;
+    const stops: Array<() => void> = [];
+    // pi-tui keeps this object by reference and re-resolves it every frame, so
+    // the factory can shrink it to the chat region in place.
+    const options: Record<string, unknown> = { ...OVERLAY };
+    setPromptCursor(true);
+    try {
+      await ctx.ui.custom<void>(
+        (tui, theme, _keybindings, done) =>
+          this.view({ ctx, tui, theme, options, stops, done }),
+        { overlay: true, overlayOptions: options },
+      );
+    } finally {
+      setPromptCursor(false);
+      for (const stop of stops.splice(0)) stop();
+    }
+  }
+
+  /** The overlay component: the chat it reads, the keys it takes and the effects it runs. */
+  private view({
+    ctx,
+    tui,
+    theme,
+    options,
+    stops,
+    done,
+  }: OverlayMount): SurfView {
+    stops.push(this.pi.on("message_end", () => tui.requestRender()));
+    // Cover only the chat: the prompt, the status line and the side panels stay
+    // on screen, exactly where Pi drew them.
+    let region = chatRegion(tui);
+    applyMargin(options, region);
+    return new SurfView({
+      rows: () => region.rows,
+      columns: () => region.columns,
+      beforeRender: () => {
+        region = chatRegion(tui);
+        if (applyMargin(options, region)) tui.requestRender();
+      },
+      chat: () => findChat(tui),
+      scrolloff: this.config.scrolloff,
+      keymap: this.config.keys,
+      normalize: (data) => normalizeKey(data, KEY_OPTIONS),
+      copy: (text) => copyToClipboard(text),
+      open: (target) =>
+        openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
+      fold: (block, mode) => foldBlock(block, mode, this.config.thinkingHidden),
+      notify: (text, level) => ctx.ui.notify(text, level),
+      style: themed(theme),
+      requestRender: () => tui.requestRender(),
+      close: (insert) => {
+        // The prompt's own cursor comes back before the frame is painted.
+        setPromptCursor(false);
+        done(undefined);
+        // Force a full repaint so the overlay's last frame leaves no stale cells.
+        tui.requestRender(true);
+        if (insert) enterInsert();
+      },
     });
   }
+}
+
+/**
+ * Register the reader with Pi.
+ *
+ * @param pi - Extension API used to register the shortcut and the command.
+ */
+export default function vimSurf(pi: ExtensionAPI): void {
+  const surf = new Surf(pi, loadConfig(getAgentDir(), readIfExists));
+
+  pi.on("session_start", (_event, ctx) => surf.remember(ctx));
+
+  for (const key of surf.config.open) {
+    pi.registerShortcut(key as KeyId, {
+      description: DESCRIPTION,
+      handler: (ctx) => surf.open(ctx),
+    });
+  }
+
   pi.registerCommand(COMMAND, {
     description: DESCRIPTION,
-    handler: (_args, ctx) => open(ctx),
+    handler: (_args, ctx) => surf.open(ctx),
   });
 }
