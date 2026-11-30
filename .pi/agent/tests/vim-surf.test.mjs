@@ -2503,6 +2503,30 @@ describe("vim-surf", () => {
         "link",
       );
       assert.equal(plain("\x1b_apc\x1b\\text"), "text");
+      assert.equal(plain(`${CURSOR_MARKER}text`), "text");
+    });
+
+    test("readChat sees in-place row mutations and skips re-rendering known stacking wrappers", () => {
+      const mutable = ["first"];
+      const leaf = { render: () => mutable };
+      let wrapperRenders = 0;
+      const wrapper = {
+        children: [leaf],
+        render(width) {
+          wrapperRenders += 1;
+          return this.children.flatMap((child) => child.render(width));
+        },
+      };
+      const chat = container([wrapper]);
+      assert.deepEqual(readChat(chat, 20).lines, ["first"]);
+      const afterFirst = wrapperRenders;
+      mutable[0] = "changed";
+      assert.deepEqual(readChat(chat, 20).lines, ["changed"]);
+      assert.equal(
+        wrapperRenders,
+        afterFirst,
+        "a stacking container is walked directly once identified",
+      );
     });
   });
 
@@ -2756,6 +2780,43 @@ describe("vim-surf", () => {
         paintRows({ top: 0, total: 0, rows: [] }, 3, 2, MARK_STYLE),
         ["   ", "   "],
       );
+    });
+
+    test("an unmarked styled row keeps colors, drops APC, expands tabs and clips wide chars", () => {
+      const slice = {
+        top: 0,
+        total: 3,
+        pad: 0,
+        rows: [
+          {
+            row: 0,
+            text: "ab",
+            styled: `\x1b[32m${CURSOR_MARKER}ab\x1b[0m`,
+            matches: [],
+          },
+          {
+            row: 1,
+            text: "\ta",
+            styled: "\x1b[33m\ta\x1b[0m",
+            matches: [],
+          },
+          {
+            row: 2,
+            text: "漢字",
+            styled: "\x1b[34m漢字\x1b[0m",
+            matches: [],
+          },
+        ],
+      };
+      const painted = paintRows(slice, 3, 3, MARK_STYLE);
+      assert.match(painted[0], /\x1b\[32m/);
+      assert.doesNotMatch(painted[0], /\x1b_pi:/);
+      assert.equal(plain(painted[0]), "ab");
+      assert.equal(visibleWidth(painted[0]), 3);
+      assert.equal(plain(painted[1]), "");
+      assert.equal(visibleWidth(painted[1]), 3, "tab fills the 3-column width");
+      assert.equal(plain(painted[2]), "漢");
+      assert.equal(visibleWidth(painted[2]), 3, "wide char clips and pads");
     });
   });
 
@@ -3368,6 +3429,37 @@ describe("vim-surf", () => {
       assert.match(view.render(20)[0], /^c/, "starts at the end of the chat");
       view.handleMouse({ type: "wheel", wheelDelta: -2 });
       assert.match(view.render(20)[0], /^a/, "two rows up");
+    });
+
+    test("live appends, removals and width changes invalidate the cached transcript", () => {
+      const dynamic = {
+        render: (width) => (width < 10 ? ["narrow", "wrap"] : ["wide"]),
+      };
+      const { view, chat } = mount([block(["one"]), dynamic]);
+      assert.match(text(view.render(20))[1], /^\[w\]ide/);
+
+      chat.children.push(block(["added"]));
+      assert.match(text(view.render(20))[2], /^\[a\]dded/, "appended block");
+
+      chat.children.pop();
+      assert.match(text(view.render(20))[1], /^\[w\]ide/, "removed block");
+
+      assert.match(
+        text(view.render(8))[2],
+        /^\[w\]rap/,
+        "width change re-reads",
+      );
+    });
+
+    test("the live search counter updates when chat rows arrive mid-search", () => {
+      const { view, chat } = mount(["alpha", "beta", "alpha", "tail"]);
+      view.perform("fileStart");
+      view.perform("search");
+      view.handleInput("a");
+      view.handleInput("l");
+      assert.match(plain(view.render(20)[2]), /2\/2/);
+      chat.children.push(block(["alpha"]));
+      assert.match(plain(view.render(20)[2]), /2\/3/);
     });
   });
 

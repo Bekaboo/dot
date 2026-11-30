@@ -72,7 +72,6 @@ import {
   matchesKey,
   parseKey,
   sliceByColumn,
-  stripTerminalSequences,
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
@@ -598,6 +597,36 @@ interface ChatLike {
 /** Containers already seen to draw nothing but their children, by identity. */
 const stacked = new WeakSet<object>();
 
+/** Cached plain lines for one rendered chat leaf at a given width and pad. */
+interface BlockCache {
+  readonly width: number;
+  readonly pad: number;
+  /** Snapshot of the styled rows the block last rendered. */
+  readonly rows: readonly string[];
+  /** Corresponding plain, dedented lines. */
+  readonly lines: readonly string[];
+  /** Whether any row in the block has non-whitespace content. */
+  readonly nonBlank: boolean;
+}
+
+/** Per-block plain-text cache, keyed by chat child identity so GC reclaims dropped messages. */
+const blockCache = new WeakMap<object, BlockCache>();
+
+/** One rendered leaf block in document order. */
+interface LeafEntry {
+  readonly owner: object;
+  readonly block: BlockCache;
+}
+
+/** A read transcript together with the leaf blocks that produced it. */
+interface TranscriptSnapshot {
+  readonly chat: ChatLike;
+  readonly width: number;
+  readonly pad: number;
+  readonly leaves: readonly LeafEntry[];
+  readonly transcript: ChatTranscript;
+}
+
 /** One axis of Pi's transcript scroll view, as far as the reader drives it. */
 interface ChatScroll {
   readonly scrollTop: number;
@@ -663,6 +692,9 @@ interface Cell {
 
 type Kind = "plain" | "cursor" | "selection" | "match" | "matchCurrent";
 
+/** Printable ASCII runs need neither grapheme segmentation nor width lookup. */
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+
 /** ESC as a string, so the patterns below carry no control character in a literal. */
 const ESC = String.fromCharCode(27);
 
@@ -671,7 +703,13 @@ const RESET = `${ESC}[0m`;
 
 /** CSI, OSC, APC/PM/SOS and the two-character escapes. */
 const ESCAPE = new RegExp(
-  `${ESC}(?:\\[[0-9;:?]*[ -/]*[@-~]|\\][^\\x07${ESC}]*(?:\\x07|${ESC}\\\\)|[PX^_][^${ESC}]*${ESC}\\\\|.)`,
+  `${ESC}(?:\\[[0-9:;<=>?]*[ -/]*[@-~]|[\\]_][^\\x07${ESC}]*(?:\\x07|${ESC}\\\\)|[PX^][^${ESC}]*${ESC}\\\\|.)`,
+  "g",
+);
+
+/** APC markers (`\x1b_...`), positional and stripped from painted rows. */
+const APC_ESCAPE = new RegExp(
+  `${ESC}_[^\\x07${ESC}]*(?:\\x07|${ESC}\\\\)`,
   "g",
 );
 
@@ -1322,6 +1360,61 @@ function isCaseSensitive(query: string): boolean {
   return query !== query.toLowerCase();
 }
 
+/** Compiled literal matcher for repeated line scans; case-sensitive needs no regex. */
+type SearchMatcher =
+  | { readonly literal: string }
+  | { readonly pattern: RegExp };
+
+/** Compile `query` once for a scan across many lines. */
+function compileSearch(query: string): SearchMatcher {
+  if (isCaseSensitive(query)) return { literal: query };
+  return { pattern: new RegExp(escapeRegExp(query), "giu") };
+}
+
+/** Find every occurrence of a precompiled `matcher` in `line`, left to right. */
+function findMatches(
+  line: string,
+  matcher: SearchMatcher,
+  wholeWord: boolean,
+): Range[] {
+  const out: Range[] = [];
+  if ("literal" in matcher) {
+    const query = matcher.literal;
+    const step = query.length;
+    let from = 0;
+    while (from <= line.length - step) {
+      const start = line.indexOf(query, from);
+      if (start < 0) break;
+      const end = start + step;
+      if (
+        !wholeWord ||
+        (!isWordChar(line[start - 1]) && !isWordChar(line[end]))
+      ) {
+        out.push({ start, end });
+      }
+      from = end;
+    }
+    return out;
+  }
+  const pattern = matcher.pattern;
+  pattern.lastIndex = 0;
+  for (
+    let match = pattern.exec(line);
+    match !== null;
+    match = pattern.exec(line)
+  ) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (
+      !wholeWord ||
+      (!isWordChar(line[start - 1]) && !isWordChar(line[end]))
+    ) {
+      out.push({ start, end });
+    }
+  }
+  return out;
+}
+
 /**
  * Every occurrence of `query` in `line`, left to right.
  *
@@ -1334,17 +1427,21 @@ export function findInLine(
   wholeWord = false,
 ): Range[] {
   if (query === "") return [];
-  const flags = isCaseSensitive(query) ? "gu" : "giu";
-  const pattern = new RegExp(escapeRegExp(query), flags);
-  const out: Range[] = [];
-  for (const match of line.matchAll(pattern)) {
-    const start = match.index;
-    const end = start + match[0].length;
-    const bounded =
-      !wholeWord || (!isWordChar(line[start - 1]) && !isWordChar(line[end]));
-    if (bounded) out.push({ start, end });
+  return findMatches(line, compileSearch(query), wholeWord);
+}
+
+/** Binary search for `target` in a sorted list of positions, or -1 if absent. */
+function findPosIndex(positions: readonly Pos[], target: Pos): number {
+  let low = 0;
+  let high = positions.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const diff = comparePos(positions[mid], target);
+    if (diff === 0) return mid;
+    if (diff < 0) low = mid + 1;
+    else high = mid - 1;
   }
-  return out;
+  return -1;
 }
 
 /**
@@ -1359,10 +1456,12 @@ export function searchCount(
   query: string,
   wholeWord = false,
 ): { readonly index: number; readonly count: number } {
+  if (query === "") return { index: 0, count: 0 };
+  const matcher = compileSearch(query);
   let count = 0;
   let index = 0;
   for (let row = 0; row < lines.length; row++) {
-    for (const hit of findInLine(lines[row] ?? "", query, wholeWord)) {
+    for (const hit of findMatches(lines[row] ?? "", matcher, wholeWord)) {
       count++;
       if (row === cursor.row && hit.start === cursor.col) index = count;
     }
@@ -1384,10 +1483,12 @@ function searchFrom(
   wholeWord = false,
 ): Pos | null {
   const rowCount = lines.length;
+  if (query === "" || rowCount === 0) return null;
+  const matcher = compileSearch(query);
   for (let step = 0; step <= rowCount; step++) {
     const row =
       (((cur.row + (forward ? step : -step)) % rowCount) + rowCount) % rowCount;
-    const hits = findInLine(lines[row] ?? "", query, wholeWord).filter(
+    const hits = findMatches(lines[row] ?? "", matcher, wholeWord).filter(
       (hit) => {
         if (step !== 0) return true;
         return forward ? hit.start > cur.col : hit.start < cur.col;
@@ -1878,6 +1979,8 @@ function keepVisible(state: State): State {
  */
 export function visibleSlice(state: State): Slice {
   const query = state.searchQuery ?? "";
+  const matcher =
+    state.searchHighlight && query !== "" ? compileSearch(query) : null;
   const bounds = selectionBounds(state);
   const rows: SliceRow[] = [];
   const end = Math.min(state.lines.length, state.top + state.height);
@@ -1886,9 +1989,10 @@ export function visibleSlice(state: State): Slice {
     const slice: SliceRow = {
       row,
       text,
-      matches: state.searchHighlight
-        ? findInLine(text, query, state.searchWholeWord)
-        : [],
+      matches:
+        matcher !== null
+          ? findMatches(text, matcher, state.searchWholeWord)
+          : [],
     };
     if (row === state.cursor.row) slice.cursorCol = state.cursor.col;
     if (bounds !== null && row >= bounds.start.row && row <= bounds.end.row) {
@@ -3199,6 +3303,11 @@ function clusterStarts(line: string): number[] {
 
 /** Start of the grapheme one step from the cursor, so a combining mark or emoji moves as one cell. */
 function clusterStep(line: string, col: number, step: 1 | -1): number {
+  if (line.length === 0) return 0;
+  if (PRINTABLE_ASCII.test(line)) {
+    const index = clamp(col, 0, line.length - 1);
+    return clamp(index + step, 0, line.length - 1);
+  }
   const starts = clusterStarts(line);
   if (starts.length === 0) return 0;
   const found = starts.findIndex((start) => start >= col);
@@ -3208,6 +3317,8 @@ function clusterStep(line: string, col: number, step: 1 | -1): number {
 
 /** Start of the last grapheme of `line`. */
 function lastCluster(line: string): number {
+  if (line.length === 0) return 0;
+  if (PRINTABLE_ASCII.test(line)) return line.length - 1;
   const starts = clusterStarts(line);
   return starts.length === 0 ? 0 : starts[starts.length - 1];
 }
@@ -3235,7 +3346,8 @@ function scroll(state: State): State {
 
 /** The text of a rendered line without escapes and without pi-tui's right padding. */
 export function plain(line: string): string {
-  return stripTerminalSequences(line).trimEnd();
+  if (!line.includes(ESC)) return line.trimEnd();
+  return line.replace(ESCAPE, "").trimEnd();
 }
 
 const isComponent = (
@@ -3328,6 +3440,151 @@ function isUserMessage(child: unknown): boolean {
   );
 }
 
+/** Whether two rendered row lists hold the exact same lines. */
+function sameRows(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
+}
+
+/**
+ * Plain, dedented lines for one rendered chat leaf, cached on the child object.
+ *
+ * `rows` is copied on miss so a component mutating its returned array in place
+ * still invalidates the cache on the next frame.
+ */
+function readBlock(
+  child: object,
+  rows: readonly string[],
+  width: number,
+  pad: number,
+): BlockCache {
+  const cached = blockCache.get(child);
+  if (
+    cached !== undefined &&
+    cached.width === width &&
+    cached.pad === pad &&
+    sameRows(cached.rows, rows)
+  ) {
+    return cached;
+  }
+  const lines = new Array<string>(rows.length);
+  let nonBlank = false;
+  for (let index = 0; index < rows.length; index++) {
+    const stripped = plain(rows[index]);
+    if (!nonBlank && stripped.trim() !== "") nonBlank = true;
+    lines[index] = pad > 0 ? dedent(stripped, pad) : stripped;
+  }
+  const entry: BlockCache = {
+    width,
+    pad,
+    rows: [...rows],
+    lines,
+    nonBlank,
+  };
+  blockCache.set(child, entry);
+  return entry;
+}
+
+/** Flatten cached leaf blocks into the row-indexed transcript arrays. */
+function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
+  let total = 0;
+  for (const leaf of leaves) total += leaf.block.lines.length;
+  const lines = new Array<string>(total);
+  const styled = new Array<string>(total);
+  const meta = new Array<number>(total);
+  const block = new Array<unknown>(total);
+  const user: boolean[] = [];
+  let message = -1;
+  let activeBlock: unknown;
+  let at = 0;
+  for (const leaf of leaves) {
+    const { owner, block: cached } = leaf;
+    // Spacers and blank blocks belong to the message before them.
+    if (message < 0 || cached.nonBlank) {
+      message++;
+      user[message] = isUserMessage(owner);
+      if (isFoldable(owner)) activeBlock = owner;
+    }
+    const count = cached.lines.length;
+    for (let index = 0; index < count; index++) {
+      styled[at] = cached.rows[index];
+      lines[at] = cached.lines[index];
+      meta[at] = message;
+      block[at] = activeBlock;
+      at++;
+    }
+  }
+  return { lines, styled, meta, user, block };
+}
+
+/**
+ * Walk `chat` at `width`, reusing `previous` verbatim when every leaf block
+ * produced the same rendered rows.
+ */
+function readChatSnapshot(
+  chat: ChatLike,
+  width: number,
+  pad: number,
+  previous: TranscriptSnapshot | null,
+): TranscriptSnapshot | null {
+  const reuse =
+    previous !== null &&
+    previous.chat === chat &&
+    previous.width === width &&
+    previous.pad === pad;
+  const prevLeaves = reuse ? previous.leaves : undefined;
+  let leaves: LeafEntry[] | null = reuse ? null : [];
+  let leafIndex = 0;
+
+  const visit = (child: unknown): void => {
+    if (!isComponent(child)) return;
+    if (!isMessageBlock(child) && isContainer(child) && stacked.has(child)) {
+      for (const nested of child.children) visit(nested);
+      return;
+    }
+    const rows = child.render(width);
+    if (
+      !isMessageBlock(child) &&
+      isContainer(child) &&
+      stacksChildren(child, width, rows.length)
+    ) {
+      for (const nested of child.children) visit(nested);
+      return;
+    }
+    if (rows.length === 0) return;
+    const block = readBlock(child, rows, width, pad);
+    if (leaves === null) {
+      const prev = prevLeaves?.[leafIndex];
+      if (prev !== undefined && prev.owner === child && prev.block === block) {
+        leafIndex++;
+        return;
+      }
+      leaves = prevLeaves ? prevLeaves.slice(0, leafIndex) : [];
+    }
+    leaves.push({ owner: child, block });
+    leafIndex++;
+  };
+
+  for (const child of chat.children) visit(child);
+  if (leafIndex === 0) return null;
+  if (leaves === null) {
+    if (prevLeaves !== undefined && leafIndex === prevLeaves.length) {
+      return previous;
+    }
+    leaves = prevLeaves ? prevLeaves.slice(0, leafIndex) : [];
+  }
+  return {
+    chat,
+    width,
+    pad,
+    leaves,
+    transcript: assembleTranscript(leaves),
+  };
+}
+
 /**
  * Render every chat child at `width` as plain rows.
  *
@@ -3345,44 +3602,16 @@ export function readChat(
   width: number,
   pad = 0,
 ): ChatTranscript {
-  const transcript: ChatTranscript = {
-    lines: [],
-    styled: [],
-    meta: [],
-    user: [],
-    block: [],
-  };
-  let message = -1;
-  let block: unknown;
-  const take = (owner: unknown, rows: readonly string[]): void => {
-    // Spacers and blank blocks belong to the message before them.
-    if (message < 0 || rows.some((line) => plain(line).trim() !== "")) {
-      message++;
-      transcript.user[message] = isUserMessage(owner);
-      if (isFoldable(owner)) block = owner;
+  const snapshot = readChatSnapshot(chat, width, pad, null);
+  return (
+    snapshot?.transcript ?? {
+      lines: [],
+      styled: [],
+      meta: [],
+      user: [],
+      block: [],
     }
-    for (const line of rows) {
-      transcript.styled.push(line);
-      transcript.lines.push(dedent(plain(line), pad));
-      transcript.meta.push(message);
-      transcript.block.push(block);
-    }
-  };
-  const visit = (child: unknown): void => {
-    if (!isComponent(child)) return;
-    const rows = child.render(width);
-    if (
-      !isMessageBlock(child) &&
-      isContainer(child) &&
-      stacksChildren(child, width, rows.length)
-    ) {
-      for (const nested of child.children) visit(nested);
-      return;
-    }
-    if (rows.length > 0) take(child, rows);
-  };
-  for (const child of chat.children) visit(child);
-  return transcript;
+  );
 }
 
 /** Whether the reader hid the thinking of `block`, falling back to Pi's setting. */
@@ -3447,6 +3676,12 @@ function themed(theme: Theme): PaintStyle {
 
 function cells(line: string): Cell[] {
   const out: Cell[] = [];
+  if (PRINTABLE_ASCII.test(line)) {
+    for (let index = 0; index < line.length; index++) {
+      out.push({ text: line[index], units: 1, width: 1 });
+    }
+    return out;
+  }
   for (const { segment } of GRAPHEMES.segment(line)) {
     const text = segment === "\t" ? TAB : segment;
     out.push({ text, units: segment.length, width: visibleWidth(text) });
@@ -3524,6 +3759,13 @@ function items(line: string): Item[] {
   let offset = 0;
   let last = 0;
   const pushText = (text: string): void => {
+    if (PRINTABLE_ASCII.test(text)) {
+      for (let index = 0; index < text.length; index++) {
+        out.push({ text: text[index], units: 1, offset, width: 1 });
+        offset += 1;
+      }
+      return;
+    }
     for (const { segment } of GRAPHEMES.segment(text)) {
       const drawn = segment === "\t" ? TAB : segment;
       out.push({
@@ -3545,6 +3787,27 @@ function items(line: string): Item[] {
   return out;
 }
 
+const isUnmarked = (row: SliceRow): boolean =>
+  row.cursorCol === undefined &&
+  row.selection === undefined &&
+  row.matches.length === 0;
+
+/**
+ * Fast path for a styled row with no cursor, selection or search match: keeps
+ * its escapes intact without per-grapheme segmentation.
+ */
+function paintUnmarkedStyledRow(line: string, width: number): string {
+  const clean = line.includes(`${ESC}_`) ? line.replace(APC_ESCAPE, "") : line;
+  const text = clean.includes("\t") ? clean.replaceAll("\t", TAB) : clean;
+  const used = visibleWidth(text);
+  if (used > width) {
+    const sliced = sliceByColumn(text, 0, width, true);
+    const slicedWidth = visibleWidth(sliced);
+    return sliced + " ".repeat(Math.max(0, width - slicedWidth)) + RESET;
+  }
+  return text + " ".repeat(width - used) + RESET;
+}
+
 /**
  * Paint the reader's marks over the chat's own styled line.
  *
@@ -3558,6 +3821,7 @@ function paintStyledRow(
   style: PaintStyle,
   pad: number,
 ): string {
+  if (isUnmarked(row)) return paintUnmarkedStyledRow(line, width);
   let out = "";
   let active = "";
   let run = "";
@@ -3815,7 +4079,14 @@ export class SurfView implements Component {
   /** Wheel events come here instead of scrolling the chat underneath. */
   readonly capturesViewportInput = true;
   private state: State;
-  /** Chat child index per transcript row, from the last read. */
+  /** Last read transcript snapshot, reused across unchanged frames. */
+  private snapshot: TranscriptSnapshot | null = null;
+  /** Cached match positions for the live search box's `index/count` label. */
+  private searchHits: {
+    readonly lines: readonly string[];
+    readonly query: string;
+    readonly positions: readonly Pos[];
+  } | null = null;
   /** The block each transcript row belongs to, from the last read. */
   private block: readonly unknown[] = [];
   /** The chat's own rendering per transcript row, from the last read. */
@@ -3886,7 +4157,10 @@ export class SurfView implements Component {
     for (const row of slice.rows) row.styled = this.styled[row.row];
     const rows = paintRows(slice, width, this.state.height, this.style);
     this.sync();
-    if (this.state.mode !== "search") return rows;
+    if (this.state.mode !== "search") {
+      this.searchHits = null;
+      return rows;
+    }
     const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
     return searchBox(
       rows,
@@ -3904,13 +4178,34 @@ export class SurfView implements Component {
   private result(): string {
     const query = this.state.searchInput;
     if (query === "") return "";
-    const { index, count } = searchCount(
-      this.state.lines,
-      this.state.cursor,
-      query,
-    );
-    if (count === 0) return "No matches";
-    return index === 0 ? "" : `${index}/${count}`;
+    const positions = this.liveMatches(query);
+    if (positions.length === 0) return "No matches";
+    const index = findPosIndex(positions, this.state.cursor);
+    return index < 0 ? "" : `${index + 1}/${positions.length}`;
+  }
+
+  /** Match start positions for the live search prompt, cached per `(lines, query)`. */
+  private liveMatches(query: string): readonly Pos[] {
+    if (
+      this.searchHits !== null &&
+      this.searchHits.lines === this.state.lines &&
+      this.searchHits.query === query
+    ) {
+      return this.searchHits.positions;
+    }
+    const matcher = compileSearch(query);
+    const positions: Pos[] = [];
+    for (let row = 0; row < this.state.lines.length; row++) {
+      for (const hit of findMatches(
+        this.state.lines[row] ?? "",
+        matcher,
+        false,
+      )) {
+        positions.push({ row, col: hit.start });
+      }
+    }
+    this.searchHits = { lines: this.state.lines, query, positions };
+    return positions;
   }
 
   private height(): number {
@@ -3929,7 +4224,21 @@ export class SurfView implements Component {
     height: number,
     current: State | undefined,
   ): State {
-    const transcript = this.transcript(width);
+    const chat = this.deps.chat();
+    const snapshot =
+      chat === undefined
+        ? null
+        : readChatSnapshot(chat, width, this.deps.pad, this.snapshot);
+    if (
+      current !== undefined &&
+      this.keep === null &&
+      snapshot !== null &&
+      snapshot === this.snapshot
+    ) {
+      return current.height === height ? current : setHeight(current, height);
+    }
+    this.snapshot = snapshot;
+    const transcript = snapshot?.transcript ?? null;
     this.block = transcript?.block ?? [];
     this.styled = transcript?.styled ?? [];
     const lines = transcript?.lines ?? [
@@ -3996,13 +4305,6 @@ export class SurfView implements Component {
       wantCol: null,
       following: false,
     };
-  }
-
-  private transcript(width: number): ChatTranscript | null {
-    const chat = this.deps.chat();
-    if (chat === undefined) return null;
-    const transcript = readChat(chat, width, this.deps.pad);
-    return transcript.lines.length > 0 ? transcript : null;
   }
 
   private apply(effect: Effect): void {
