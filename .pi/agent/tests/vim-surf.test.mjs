@@ -31,6 +31,7 @@ import vimSurf, {
   findChat,
   findInLine,
   findScrollRect,
+  foldAllBlocks,
   foldBlock,
   handleKey,
   installPromptEntry,
@@ -1982,10 +1983,23 @@ describe("vim-surf", () => {
         type: "fold",
         mode: "close",
       });
+      assert.deepEqual(runAction(state, "openAllFolds").effect, {
+        type: "foldAll",
+        mode: "open",
+      });
+      assert.deepEqual(runAction(state, "closeAllFolds").effect, {
+        type: "foldAll",
+        mode: "close",
+      });
       assert.equal(
         runAction(run(state, "select"), "toggleFold").effect,
         undefined,
         "folding would move the selection",
+      );
+      assert.equal(
+        runAction(run(state, "select"), "closeAllFolds").effect,
+        undefined,
+        "folding every block would move the selection",
       );
     });
   });
@@ -2564,6 +2578,49 @@ describe("vim-surf", () => {
       assert.equal(foldBlock(undefined, "toggle", false), null);
     });
 
+    test("folding all blocks folds the kind the cursor's block folds", () => {
+      const first = expandable(["t1"], true);
+      const second = expandable(["t2"], true);
+      const states = [];
+      const thinking = {
+        render: () => ["thinking"],
+        setHideThinkingBlock: (hidden) => states.push(hidden),
+      };
+      const rows = [first, thinking, second, first];
+
+      assert.equal(
+        foldAllBlocks(rows, first, "close", false),
+        "Collapsed blocks",
+      );
+      assert.deepEqual(
+        [first.expanded, second.expanded],
+        [false, false],
+        "every tool output closes, the repeated one once",
+      );
+      assert.deepEqual(states, [], "the thinking is left as it was");
+
+      assert.equal(
+        foldAllBlocks(rows, thinking, "open", true),
+        "Thinking shown",
+      );
+      assert.deepEqual(states, [false]);
+      assert.deepEqual(
+        [first.expanded, second.expanded],
+        [false, false],
+        "and the tool outputs are left alone",
+      );
+    });
+
+    test("folding all blocks does nothing from a row that folds nothing", () => {
+      const output = expandable(["t"], true);
+      const plainText = text(["a"]);
+      assert.equal(
+        foldAllBlocks([output, plainText], plainText, "close", false),
+        null,
+      );
+      assert.equal(output.expanded, true);
+    });
+
     test("plain drops CSI colors, OSC links and APC markers, and the right padding", () => {
       assert.equal(plain("\x1b[38;5;2mgreen\x1b[0m  "), "green");
       assert.equal(
@@ -3024,6 +3081,7 @@ describe("vim-surf", () => {
         copy: async () => {},
         open: async () => {},
         fold: () => null,
+        foldAll: () => null,
         notify: () => {},
         style: MARK_STYLE,
         requestRender: () => {},
@@ -3258,6 +3316,45 @@ describe("vim-surf", () => {
       });
       view.perform("toggleFold");
       assert.deepEqual(notices, []);
+    });
+
+    test("zM and zR fold every block of the cursor's kind and keep the cursor in place", () => {
+      const expandable = (...rows) => {
+        const target = {
+          expanded: true,
+          setExpanded(next) {
+            target.expanded = next;
+          },
+          render: () => (target.expanded ? rows : rows.slice(0, 1)),
+        };
+        return target;
+      };
+      const first = expandable("a1", "a2", "a3");
+      const second = expandable("b1", "b2", "b3");
+      const notices = [];
+      const { view } = mount([first, second], {
+        foldAll: (blocks, cursor, mode) =>
+          foldAllBlocks(blocks, cursor, mode, false),
+        notify: (text, level) => notices.push([text, level]),
+      });
+      view.render(20);
+      view.perform("closeAllFolds");
+      assert.deepEqual(notices, [["Collapsed blocks", "info"]]);
+      assert.deepEqual([first.expanded, second.expanded], [false, false]);
+      assert.match(
+        text(view.render(20)).join("\n"),
+        /\[b\]1/,
+        "a collapse that swallows the cursor's row leaves it in the block",
+      );
+      view.perform("fileStart");
+      view.perform("openAllFolds");
+      assert.deepEqual(notices.at(-1), ["Expanded blocks", "info"]);
+      assert.deepEqual([first.expanded, second.expanded], [true, true]);
+      assert.match(
+        text(view.render(20)).join("\n"),
+        /\[a\]1/,
+        "opening the blocks leaves the cursor on the row it was on",
+      );
     });
 
     test("typing shows the search prompt in a box over the top rows", () => {

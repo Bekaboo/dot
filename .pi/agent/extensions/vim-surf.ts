@@ -41,8 +41,11 @@
  *   - `ctrl+l` clears the highlights but keeps the pattern for `n`/`N`
  * - Links and files: `gx` opens a URL, `gf`/`]f` open a file at its line in
  *   `$VISUAL`/`$EDITOR`
- * - Folds: `za`, `zo` and `zc` toggle, open and close the tool output or the
- *   thinking of the block under the cursor
+ * - Folds:
+ *   - `za`, `zo` and `zc` toggle, open and close the tool output or the
+ *     thinking of the block under the cursor
+ *   - `zR` and `zM` open or close every block of the kind the cursor's own
+ *     block folds
  * - Entering and exit the transcript zone:
  *   - `vimSurf.open` (`ctrl+q`) to enter transcript and start surfing
  *   - `q` returns to the prompt
@@ -249,6 +252,8 @@ export const DEFAULT_KEYS = {
   openFold: ["zo"],
   toggleFold: ["za"],
   closeFold: ["zc"],
+  openAllFolds: ["zR"],
+  closeAllFolds: ["zM"],
   close: ["q"],
   closeInsert: ["i"],
   cancel: ["escape", "ctrl+c"],
@@ -472,6 +477,7 @@ type Effect =
   | { type: "copy"; text: string }
   | { type: "notice"; text: string }
   | { type: "fold"; mode: FoldMode }
+  | { type: "foldAll"; mode: FoldAllMode }
   | OpenTarget;
 
 interface State {
@@ -742,12 +748,31 @@ const FOLD_MODES: Record<"openFold" | "toggleFold" | "closeFold", FoldMode> = {
   closeFold: "close",
 };
 
+/** What `zR` and `zM` ask for; every block goes one way, so no toggling. */
+type FoldAllMode = Exclude<FoldMode, "toggle">;
+
+const FOLD_ALL_MODES: Record<"openAllFolds" | "closeAllFolds", FoldAllMode> = {
+  openAllFolds: "open",
+  closeAllFolds: "close",
+};
+
+/** What one chat block folds: a tool output's body, or thinking. */
+type FoldKind = "block" | "thinking";
+
 /** Status text a fold reports. */
 type FoldState =
   | "Expanded block"
   | "Collapsed block"
+  | "Expanded blocks"
+  | "Collapsed blocks"
   | "Thinking shown"
   | "Thinking hidden";
+
+/** Status text folding every block of one kind reports. */
+const FOLD_ALL_STATES: Record<FoldKind, Record<FoldAllMode, FoldState>> = {
+  block: { open: "Expanded blocks", close: "Collapsed blocks" },
+  thinking: { open: "Thinking shown", close: "Thinking hidden" },
+};
 
 /** Assistant messages whose thinking this reader folded, with the state it set. */
 const thinkingFolds = new WeakMap<object, boolean>();
@@ -876,6 +901,15 @@ interface SurfDeps {
   open(target: OpenTarget): Promise<void>;
   /** Fold the chat block the cursor is on, or null when it folds nothing. */
   fold(block: unknown, mode: FoldMode): FoldState | null;
+  /**
+   * Fold every block of the kind `cursor` folds, or null when it folds nothing.
+   * `blocks` holds one block per transcript row, in document order.
+   */
+  foldAll(
+    blocks: readonly unknown[],
+    cursor: unknown,
+    mode: FoldAllMode,
+  ): FoldState | null;
   notify(text: string, level: "info" | "warning" | "error"): void;
   requestRender(): void;
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
@@ -2696,6 +2730,11 @@ export function runAction(
       return state.mode === "normal"
         ? { state, effect: { type: "fold", mode: FOLD_MODES[action] } }
         : { state };
+    case "openAllFolds":
+    case "closeAllFolds":
+      return state.mode === "normal"
+        ? { state, effect: { type: "foldAll", mode: FOLD_ALL_MODES[action] } }
+        : { state };
     case "openFile": {
       const ref = fileAt(state.lines[state.cursor.row] ?? "", state.cursor.col);
       if (ref === null) {
@@ -3511,21 +3550,25 @@ export function findChat(tui: unknown): ChatLike | undefined {
   return isContainer(child) ? child : undefined;
 }
 
-/** Whether the block folds tool output or thinking, as `foldBlock` does. */
-function isFoldable(child: unknown): boolean {
+/** The fold a chat block offers, or null when it folds nothing, as `foldBlock` does. */
+function foldKind(child: unknown): FoldKind | null {
   const value = child as {
+    expanded?: unknown;
     setExpanded?: unknown;
     setHideThinkingBlock?: unknown;
   };
-  return (
-    typeof value?.setExpanded === "function" ||
-    typeof value?.setHideThinkingBlock === "function"
-  );
+  if (
+    typeof value?.setExpanded === "function" &&
+    typeof value.expanded === "boolean"
+  ) {
+    return "block";
+  }
+  return typeof value?.setHideThinkingBlock === "function" ? "thinking" : null;
 }
 
 /** Whether Pi draws this node as a message of its own rather than a wrapper. */
 function isMessageBlock(child: unknown): boolean {
-  return isUserMessage(child) || isFoldable(child);
+  return isUserMessage(child) || foldKind(child) !== null;
 }
 
 /**
@@ -3640,7 +3683,7 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
     if (message < 0 || cached.nonBlank) {
       message++;
       user[message] = isUserMessage(owner);
-      if (isFoldable(owner)) activeBlock = owner;
+      if (foldKind(owner) !== null) activeBlock = owner;
     }
     const count = cached.lines.length;
     for (let index = 0; index < count; index++) {
@@ -3767,27 +3810,51 @@ export function foldBlock(
   mode: FoldMode,
   hidden: boolean,
 ): FoldState | null {
-  const target = block as {
-    expanded?: unknown;
-    setExpanded?(value: boolean): void;
-    setHideThinkingBlock?(value: boolean): void;
-  } | null;
-  if (
-    typeof target?.setExpanded === "function" &&
-    typeof target.expanded === "boolean"
-  ) {
+  const kind = foldKind(block);
+  if (kind === "block") {
+    const target = block as {
+      readonly expanded: boolean;
+      setExpanded(value: boolean): void;
+    };
     const next = mode === "toggle" ? !target.expanded : mode === "open";
     target.setExpanded(next);
     return next ? "Expanded block" : "Collapsed block";
   }
-  if (typeof target?.setHideThinkingBlock === "function") {
+  if (kind === "thinking") {
+    const target = block as { setHideThinkingBlock(value: boolean): void };
     const next =
-      mode === "toggle" ? !thinkingHidden(target, hidden) : mode === "close";
+      mode === "toggle"
+        ? !thinkingHidden(block as object, hidden)
+        : mode === "close";
     target.setHideThinkingBlock(next);
     thinkingFolds.set(target, next);
     return next ? "Thinking hidden" : "Thinking shown";
   }
   return null;
+}
+
+/**
+ * Open or close every block of the kind the cursor's block folds, as `zR` and
+ * `zM` do.
+ *
+ * @param blocks - One block per transcript row, in document order with repeats.
+ * @param cursor - The block on the cursor's row, which picks the kind.
+ * @param mode - What the key asks for.
+ * @param hidden - Whether thinking starts hidden, from Pi's settings.
+ * @returns What happened, or null when the cursor's row folds nothing.
+ */
+export function foldAllBlocks(
+  blocks: readonly unknown[],
+  cursor: unknown,
+  mode: FoldAllMode,
+  hidden: boolean,
+): FoldState | null {
+  const kind = foldKind(cursor);
+  if (kind === null) return null;
+  for (const block of new Set(blocks)) {
+    if (foldKind(block) === kind) foldBlock(block, mode, hidden);
+  }
+  return FOLD_ALL_STATES[kind][mode];
 }
 
 /** The reader's colours from Pi's theme, so a light theme keeps the selection readable. */
@@ -4452,6 +4519,9 @@ export class SurfView implements Component {
       case "fold":
         this.fold(effect.mode);
         return;
+      case "foldAll":
+        this.foldAll(effect.mode);
+        return;
       case "copy":
         void this.deps
           .copy(effect.text)
@@ -4472,14 +4542,30 @@ export class SurfView implements Component {
     const block = this.block[row];
     const result = this.deps.fold(block, mode);
     if (result === null) return;
+    this.keepIn(block, row);
+    this.deps.notify(result, "info");
+    this.deps.requestRender();
+  }
+
+  /** `zR` and `zM`: fold every tool output, or every thinking block, the cursor's block folds. */
+  private foldAll(mode: FoldAllMode): void {
+    const row = this.state.cursor.row;
+    const block = this.block[row];
+    const result = this.deps.foldAll(this.block, block, mode);
+    if (result === null) return;
+    this.keepIn(block, row);
+    this.deps.notify(result, "info");
+    this.deps.requestRender();
+  }
+
+  /** Remember where the cursor is in `block` of row `row`, to put it back after the next read. */
+  private keepIn(block: unknown, row: number): void {
     const start = this.block.indexOf(block);
     this.keep = {
       block,
       offset: start >= 0 ? row - start : 0,
       col: this.state.cursor.col,
     };
-    this.deps.notify(result, "info");
-    this.deps.requestRender();
   }
 
   /** How many rows the block starting at `start` covers in the last read. */
@@ -4771,6 +4857,8 @@ class Surf {
       open: (target) =>
         openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
       fold: (block, mode) => foldBlock(block, mode, this.config.thinkingHidden),
+      foldAll: (blocks, cursor, mode) =>
+        foldAllBlocks(blocks, cursor, mode, this.config.thinkingHidden),
       notify: (text, level) => ctx.ui.notify(text, level),
       style: themed(theme),
       requestRender: () => tui.requestRender(),
