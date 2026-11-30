@@ -33,14 +33,15 @@
  *   - `ctrl+d`/`ctrl+u` half of one, `ctrl+f`/`ctrl+b` a whole one
  *   - `ctrl+e`/`ctrl+y` a single one
  *   - `zt`, `zz` and `zb` put the cursor row at the top/middle/bottom
- * - Messages: `]` and `[[` for the next and previous message you sent
+ * - Messages: `[[`/`]]` to go to the previous/next user message
  * - Search:
  *   - `/` and `?` with `n`/`N`
  *   - `ctrl+g`/`ctrl+t` step the preview to the next and previous match
  *   - `*`/`#` for the word or selection under the cursor
  *   - `ctrl+l` clears the highlights but keeps the pattern for `n`/`N`
- * - Links and files: `gx` opens a URL, `gf`/`]f` open a file at its line in
- *   `$VISUAL`/`$EDITOR`
+ * - Links and files:
+ *   - `gx` opens a URL
+ *   - `gf`/`]f` open a file at its line in `$VISUAL`/`$EDITOR`
  * - Folds:
  *   - `za`, `zo` and `zc` toggle, open and close the tool output or the
  *     thinking of the block under the cursor
