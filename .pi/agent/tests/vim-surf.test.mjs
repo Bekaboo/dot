@@ -613,7 +613,7 @@ describe("vim-surf", () => {
 
     /** Open the search prompt with the action, then type the query into it. */
     const find = (state, text, forward = true) =>
-      type(run(state, forward ? "search" : "searchBack"), text);
+      type(run(state, forward ? "searchForward" : "searchBackward"), text);
 
     /** Enter in the search prompt runs the query. */
     const enter = (state) => handleKey(state, "enter", keymap).state;
@@ -943,7 +943,7 @@ describe("vim-surf", () => {
         createState(buffer, { height: 2, follow: false }),
         "searchWord",
       ).state;
-      const prompt = runAction(starred, "search").state;
+      const prompt = runAction(starred, "searchForward").state;
       assert.equal(
         prompt.searchWholeWord,
         true,
@@ -1133,7 +1133,7 @@ describe("vim-surf", () => {
         height: 2,
         follow: false,
       });
-      const typed = type(run(start, "search"), "a");
+      const typed = type(run(start, "searchForward"), "a");
       assert.deepEqual(
         typed.cursor,
         { row: 0, col: 4 },
@@ -1155,7 +1155,7 @@ describe("vim-surf", () => {
         height: 2,
         follow: false,
       });
-      const opened = run(start, "search");
+      const opened = run(start, "searchForward");
 
       const typed = type(opened, "alpha");
       assert.equal(typed.searchInput, "alpha");
@@ -1205,7 +1205,7 @@ describe("vim-surf", () => {
 
     test("the prompt deletes like the prompt editor", () => {
       const start = createState(["alpha beta"], { height: 2, follow: false });
-      const withText = (text) => type(run(start, "search"), text);
+      const withText = (text) => type(run(start, "searchForward"), text);
       const edited = (text, ...list) => press(keymap, withText(text), ...list);
 
       assert.equal(edited("abc", "backspace").searchInput, "ab");
@@ -1257,7 +1257,7 @@ describe("vim-surf", () => {
       const keys = compileKeys({}, remapped);
       const pressed = (state, ...list) => press(keys, state, ...list);
       const start = createState(["alpha beta"], { height: 2, follow: false });
-      const typed = type(run(start, "search"), "alpha beta");
+      const typed = type(run(start, "searchForward"), "alpha beta");
       assert.equal(
         pressed(typed, "ctrl+backspace").searchInput,
         "alpha ",
@@ -1286,7 +1286,7 @@ describe("vim-surf", () => {
         height: 3,
         follow: false,
       });
-      const typed = type(run(start, "search"), "one");
+      const typed = type(run(start, "searchForward"), "one");
       assert.deepEqual(typed.cursor, { row: 0, col: 8 });
       const next = handleKey(typed, "ctrl+g", keymap).state;
       assert.equal(next.mode, "search", "the prompt stays open");
@@ -1329,7 +1329,7 @@ describe("vim-surf", () => {
     test("stepping the preview does nothing before a pattern is typed", () => {
       const opened = run(
         createState(["one"], { height: 2, follow: false }),
-        "search",
+        "searchForward",
       );
       assert.deepEqual(handleKey(opened, "ctrl+g", keymap).state.cursor, {
         row: 0,
@@ -1344,7 +1344,7 @@ describe("vim-surf", () => {
         follow: false,
       });
       const peeked = handleKey(
-        type(run(start, "search"), "one"),
+        type(run(start, "searchForward"), "one"),
         "ctrl+g",
         keymap,
       ).state;
@@ -1360,7 +1360,7 @@ describe("vim-surf", () => {
         height: 2,
         follow: false,
       });
-      const typed = type(run(start, "search"), "al");
+      const typed = type(run(start, "searchForward"), "al");
       assert.deepEqual(typed.cursor, { row: 1, col: 6 });
       const done = enter(typed);
       assert.equal(done.mode, "normal");
@@ -1374,7 +1374,7 @@ describe("vim-surf", () => {
         createState(["cat concatenate cat"], { height: 2, follow: false }),
         "searchWord",
       ).state;
-      const typed = type(run(starred, "search"), "conc");
+      const typed = type(run(starred, "searchForward"), "conc");
       assert.equal(typed.searchQuery, "conc");
       assert.deepEqual(typed.cursor, { row: 0, col: 4 });
       const cancelled = handleKey(typed, "escape", keymap).state;
@@ -1392,7 +1392,7 @@ describe("vim-surf", () => {
         createState(["cat concatenate cat"], { height: 2, follow: false }),
         "searchWord",
       ).state;
-      const opened = run(starred, "search");
+      const opened = run(starred, "searchForward");
       assert.equal(opened.searchInput, "");
       const cancelled = handleKey(opened, "backspace", keymap).state;
       assert.equal(cancelled.mode, "normal");
@@ -1411,7 +1411,7 @@ describe("vim-surf", () => {
       const typed = type(
         run(
           createState(["alpha beta"], { height: 2, follow: false }),
-          "search",
+          "searchForward",
         ),
         "zz",
       );
@@ -1435,7 +1435,7 @@ describe("vim-surf", () => {
         }),
         cursor: { row: 1, col: 11 },
       };
-      const typed = type(run(start, "searchBack"), "a");
+      const typed = type(run(start, "searchBackward"), "a");
       assert.deepEqual(typed.cursor, { row: 1, col: 10 });
       const erased = handleKey(typed, "backspace", keymap).state;
       assert.equal(erased.searchQuery, null);
@@ -1445,14 +1445,14 @@ describe("vim-surf", () => {
         type(
           run(
             createState(["alpha beta"], { height: 2, follow: false }),
-            "search",
+            "searchForward",
           ),
           "beta",
         ),
       );
       const prompt = runAction(
         { ...found, cursor: { row: 0, col: 11 } },
-        "searchBack",
+        "searchBackward",
       ).state;
       const repeated = handleKey(prompt, "enter", keymap).state;
       assert.equal(repeated.searchQuery, "beta");
@@ -1465,7 +1465,7 @@ describe("vim-surf", () => {
         "select",
         "right",
       );
-      const typed = type(run(selected, "search"), "o");
+      const typed = type(run(selected, "searchForward"), "o");
       assert.equal(typed.mode, "search");
       assert.deepEqual(typed.cursor, { row: 0, col: 6 });
       const cancelled = handleKey(typed, "escape", keymap).state;
@@ -1558,7 +1558,7 @@ describe("vim-surf", () => {
         "searchWord",
       ).state;
       const cleared = runAction(starred, "clearSearch").state;
-      const typed = type(run(cleared, "search"), "cat");
+      const typed = type(run(cleared, "searchForward"), "cat");
       assert.equal(
         visibleSlice(typed).rows[0].matches.length,
         2,
@@ -3391,7 +3391,7 @@ describe("vim-surf", () => {
 
     test("typing shows the search prompt in a box over the top rows", () => {
       const { view } = mount(["one", "two", "one", "zzz"]);
-      view.perform("search");
+      view.perform("searchForward");
       view.handleInput("o");
       const rows = view.render(20).map((row) => plain(row));
       assert.equal(rows.length, 4, "the prompt costs no row of the transcript");
@@ -3429,7 +3429,7 @@ describe("vim-surf", () => {
     test("the match counter follows the preview steps", () => {
       const { view } = mount(["one two one", "zzz one"]);
       view.perform("fileStart");
-      view.perform("search");
+      view.perform("searchForward");
       for (const char of "one") view.handleInput(char);
       const box = () => plain(view.render(20)[2]);
       assert.match(
@@ -3651,7 +3651,7 @@ describe("vim-surf", () => {
     test("the live search counter updates when chat rows arrive mid-search", () => {
       const { view, chat } = mount(["alpha", "beta", "alpha", "tail"]);
       view.perform("fileStart");
-      view.perform("search");
+      view.perform("searchForward");
       view.handleInput("a");
       view.handleInput("l");
       assert.match(plain(view.render(20)[2]), /2\/2/);

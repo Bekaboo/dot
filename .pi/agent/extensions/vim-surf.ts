@@ -232,8 +232,8 @@ export const DEFAULT_KEYS = {
   percentJump: [],
   messageNext: ["]]"],
   messagePrev: ["[["],
-  search: ["/"],
-  searchBack: ["?"],
+  searchForward: ["/"],
+  searchBackward: ["?"],
   searchNext: ["n"],
   searchPrev: ["N"],
   searchPreviewNext: ["ctrl+g"],
@@ -2782,9 +2782,9 @@ export function runAction(
       return { state: move(state, messageStart(state, true)) };
     case "messagePrev":
       return { state: move(state, messageStart(state, false)) };
-    case "search":
-    case "searchBack":
-      return openSearch(state, action === "search");
+    case "searchForward":
+    case "searchBackward":
+      return openSearch(state, action === "searchForward");
     case "searchNext":
       return repeatSearch(state, true);
     case "searchPrev":
