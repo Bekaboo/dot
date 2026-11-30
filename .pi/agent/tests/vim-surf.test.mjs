@@ -2609,6 +2609,7 @@ describe("vim-surf", () => {
         columns: () => 20,
         scrolloff: 0,
         pad: 0,
+        sync: () => {},
         chat: () => chat,
         keymap,
         normalize: (data) => normalizeKey(data, KEY_OPTIONS),
@@ -2922,6 +2923,29 @@ describe("vim-surf", () => {
       assert.equal(rows.length, 10, "the viewport is full");
     });
 
+    test("the reader keeps the chat's scroll view in step for the ruler", () => {
+      const buffer = Array.from({ length: 10 }, (_, index) => `row ${index}`);
+      const synced = [];
+      const { view } = mount(buffer, {
+        rows: () => 3,
+        sync: (top, following) => synced.push([top, following]),
+      });
+      assert.deepEqual(synced.at(-1), [7, true], "opens following the end");
+      view.perform("fileStart");
+      assert.deepEqual(synced.at(-1), [0, false]);
+      view.perform("halfDown");
+      assert.deepEqual(synced.at(-1), [1, false]);
+      view.perform("fileEnd");
+      assert.deepEqual(synced.at(-1), [7, true]);
+      const before = synced.length;
+      view.perform("down");
+      assert.equal(
+        synced.length,
+        before,
+        "a move that scrolls nothing says nothing",
+      );
+    });
+
     test("the wheel scrolls the reader and the next frame shows the new top", () => {
       const { view } = mount(["a", "b", "c", "d", "e", "f"]);
       assert.match(view.render(20)[0], /^c/, "starts at the end of the chat");
@@ -3178,7 +3202,11 @@ describe("vim-surf", () => {
         let component;
         let finish;
         let options;
-        const scrollView = { child: chat };
+        const scrolled = [];
+        const scrollView = {
+          child: chat,
+          scrollTo: (top, options) => scrolled.push([top, options]),
+        };
         const tui = {
           terminal: { rows: 6, columns: 30 },
           requestRender: () => {},
@@ -3223,6 +3251,11 @@ describe("vim-surf", () => {
           "the overlay covers the chat, not the prompt or the status line",
         );
         assert.equal(component.render(30).length, 4, "one row per chat row");
+        assert.deepEqual(
+          scrolled.at(-1),
+          [0, { disableFollow: false }],
+          "the chat's own scroll view follows the reader, for the footer's ruler",
+        );
         component.perform("close");
         await opening;
         assert.equal(watching(), 0, "closing releases the listener");

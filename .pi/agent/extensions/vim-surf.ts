@@ -2887,6 +2887,17 @@ function dedent(line: string, padding: number): string {
   return line.slice(at);
 }
 
+/** One axis of Pi's transcript scroll view, as far as the reader drives it. */
+interface ChatScroll {
+  scrollTo(top: number, options?: { disableFollow?: boolean }): void;
+}
+
+/** The scroll view the chat lives in; `getPrimaryScrollView` is private in Pi's typings. */
+function transcriptScroll(tui: unknown): ChatScroll | undefined {
+  const runtime = tui as { getPrimaryScrollView?(): ChatScroll | undefined };
+  return runtime.getPrimaryScrollView?.();
+}
+
 /** Pi's user-message component, recognized by shape because Pi's bundle renames the classes. */
 function isUserMessage(child: unknown): boolean {
   const value = child as Record<string, unknown>;
@@ -3485,6 +3496,13 @@ interface SurfDeps {
   chat(): ChatLike | undefined;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   scrolloff: number;
+  /**
+   * Scroll the chat's own view to the reader's viewport. The reader paints the
+   * transcript itself, so without this the chat -- and anything reading its
+   * scroll view, such as the footer's ruler -- would report where it was before
+   * the reader opened.
+   */
+  sync(top: number, following: boolean): void;
   /** Columns Pi pads every transcript row with. */
   pad: number;
   keymap: Keymap;
@@ -3510,6 +3528,9 @@ export class SurfView implements Component {
   private block: readonly unknown[] = [];
   /** The chat's own rendering per transcript row, from the last read. */
   private styled: readonly string[] = [];
+  /** The viewport last handed to the chat's scroll view. */
+  private synced: { readonly top: number; readonly following: boolean } | null =
+    null;
   /** Where in its block the cursor sits, to put it back after the next read. */
   private keep: {
     readonly block: unknown;
@@ -3523,6 +3544,7 @@ export class SurfView implements Component {
     this.deps = deps;
     this.style = deps.style ?? DEFAULT_STYLE;
     this.state = this.read(deps.columns(), this.height(), undefined);
+    this.sync();
   }
 
   handleInput(data: string): void {
@@ -3546,11 +3568,22 @@ export class SurfView implements Component {
   private dispatch(result: HandleResult): void {
     this.state = result.state;
     if (result.effect) this.apply(result.effect);
+    this.sync();
+  }
+
+  /** Tell the chat where the reader is, once per actual move. */
+  private sync(): void {
+    const top = this.state.top;
+    const following = this.state.following;
+    if (this.synced?.top === top && this.synced.following === following) return;
+    this.synced = { top, following };
+    this.deps.sync(top, following);
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type !== "wheel") return undefined;
     this.state = scrollBy(this.state, event.wheelDelta ?? 0);
+    this.sync();
     this.deps.requestRender();
     return { handled: true };
   }
@@ -3560,6 +3593,7 @@ export class SurfView implements Component {
     const slice = visibleSlice(this.state);
     for (const row of slice.rows) row.styled = this.styled[row.row];
     const rows = paintRows(slice, width, this.state.height, this.style);
+    this.sync();
     if (this.state.mode !== "search") return rows;
     const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
     return searchBox(rows, width, prompt, this.style, this.result());
@@ -3993,6 +4027,8 @@ class Surf {
       chat: () => findChat(tui),
       scrolloff: this.config.scrolloff,
       pad: this.config.pad,
+      sync: (top, following) =>
+        transcriptScroll(tui)?.scrollTo(top, { disableFollow: !following }),
       keymap: this.config.keys,
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: (text) => copyToClipboard(text),
