@@ -797,6 +797,65 @@ describe("vim-surf", () => {
       });
     });
 
+    test("percentJump goes that far down, on the first non-blank", () => {
+      const buffer = Array.from({ length: 40 }, (_, index) =>
+        index === 19 ? "  indented twenty" : `row ${index}`,
+      );
+      const start = createState(buffer, { height: 10, follow: false });
+      const at = (count) => runAction(start, "percentJump", count).state.cursor;
+      assert.deepEqual(at(1), { row: 0, col: 0 });
+      assert.deepEqual(at(5), { row: 1, col: 0 }, "(5 * 40 + 99) / 100");
+      assert.deepEqual(at(50), { row: 19, col: 2 }, "on the first non-blank");
+      assert.deepEqual(at(100), { row: 39, col: 0 });
+      assert.deepEqual(at(200), { row: 39, col: 0 }, "clipped to the end");
+    });
+
+    test("a counted matchBracket hands the jump to percentJump", () => {
+      const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
+      const key = DEFAULT_KEYS.matchBracket[0];
+      const typed = (tokens) =>
+        tokens.reduce(
+          (state, token) => handleKey(state, token, keymap).state,
+          createState(buffer, { height: 10, follow: false }),
+        );
+      assert.deepEqual(typed(["5", key]).cursor, { row: 1, col: 0 });
+      assert.deepEqual(
+        typed(["1", key]).cursor,
+        { row: 0, col: 0 },
+        "a typed one is a percentage too, though a bare keypress is not",
+      );
+    });
+
+    test("percentJump takes a key of its own", () => {
+      const keys = compileKeys({ percentJump: ["P"] });
+      assert.deepEqual(resolveKeys(keys, [], "P"), {
+        action: "percentJump",
+        pending: [],
+      });
+      const start = createState(
+        Array.from({ length: 40 }, (_, index) => `row ${index}`),
+        { height: 10, follow: false },
+      );
+      const pressed = ["5", "P"].reduce(
+        (state, token) => handleKey(state, token, keys).state,
+        start,
+      );
+      assert.deepEqual(pressed.cursor, { row: 1, col: 0 });
+    });
+
+    test("a counted percentJump in the operator copies the rows down to it", () => {
+      const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
+      const effects = [];
+      let state = createState(buffer, { height: 10, follow: false });
+      const tokens = [DEFAULT_KEYS.yank[0], "5", DEFAULT_KEYS.matchBracket[0]];
+      for (const token of tokens) {
+        const result = handleKey(state, token, keymap);
+        state = result.state;
+        if (result.effect) effects.push(result.effect);
+      }
+      assert.deepEqual(effects, [{ type: "copy", text: "row 0\nrow 1" }]);
+    });
+
     test("messageNext and messagePrev move between the messages the user sent", () => {
       const top = run(open(), "fileStart");
       assert.deepEqual(run(top, "messageNext").cursor, { row: 3, col: 0 });

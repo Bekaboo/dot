@@ -17,7 +17,8 @@
  *     count, to that row, `{`/`}` between paragraphs
  *   - `f`/`F`/`t`/`T` and then a character; `;` and `,` repeat that search,
  *     the second one the other way
- *   - `%` to the matching one
+ *   - `%` to the matching bracket
+ *   - `[count]%` that far down the transcript, the `percentJump` action
  * - Text selection and copying:
  *   - `v`/`V`/`ctrl+v` enters visual mode
  *   - `y` in visual mode copies the selected text
@@ -925,6 +926,7 @@ export const DEFAULT_KEYS = {
   paragraphNext: ["}"],
   paragraphPrev: ["{"],
   matchBracket: ["%"],
+  percentJump: [],
   messageNext: ["]]"],
   messagePrev: ["[["],
   search: ["/"],
@@ -1596,7 +1598,7 @@ export function handleKey(
   }
   return runAction(
     { ...state, pending: [], count: null },
-    resolution.action,
+    countedAction(resolution.action, state.count !== null),
     state.count ?? 1,
   );
 }
@@ -1738,7 +1740,10 @@ function handleOperatorKey(
   if (resolution.action === undefined) {
     return { state: { ...state, operatorKeys: resolution.pending } };
   }
-  const action = resolution.action;
+  const action = countedAction(
+    resolution.action,
+    state.count !== null || operator.count > 1,
+  );
   const moved: State = { ...state, operatorKeys: [], count: null };
   const kind = CHAR_MOTIONS.get(action);
   if (kind !== undefined) {
@@ -1751,6 +1756,10 @@ function handleOperatorKey(
     return copyRows(state, state.cursor.row, state.cursor.row + times - 1);
   }
   if (action === "yankCode") return runAction(clearOperator(state), "yankCode");
+  // The percent jump is absolute, so a repeated motion would not scale it.
+  if (action === "percentJump") {
+    return copyRows(moved, state.cursor.row, percentRow(moved, times));
+  }
   if (!MOTIONS.has(action)) return { state: clearOperator(moved) };
   const target = motionTarget(moved, action, times);
   if (target === null) return nothingToYank(moved);
@@ -2213,6 +2222,8 @@ export function runAction(
       return repeatSearch(state, true);
     case "searchPrev":
       return repeatSearch(state, false);
+    case "percentJump":
+      return { state: percentJump(state, count) };
     case "searchWord":
       return searchWord(state, true);
     case "searchWordBack":
@@ -2271,6 +2282,37 @@ function repeatCharSearch(
     };
   }
   return { state: move(run.state, run.hit.pos) };
+}
+
+/**
+ * The action a key runs, given the count typed before it: `%` doubles as the
+ * percent jump, and the two are separate actions here.
+ *
+ * @param counted - Whether a count was typed, which `runAction` can no longer
+ *   tell apart from a count of one.
+ */
+function countedAction(action: Action, counted: boolean): Action {
+  return counted && action === "matchBracket" ? "percentJump" : action;
+}
+
+/**
+ * Row `count` percent into the transcript, by vim's `{count}%` formula
+ * `(count * rows + 99) / 100`, in whole rows and clipped to the buffer.
+ */
+function percentRow(state: Pick<State, "lines">, count: number): number {
+  const rows = state.lines.length;
+  const line = Math.floor((count * rows + 99) / 100);
+  return clamp(line - 1, 0, Math.max(0, rows - 1));
+}
+
+/** Vim's `{count}%`: the first non-blank of the row `count` percent down. */
+function percentJump(state: State, count: number): State {
+  const row = percentRow(state, count);
+  const line = state.lines[row] ?? "";
+  return move(state, {
+    row,
+    col: clampCol(state, row, line.length - line.trimStart().length),
+  });
 }
 
 function motion(
