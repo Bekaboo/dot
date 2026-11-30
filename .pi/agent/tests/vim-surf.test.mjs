@@ -1940,6 +1940,37 @@ describe("vim-surf", () => {
       );
     });
 
+    test("charRepeatBack keeps its direction, and charRepeat the explicit one", () => {
+      const lines = ["a-b-c-d-e"];
+      const path = (col, ...list) => {
+        const columns = [];
+        let state = {
+          ...createState(lines, { height: 2, follow: false }),
+          cursor: { row: 0, col },
+        };
+        for (const token of list) {
+          state = handleKey(state, token, keymap).state;
+          columns.push(state.cursor.col);
+        }
+        return columns;
+      };
+      assert.deepEqual(
+        path(0, "f", "-", ";", ";", ",", ","),
+        [0, 1, 3, 5, 3, 1],
+        "two reverses in a row keep going back, as vim does",
+      );
+      assert.deepEqual(
+        path(0, "f", "-", ",", ";"),
+        [0, 1, 1, 3],
+        "a repeat after a reverse still repeats the explicit direction",
+      );
+      assert.deepEqual(
+        path(8, "F", "-", ",", ","),
+        [8, 7, 7, 7],
+        "reversing from the end finds nothing ahead",
+      );
+    });
+
     test("character motions extend a visual selection", () => {
       const forward = press(
         ["abcdef"],

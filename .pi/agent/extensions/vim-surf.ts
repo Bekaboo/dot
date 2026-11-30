@@ -407,7 +407,11 @@ interface State {
   /** Keys held back while a longer motion after the operator is still possible. */
   readonly operatorKeys: readonly string[];
   readonly charWaiting: CharWaiting | null;
-  /** The last `f`/`F`/`t`/`T`, which `;` and `,` repeat. */
+  /**
+   * The last `f`/`F`/`t`/`T` typed, which `;` and `,` repeat. Its `kind` is the
+   * direction of that explicit motion: `;` repeats it and `,` reverses it, so
+   * pressing `,` twice keeps going the same way, as vim's does.
+   */
   readonly charSearch: {
     readonly kind: CharMotion;
     readonly char: string;
@@ -2099,10 +2103,14 @@ function runCharSearch(
   char: string,
   count: number,
   from: Pos,
+  remembered: CharMotion = kind,
 ): { state: State; hit: CharHit | null } {
   const hit = charMotionTarget(state.lines, from, kind, char, count);
   return {
-    state: { ...state, charSearch: { kind, char, at: hit?.at ?? from } },
+    state: {
+      ...state,
+      charSearch: { kind: remembered, char, at: hit?.at ?? from },
+    },
     hit,
   };
 }
@@ -2124,6 +2132,7 @@ function repeatOperatorCharSearch(
     search.char,
     count,
     searchStart(state.cursor, search.at, forward),
+    search.kind,
   );
   return run.hit === null
     ? nothingToYank(run.state)
@@ -2547,6 +2556,7 @@ function repeatCharSearch(
     search.char,
     count,
     searchStart(state.cursor, search.at, FORWARD_CHAR_MOTIONS.has(kind)),
+    search.kind,
   );
   if (run.hit === null) {
     return {
