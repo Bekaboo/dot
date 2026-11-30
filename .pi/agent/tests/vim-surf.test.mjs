@@ -421,6 +421,8 @@ describe("vim-surf", () => {
       assert.deepEqual(normalizeKey("\x04", KEY_OPTIONS), ["ctrl+d"]);
       assert.deepEqual(normalizeKey("\x1b", KEY_OPTIONS), ["escape"]);
       assert.deepEqual(normalizeKey("\x1b[1;5A", KEY_OPTIONS), ["ctrl+up"]);
+      assert.deepEqual(normalizeKey("\x1b/", KEY_OPTIONS), ["alt+/"]);
+      assert.deepEqual(normalizeKey("\x1b?", KEY_OPTIONS), ["alt+?"]);
       assert.deepEqual(normalizeKey("hi there", KEY_OPTIONS), [
         "h",
         "i",
@@ -1616,13 +1618,134 @@ describe("vim-surf", () => {
       );
     });
 
+    test("searchForwardWithinSelection and searchBackwardWithinSelection stay inside the selection", () => {
+      const buffer = ["one two one", "one two one"];
+      const selected = run(
+        createState(buffer, { height: 2, follow: false }),
+        "down",
+        "lineStart",
+        "right",
+        "right",
+        "right",
+        "select",
+        "lineEnd",
+      );
+      const found = enter(
+        type(runAction(selected, "searchForwardWithinSelection").state, "one"),
+      );
+      assert.equal(found.mode, "normal", "the selection is left");
+      assert.deepEqual(
+        visibleSlice(found).rows.map((row) => row.matches),
+        [[], [{ start: 8, end: 11 }]],
+        "only the match inside the selection is painted",
+      );
+      assert.deepEqual(
+        run(found, "searchNext").cursor,
+        { row: 1, col: 8 },
+        "searchNext wraps inside the selection",
+      );
+      assert.deepEqual(run(found, "searchPrev").cursor, { row: 1, col: 8 });
+
+      const rows = run(
+        createState(buffer, { height: 2, follow: false }),
+        "selectLine",
+        "down",
+      );
+      const forward = enter(
+        type(runAction(rows, "searchForwardWithinSelection").state, "one"),
+      );
+      assert.deepEqual(forward.cursor, { row: 1, col: 8 });
+      const back = enter(
+        type(runAction(rows, "searchBackwardWithinSelection").state, "one"),
+      );
+      assert.equal(back.searchForward, false);
+      assert.deepEqual(
+        back.cursor,
+        { row: 0, col: 8 },
+        "the nearest match before the cursor, wrapping up a row",
+      );
+
+      const bare = createState(buffer, { height: 2, follow: false });
+      for (const action of [
+        "searchForwardWithinSelection",
+        "searchBackwardWithinSelection",
+      ]) {
+        const result = runAction(bare, action);
+        assert.equal(result.state.mode, "normal", `${action} opens no prompt`);
+        assert.equal(result.effect, undefined, action);
+      }
+    });
+
+    test("a scoped match must lie inside the selection's columns", () => {
+      const block = run(
+        createState(["abcabc", "abcabc"], { height: 2, follow: false }),
+        "selectBlock",
+        "right",
+        "down",
+      );
+      const found = enter(
+        type(runAction(block, "searchForwardWithinSelection").state, "ab"),
+      );
+      assert.deepEqual(
+        visibleSlice(found).rows.map((row) => row.matches),
+        [[{ start: 0, end: 2 }], [{ start: 0, end: 2 }]],
+        "the block's columns of every row, and no match starting past them",
+      );
+      const overrun = type(
+        runAction(block, "searchForwardWithinSelection").state,
+        "abc",
+      );
+      assert.deepEqual(handleKey(overrun, "enter", keymap).effect, {
+        type: "notice",
+        text: "Pattern not found: abc",
+      });
+    });
+
+    test("a plain search drops the scope; cancelling puts it back", () => {
+      const selected = run(
+        createState(["one two one", "one two one"], {
+          height: 2,
+          follow: false,
+        }),
+        "down",
+        "lineStart",
+        "right",
+        "right",
+        "right",
+        "select",
+        "lineEnd",
+      );
+      const scoped = enter(
+        type(runAction(selected, "searchForwardWithinSelection").state, "one"),
+      );
+      const prompt = run(scoped, "searchForward");
+      assert.equal(
+        prompt.searchScope,
+        null,
+        "a plain search looks at the whole buffer",
+      );
+      const cancelled = handleKey(prompt, "escape", keymap).state;
+      assert.deepEqual(
+        visibleSlice(cancelled).rows.map((row) => row.matches),
+        [[], [{ start: 8, end: 11 }]],
+        "cancelling puts the scoped highlights back",
+      );
+      const plain = enter(type(prompt, "one"));
+      assert.equal(plain.searchScope, null);
+      assert.deepEqual(
+        plain.cursor,
+        { row: 0, col: 0 },
+        "the match outside the old selection is found again",
+      );
+    });
+
     test("the search prompt inside a selection returns to it", () => {
       const selected = run(
         createState(["one two", "three"], { height: 2 }),
         "select",
         "right",
       );
-      const typed = handleKey(selected, "/", keymap).state;
+      const typed = runAction(selected, "searchForward").state;
       assert.equal(typed.mode, "search");
       const back = handleKey(typed, "escape", keymap).state;
       assert.equal(back.mode, "visual");

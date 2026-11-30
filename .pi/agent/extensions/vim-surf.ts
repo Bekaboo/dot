@@ -37,6 +37,7 @@
  * - Messages: `[[`/`]]` to go to the previous/next user message
  * - Search:
  *   - `/` and `?` with `n`/`N`
+ *   - `alt+/`/`alt+?` the same, but only inside the selection
  *   - `ctrl+g`/`ctrl+t` step the preview to the next and previous match
  *   - `*`/`#` for the word or selection under the cursor
  *   - `ctrl+l` clears the highlights but keeps the pattern for `n`/`N`
@@ -240,6 +241,8 @@ export const DEFAULT_KEYS = {
   searchPreviewPrev: ["ctrl+t"],
   searchWord: ["*"],
   searchWordBack: ["#"],
+  searchForwardWithinSelection: ["alt+/"],
+  searchBackwardWithinSelection: ["alt+?"],
   clearSearch: ["ctrl+l"],
   select: ["v"],
   selectLine: ["V"],
@@ -452,6 +455,7 @@ interface SearchPrompt {
     readonly wholeWord: boolean;
     readonly highlight: boolean;
     readonly forward: boolean;
+    readonly scope: Bounds | null;
   };
 }
 
@@ -544,6 +548,8 @@ interface State {
   /** The `/` or `?` in progress; null outside one. */
   readonly prompt: SearchPrompt | null;
   readonly searchQuery: string | null;
+  /** The selection a scoped search matches in; null matches the whole buffer. */
+  readonly searchScope: Bounds | null;
   /** The query came from `*` / `#`, so it only matches whole words. */
   readonly searchWholeWord: boolean;
   /** Whether the query's matches are painted; `ctrl+l` turns that off. */
@@ -1629,26 +1635,57 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** First match after (or before) the cursor, wrapping around the whole buffer. */
+/**
+ * Whether `hit` lies inside `scope`: its row is one the scope covers and both
+ * of its ends are in the selected columns of that row. A word running past the
+ * selection's edge is not a match.
+ */
+function scopeHolds(
+  scope: Bounds,
+  row: number,
+  text: string,
+  hit: Range,
+): boolean {
+  if (row < scope.start.row || row > scope.end.row) return false;
+  const allowed = selectionOnRow(text, row, scope);
+  return hit.start >= allowed.start && hit.end <= allowed.end;
+}
+
+/**
+ * First match after (or before) the cursor, wrapping around the buffer or,
+ * with a `scope`, the rows and columns it selects.
+ *
+ * @param scope - Selection a scoped search stays inside; null searches every row.
+ */
 function searchFrom(
   lines: readonly string[],
   cur: Pos,
   query: string,
   forward: boolean,
   wholeWord = false,
+  scope: Bounds | null = null,
 ): Pos | null {
-  const rowCount = lines.length;
-  if (query === "" || rowCount === 0) return null;
+  if (query === "" || lines.length === 0) return null;
+  const first = clamp(scope?.start.row ?? 0, 0, lines.length - 1);
+  const last = clamp(scope?.end.row ?? lines.length - 1, 0, lines.length - 1);
+  const rowCount = last - first + 1;
+  // A cursor outside the scope has no column to start after, so the scan just
+  // covers the scope's rows from its top.
+  const from = cur.row >= first && cur.row <= last ? cur.row : null;
+  const origin = from ?? first;
   const matcher = compileSearch(query);
+  // One step past the last row revisits the origin row, where a match before
+  // the cursor is found when nothing else follows the cursor.
   for (let step = 0; step <= rowCount; step++) {
+    const offset = forward ? step : -step;
     const row =
-      (((cur.row + (forward ? step : -step)) % rowCount) + rowCount) % rowCount;
-    const hits = findMatches(lines[row] ?? "", matcher, wholeWord).filter(
-      (hit) => {
-        if (step !== 0) return true;
-        return forward ? hit.start > cur.col : hit.start < cur.col;
-      },
-    );
+      first + ((((origin - first + offset) % rowCount) + rowCount) % rowCount);
+    const text = lines[row] ?? "";
+    const hits = findMatches(text, matcher, wholeWord).filter((hit) => {
+      if (scope !== null && !scopeHolds(scope, row, text, hit)) return false;
+      if (step !== 0 || from === null) return true;
+      return forward ? hit.start > cur.col : hit.start < cur.col;
+    });
     const hit = forward ? hits[0] : hits[hits.length - 1];
     if (hit !== undefined) return { row, col: hit.start };
   }
@@ -2073,6 +2110,7 @@ export function createState(
     searchKill: "",
     prompt: null,
     searchQuery: null,
+    searchScope: null,
     searchWholeWord: false,
     searchHighlight: true,
     searchForward: true,
@@ -2152,18 +2190,21 @@ export function visibleSlice(state: State): Slice {
   const query = state.searchQuery ?? "";
   const matcher =
     state.searchHighlight && query !== "" ? compileSearch(query) : null;
+  const scope = state.searchScope;
   const bounds = selectionBounds(state);
   const rows: SliceRow[] = [];
   const end = Math.min(state.lines.length, state.top + state.height);
   for (let row = state.top; row < end; row++) {
     const text = state.lines[row] ?? "";
+    const found =
+      matcher === null ? [] : findMatches(text, matcher, state.searchWholeWord);
     const slice: SliceRow = {
       row,
       text,
       matches:
-        matcher !== null
-          ? findMatches(text, matcher, state.searchWholeWord)
-          : [],
+        scope === null
+          ? found
+          : found.filter((hit) => scopeHolds(scope, row, text, hit)),
     };
     if (row === state.cursor.row) slice.cursorCol = state.cursor.col;
     if (bounds !== null && row >= bounds.start.row && row <= bounds.end.row) {
@@ -2521,10 +2562,14 @@ function nothingToYank(state: State): HandleResult {
 }
 
 /**
- * Open the search prompt, remembering the mode to return to, the direction and
- * the search it is about to replace.
+ * Open the search prompt, remembering the mode to return to, the direction,
+ * the rows it may match in, and the search it is about to replace.
  */
-function openSearch(state: State, forward: boolean): HandleResult {
+function openSearch(
+  state: State,
+  forward: boolean,
+  scope: Bounds | null = null,
+): HandleResult {
   return {
     state: {
       ...state,
@@ -2533,6 +2578,7 @@ function openSearch(state: State, forward: boolean): HandleResult {
       searchCursor: 0,
       searchForward: forward,
       searchReturn: state.mode,
+      searchScope: scope,
       prompt: {
         anchor: state.cursor,
         previous: {
@@ -2540,6 +2586,7 @@ function openSearch(state: State, forward: boolean): HandleResult {
           wholeWord: state.searchWholeWord,
           highlight: state.searchHighlight,
           forward: state.searchForward,
+          scope: state.searchScope,
         },
       },
     },
@@ -2785,6 +2832,12 @@ export function runAction(
     case "searchForward":
     case "searchBackward":
       return openSearch(state, action === "searchForward");
+    case "searchForwardWithinSelection":
+    case "searchBackwardWithinSelection":
+      return searchWithinSelection(
+        state,
+        action === "searchForwardWithinSelection",
+      );
     case "searchNext":
       return repeatSearch(state, true);
     case "searchPrev":
@@ -3398,7 +3451,14 @@ function typeInto(state: State, token: string): SearchEdit | null {
 function stepMatch(state: State, forward: boolean): HandleResult {
   const query = state.searchInput;
   if (query === "" || state.lines.length === 0) return { state };
-  const hit = searchFrom(state.lines, state.cursor, query, forward);
+  const hit = searchFrom(
+    state.lines,
+    state.cursor,
+    query,
+    forward,
+    false,
+    state.searchScope,
+  );
   return hit === null ? { state } : { state: move(state, hit) };
 }
 
@@ -3418,7 +3478,14 @@ function applyQuery(state: State, prompt: SearchPrompt, input: string): State {
   const hit =
     query === null || state.lines.length === 0
       ? null
-      : searchFrom(state.lines, prompt.anchor, query, state.searchForward);
+      : searchFrom(
+          state.lines,
+          prompt.anchor,
+          query,
+          state.searchForward,
+          false,
+          state.searchScope,
+        );
   return move(applied, hit ?? prompt.anchor);
 }
 
@@ -3437,6 +3504,8 @@ function finishPrompt(state: State, prompt: SearchPrompt): HandleResult {
     prompt.anchor,
     state.searchInput,
     state.searchForward,
+    false,
+    state.searchScope,
   );
   return hit === null
     ? {
@@ -3455,6 +3524,7 @@ function cancelPrompt(state: State, prompt: SearchPrompt): State {
       searchWholeWord: prompt.previous.wholeWord,
       searchHighlight: prompt.previous.highlight,
       searchForward: prompt.previous.forward,
+      searchScope: prompt.previous.scope,
     },
     prompt.anchor,
   );
@@ -3488,11 +3558,23 @@ function searchWord(state: State, forward: boolean): HandleResult {
     ...leaveVisual(state),
     pending: [],
     searchQuery: query,
+    searchScope: null,
     searchWholeWord: selected === null,
     searchHighlight: true,
     searchForward: forward,
   };
   return runSearch(started, query, forward);
+}
+
+/**
+ * `alt+/` and `alt+?`: `/` and `?` that match only inside the selection. The
+ * selection is left so the matches can be stepped with `n`/`N`; with none,
+ * there is nothing to search within and the key does nothing.
+ */
+function searchWithinSelection(state: State, forward: boolean): HandleResult {
+  const scope = selectionBounds(state);
+  if (scope === null) return { state };
+  return openSearch(leaveVisual(state), forward, scope);
 }
 
 /** Text of a single-row selection, trimmed; undefined for no selection or a multi-row one. */
@@ -3529,6 +3611,7 @@ function runSearch(
           query,
           forward,
           state.searchWholeWord,
+          state.searchScope,
         )
       : null;
   if (hit === null) return { state, effect: patternNotFound(query) };
@@ -4375,6 +4458,7 @@ export class SurfView implements Component {
   private searchHits: {
     readonly lines: readonly string[];
     readonly query: string;
+    readonly scope: Bounds | null;
     readonly positions: readonly Pos[];
   } | null = null;
   /** The block each transcript row belongs to, from the last read. */
@@ -4474,27 +4558,28 @@ export class SurfView implements Component {
     return index < 0 ? "" : `${index + 1}/${positions.length}`;
   }
 
-  /** Match start positions for the live search prompt, cached per `(lines, query)`. */
+  /** Match start positions for the live search prompt, cached per `(lines, query, scope)`. */
   private liveMatches(query: string): readonly Pos[] {
+    const scope = this.state.searchScope;
     if (
       this.searchHits !== null &&
       this.searchHits.lines === this.state.lines &&
-      this.searchHits.query === query
+      this.searchHits.query === query &&
+      this.searchHits.scope === scope
     ) {
       return this.searchHits.positions;
     }
     const matcher = compileSearch(query);
     const positions: Pos[] = [];
     for (let row = 0; row < this.state.lines.length; row++) {
-      for (const hit of findMatches(
-        this.state.lines[row] ?? "",
-        matcher,
-        false,
-      )) {
-        positions.push({ row, col: hit.start });
+      const text = this.state.lines[row] ?? "";
+      for (const hit of findMatches(text, matcher, false)) {
+        if (scope === null || scopeHolds(scope, row, text, hit)) {
+          positions.push({ row, col: hit.start });
+        }
       }
     }
-    this.searchHits = { lines: this.state.lines, query, positions };
+    this.searchHits = { lines: this.state.lines, query, scope, positions };
     return positions;
   }
 
