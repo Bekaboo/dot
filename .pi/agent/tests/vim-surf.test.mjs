@@ -16,11 +16,13 @@ import vimSurf, {
   DEFAULT_FROM_PROMPT,
   DEFAULT_KEYS,
   DEFAULT_OPEN,
+  enterInsert,
   entersReader,
   fileAt,
   findChat,
   findInLine,
   findScrollRect,
+  foldBlock,
   handleKey,
   installPromptEntry,
   loadConfig,
@@ -40,7 +42,6 @@ import vimSurf, {
   scrollBy,
   setHeight,
   setLines,
-  toggleBlock,
   urlAt,
   visibleSlice,
   wordAt,
@@ -454,6 +455,15 @@ describe("config", () => {
     );
   });
 
+  test("thinking starts folded only when Pi's setting says so", () => {
+    assert.equal(readConfig({}).thinkingHidden, false);
+    assert.equal(readConfig({ hideThinkingBlock: true }).thinkingHidden, true);
+    assert.equal(
+      readConfig({ hideThinkingBlock: "yes" }).thinkingHidden,
+      false,
+    );
+  });
+
   test("vimSurf.keys replaces the default keys of the actions it names", () => {
     const config = readConfig({
       vimSurf: { keys: { down: ["ctrl+n"], up: [], fileStart: "Z" } },
@@ -468,7 +478,7 @@ describe("config", () => {
       pending: [],
     });
     assert.deepEqual(resolveKeys(config.keys, [], "i"), {
-      action: "close",
+      action: "closeInsert",
       pending: [],
     });
   });
@@ -703,15 +713,20 @@ describe("core", () => {
     );
   });
 
-  test("close closes; cancel closes outside a selection and clears it inside", () => {
-    assert.deepEqual(runAction(open(), "close").effect, { type: "close" });
-    assert.deepEqual(runAction(open(), "cancel").effect, { type: "close" });
+  test("q leaves the reader, i leaves it into INSERT; cancel clears a selection first", () => {
+    const closed = { type: "close", insert: false };
+    assert.deepEqual(runAction(open(), "close").effect, closed);
+    assert.deepEqual(runAction(open(), "closeInsert").effect, {
+      type: "close",
+      insert: true,
+    });
+    assert.deepEqual(runAction(open(), "cancel").effect, closed);
     const selected = run(open(), "select");
     const cancelled = runAction(selected, "cancel");
     assert.equal(cancelled.effect, undefined);
     assert.equal(cancelled.state.mode, "normal");
     assert.equal(cancelled.state.anchor, null);
-    assert.deepEqual(runAction(selected, "close").effect, { type: "close" });
+    assert.deepEqual(runAction(selected, "close").effect, closed);
   });
 
   test("a held sequence is dropped when the next key starts over", () => {
@@ -1259,10 +1274,25 @@ describe("core", () => {
     });
   });
 
-  test("expand asks to toggle a block, outside a visual mode only", () => {
+  test("the fold keys ask for open, toggle and close, outside a selection", () => {
     const state = open();
-    assert.deepEqual(runAction(state, "expand").effect, { type: "expand" });
-    assert.equal(runAction(run(state, "select"), "expand").effect, undefined);
+    assert.deepEqual(runAction(state, "toggleFold").effect, {
+      type: "fold",
+      mode: "toggle",
+    });
+    assert.deepEqual(runAction(state, "openFold").effect, {
+      type: "fold",
+      mode: "open",
+    });
+    assert.deepEqual(runAction(state, "closeFold").effect, {
+      type: "fold",
+      mode: "close",
+    });
+    assert.equal(
+      runAction(run(state, "select"), "toggleFold").effect,
+      undefined,
+      "folding would move the selection",
+    );
   });
 });
 
@@ -1325,14 +1355,35 @@ describe("chat", () => {
     assert.deepEqual(transcript.styled, ["\x1b[31mred\x1b[0m  "]);
   });
 
-  test("toggleBlock flips a block's own expanded state, or says it cannot", () => {
+  test("a tool block opens, closes and toggles its own output", () => {
     const block = expandable(["x"], false);
-    const chat = container([block, text([])]);
-    assert.equal(toggleBlock(chat, 0), "expanded");
+    assert.equal(foldBlock(block, "open", false), "Expanded block");
     assert.equal(block.expanded, true);
-    assert.equal(toggleBlock(chat, 0), "collapsed");
-    assert.equal(toggleBlock(chat, 1), null);
-    assert.equal(toggleBlock(chat, 9), null);
+    assert.equal(foldBlock(block, "close", false), "Collapsed block");
+    assert.equal(block.expanded, false);
+    assert.equal(foldBlock(block, "toggle", false), "Expanded block");
+    assert.equal(block.expanded, true);
+  });
+
+  test("an assistant message folds its thinking, remembering the state it set", () => {
+    const states = [];
+    const message = {
+      render: () => ["thinking"],
+      setHideThinkingBlock: (hidden) => states.push(hidden),
+    };
+    assert.equal(foldBlock(message, "open", true), "Thinking shown");
+    assert.equal(foldBlock(message, "close", false), "Thinking hidden");
+    assert.equal(
+      foldBlock(message, "toggle", true),
+      "Thinking shown",
+      "the reader's own last state wins over Pi's setting",
+    );
+    assert.deepEqual(states, [false, true, false]);
+  });
+
+  test("a block that folds nothing answers null", () => {
+    assert.equal(foldBlock(text(["a"]), "toggle", false), null);
+    assert.equal(foldBlock(undefined, "toggle", false), null);
   });
 
   test("plain drops CSI colors, OSC links and APC markers, and the right padding", () => {
@@ -1617,8 +1668,7 @@ describe("view", () => {
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: async () => {},
       open: async () => {},
-      toggleBlock: () => null,
-      toggleAll: () => "All tool output toggled",
+      fold: () => null,
       notify: () => {},
       style: MARK_STYLE,
       requestRender: () => {},
@@ -1646,6 +1696,16 @@ describe("view", () => {
     assert.match(text(view.render(20))[0], /^\[o\]ne/);
     view.perform("close");
     assert.equal(closed.length, 1);
+  });
+
+  test("q leaves the reader and i leaves it asking for INSERT", () => {
+    const closed = [];
+    const { view } = mount(["one"], {
+      close: (insert) => closed.push(insert),
+    });
+    view.perform("close");
+    view.perform("closeInsert");
+    assert.deepEqual(closed, [false, true]);
   });
 
   test("yank copies the selection through the clipboard", async () => {
@@ -1708,22 +1768,22 @@ describe("view", () => {
     assert.deepEqual(notices, [["No code block", "warning"]]);
   });
 
-  test("expand toggles the block under the cursor and keeps it in view", () => {
+  test("folding keeps the cursor on the folded block's first row", () => {
     let expanded = false;
     const target = {
       render: () => (expanded ? ["b1", "b2", "b3"] : ["b1", "b2"]),
     };
     const notices = [];
     const { view } = mount([block(["a1", "a2"]), target], {
-      toggleBlock: (child) => {
+      fold: (child, mode) => {
         if (child !== 1) return null;
-        expanded = !expanded;
-        return expanded ? "expanded" : "collapsed";
+        expanded = mode !== "close";
+        return expanded ? "Expanded block" : "Collapsed block";
       },
       notify: (text, level) => notices.push([text, level]),
     });
     view.render(20);
-    view.perform("expand");
+    view.perform("toggleFold");
     const rows = view.render(20);
     assert.deepEqual(notices, [["Expanded block", "info"]]);
     assert.match(
@@ -1733,15 +1793,14 @@ describe("view", () => {
     );
   });
 
-  test("expand without a block under the cursor toggles all tool output", () => {
+  test("a row that folds nothing says nothing", () => {
     const notices = [];
     const { view } = mount(["a", "b"], {
-      toggleBlock: () => null,
-      toggleAll: () => "All tool output collapsed",
+      fold: () => null,
       notify: (text, level) => notices.push([text, level]),
     });
-    view.perform("expand");
-    assert.deepEqual(notices, [["All tool output collapsed", "info"]]);
+    view.perform("toggleFold");
+    assert.deepEqual(notices, []);
   });
 
   test("typing shows the search prompt on the last row and keeps its tail", () => {
@@ -1884,6 +1943,27 @@ describe("prompt entry", () => {
     assert.deepEqual(at.keys, []);
   });
 
+  test("enterInsert asks a modal prompt for INSERT, and only when needed", () => {
+    const status = { mode: "normal", pending: "" };
+    const modal = editor(status);
+    const modalSlot = slot(modal);
+    installPromptEntry(modalSlot.ui, "escape", () => {});
+    modalSlot.build();
+    enterInsert();
+    assert.deepEqual(modal.keys, ["i"], "NORMAL gets its own insert key");
+    modal.keys.length = 0;
+    status.mode = "insert";
+    enterInsert();
+    assert.deepEqual(modal.keys, [], "INSERT needs no key");
+
+    const plain = editor(undefined);
+    const plainSlot = slot(plain);
+    installPromptEntry(plainSlot.ui, "escape", () => {});
+    plainSlot.build();
+    enterInsert();
+    assert.deepEqual(plain.keys, [], "a plain editor is always typing");
+  });
+
   test("a slot without editor support, or a plain editor, is left alone", () => {
     const plain = editor(undefined);
     const { ui, build } = slot(plain);
@@ -1976,8 +2056,6 @@ describe("entry", () => {
             return mounted;
           },
           notify: () => {},
-          getToolsExpanded: () => false,
-          setToolsExpanded: () => {},
         },
       });
       assert.ok(

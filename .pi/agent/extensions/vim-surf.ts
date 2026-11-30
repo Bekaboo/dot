@@ -23,9 +23,11 @@
  *   `o`/`O` swap the ends; `y.` copies the code block under the cursor.
  * - Links and files: `gx` opens a URL, `gf`/`]f` open a file at its line in
  *   `$VISUAL`/`$EDITOR`.
- * - Tool output: `ctrl+o` expands or collapses the block under the cursor.
- * - Open and close: `vimSurf.open` (`ctrl+q`) from anywhere, `i` or `esc` to
- *   leave.
+ * - Folds: `za`, `zo` and `zc` open, toggle and close the tool output or the
+ *   thinking of the block under the cursor.
+ * - Open and close: `vimSurf.open` (`ctrl+q`) from anywhere; `q` returns to
+ *   the prompt, `i` returns and keeps typing (INSERT), `esc` closes or leaves
+ *   a selection.
  *
  * A count repeats the next motion: `5j`, `3gg`, `2ctrl+d`, `5yy`.
  */
@@ -486,8 +488,11 @@ export const DEFAULT_KEYS = {
   yankCode: ["y."],
   openUrl: ["gx"],
   openFile: ["gf", "]f"],
-  expand: ["ctrl+o"],
-  close: ["i"],
+  openFold: ["zo"],
+  toggleFold: ["za"],
+  closeFold: ["zc"],
+  close: ["q"],
+  closeInsert: ["i"],
   cancel: ["escape"],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -707,6 +712,8 @@ interface Config {
    * NORMAL mode; null turns the prompt entry off.
    */
   readonly fromPrompt: string | null;
+  /** Whether Pi's `hideThinkingBlock` starts thinking folded. */
+  readonly thinkingHidden: boolean;
   readonly keys: Keymap;
 }
 
@@ -717,11 +724,14 @@ interface Config {
  * @throws Error naming the offending property when a value is not a key id.
  */
 export function readConfig(settings: unknown): Config {
+  const thinkingHidden =
+    isRecord(settings) && settings.hideThinkingBlock === true;
   const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
   if (raw === undefined) {
     return {
       open: [DEFAULT_OPEN],
       fromPrompt: DEFAULT_FROM_PROMPT,
+      thinkingHidden,
       keys: compileKeys(),
     };
   }
@@ -739,6 +749,7 @@ export function readConfig(settings: unknown): Config {
   return {
     open: openKeys(raw.open),
     fromPrompt: promptKey(raw.fromPrompt),
+    thinkingHidden,
     keys: compileKeys(keys),
   };
 }
@@ -805,10 +816,10 @@ type OpenTarget =
   | { type: "open-file"; path: string; line?: number };
 
 type Effect =
-  | { type: "close" }
+  | { type: "close"; insert: boolean }
   | { type: "copy"; text: string }
   | { type: "notice"; text: string }
-  | { type: "expand" }
+  | { type: "fold"; mode: FoldMode }
   | OpenTarget;
 
 interface State {
@@ -1147,12 +1158,14 @@ export function runAction(
   }
   switch (action) {
     case "close":
-      return { state, effect: { type: "close" } };
+      return { state, effect: { type: "close", insert: false } };
+    case "closeInsert":
+      return { state, effect: { type: "close", insert: true } };
     case "cancel":
       // Esc leaves a visual selection; outside one it closes the reader.
       if (state.mode !== "normal")
         return { state: { ...state, mode: "normal", anchor: null } };
-      return { state, effect: { type: "close" } };
+      return { state, effect: { type: "close", insert: false } };
     case "select":
     case "selectLine":
     case "selectBlock":
@@ -1192,10 +1205,12 @@ export function runAction(
         ? { state, effect: { type: "notice", text: "No URL under cursor" } }
         : { state, effect: { type: "open-url", url } };
     }
-    case "expand":
-      // Expanding collapses rows under the selection, so it only acts outside one.
+    case "openFold":
+    case "toggleFold":
+    case "closeFold":
+      // Folding moves rows under the selection, so it only acts outside one.
       return state.mode === "normal"
-        ? { state, effect: { type: "expand" } }
+        ? { state, effect: { type: "fold", mode: FOLD_MODES[action] } }
         : { state };
     case "openFile": {
       const ref = fileAt(state.lines[state.cursor.row] ?? "", state.cursor.col);
@@ -1700,27 +1715,65 @@ export function readChat(chat: ChatLike, width: number): ChatTranscript {
   return transcript;
 }
 
+/** What a fold key asks for. */
+type FoldMode = "open" | "toggle" | "close";
+
+const FOLD_MODES: Record<"openFold" | "toggleFold" | "closeFold", FoldMode> = {
+  openFold: "open",
+  toggleFold: "toggle",
+  closeFold: "close",
+};
+
+/** Status text a fold reports. */
+type FoldState =
+  | "Expanded block"
+  | "Collapsed block"
+  | "Thinking shown"
+  | "Thinking hidden";
+
+/** Assistant messages whose thinking this reader folded, with the state it set. */
+const thinkingFolds = new WeakMap<object, boolean>();
+
+/** Whether the reader hid the thinking of `block`, falling back to Pi's setting. */
+function thinkingHidden(block: object, fallback: boolean): boolean {
+  return thinkingFolds.get(block) ?? fallback;
+}
+
 /**
- * Flip one chat block's own expanded state, the call Pi makes when the block is
- * clicked. Null when the block cannot be toggled, so the caller can fall back to
- * toggling all tool output.
+ * Open, close or toggle what one chat block can fold: a tool output's body, or
+ * an assistant message's thinking.
+ *
+ * @param block - The chat child under the cursor.
+ * @param mode - What the key asks for.
+ * @param hidden - Whether thinking starts hidden, from Pi's settings.
+ * @returns What happened, or null when the block folds nothing.
  */
-export function toggleBlock(
-  chat: ChatLike,
-  index: number,
-): "expanded" | "collapsed" | null {
-  const block = chat.children[index] as
-    | { expanded?: unknown; setExpanded?(expanded: boolean): void }
-    | undefined;
+export function foldBlock(
+  block: unknown,
+  mode: FoldMode,
+  hidden: boolean,
+): FoldState | null {
+  const target = block as {
+    expanded?: unknown;
+    setExpanded?(value: boolean): void;
+    setHideThinkingBlock?(value: boolean): void;
+  } | null;
   if (
-    typeof block?.setExpanded !== "function" ||
-    typeof block.expanded !== "boolean"
+    typeof target?.setExpanded === "function" &&
+    typeof target.expanded === "boolean"
   ) {
-    return null;
+    const next = mode === "toggle" ? !target.expanded : mode === "open";
+    target.setExpanded(next);
+    return next ? "Expanded block" : "Collapsed block";
   }
-  const next = !block.expanded;
-  block.setExpanded(next);
-  return next ? "expanded" : "collapsed";
+  if (typeof target?.setHideThinkingBlock === "function") {
+    const next =
+      mode === "toggle" ? !thinkingHidden(target, hidden) : mode === "close";
+    target.setHideThinkingBlock(next);
+    thinkingFolds.set(target, next);
+    return next ? "Thinking hidden" : "Thinking shown";
+  }
+  return null;
 }
 
 interface PaintStyle {
@@ -2109,13 +2162,12 @@ interface SurfDeps {
   normalize(data: string): string[];
   copy(text: string): Promise<void>;
   open(target: OpenTarget): Promise<void>;
-  /** Toggle the chat block at `child`, or report that it cannot be toggled. */
-  toggleBlock(child: number | undefined): "expanded" | "collapsed" | null;
-  /** Toggle every tool output, Pi's own ctrl+o; returns the status text. */
-  toggleAll(): string;
+  /** Fold the chat block at `child`, or null when it folds nothing. */
+  fold(child: number | undefined, mode: FoldMode): FoldState | null;
   notify(text: string, level: "info" | "warning" | "error"): void;
   requestRender(): void;
-  close(): void;
+  /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
+  close(insert: boolean): void;
   style?: PaintStyle;
 }
 
@@ -2249,13 +2301,13 @@ export class SurfView implements Component {
   private apply(effect: Effect): void {
     switch (effect.type) {
       case "close":
-        this.deps.close();
+        this.deps.close(effect.insert);
         return;
       case "notice":
         this.deps.notify(effect.text, "warning");
         return;
-      case "expand":
-        this.expand();
+      case "fold":
+        this.fold(effect.mode);
         return;
       case "copy":
         void this.deps
@@ -2272,20 +2324,12 @@ export class SurfView implements Component {
   }
 
   /** ctrl+o: the block under the cursor, or every tool output when the row has no block. */
-  private expand(): void {
+  private fold(mode: FoldMode): void {
     const child = this.child[this.state.cursor.row];
-    const result = this.deps.toggleBlock(child);
-    if (result === null) {
-      this.keepChild = child ?? null;
-      this.deps.notify(this.deps.toggleAll(), "info");
-      this.deps.requestRender();
-      return;
-    }
+    const result = this.deps.fold(child, mode);
+    if (result === null) return;
     this.keepChild = child ?? null;
-    this.deps.notify(
-      result === "expanded" ? "Expanded block" : "Collapsed block",
-      "info",
-    );
+    this.deps.notify(result, "info");
     this.deps.requestRender();
   }
 
@@ -2393,6 +2437,22 @@ interface EditorUi {
   setEditorComponent?(factory: unknown): void;
 }
 
+/** The prompt editor the wrapper below last built, when it built one. */
+let promptEditor: EditorLike | undefined;
+
+/**
+ * Put the prompt editor into INSERT, as its own `i` would.
+ *
+ * A plain editor is always typing already; a modal one is asked for INSERT only
+ * when it is not there.
+ */
+export function enterInsert(): void {
+  const editor = promptEditor;
+  if (editor === undefined) return;
+  const status = vimStatus(editor);
+  if (status !== undefined && status.mode !== "insert") editor.handleInput("i");
+}
+
 /** The vim status of a decorated editor, or undefined when it is not one. */
 function vimStatus(editor: object): VimStatus | undefined {
   const capability = (editor as { [VIM_EDITOR]?: { status?(): VimStatus } })[
@@ -2451,6 +2511,7 @@ export function installPromptEntry(
     if (editor === undefined || typeof editor.handleInput !== "function") {
       return editor;
     }
+    promptEditor = editor;
     const handle = editor.handleInput.bind(editor);
     editor.handleInput = (data: string): void => {
       if (entersReader(data, editor, key)) {
@@ -2510,26 +2571,20 @@ export default function vimSurf(pi: ExtensionAPI): void {
             copy: (text) => copyToClipboard(text),
             open: (target) =>
               openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
-            toggleBlock: (child) => {
+            fold: (child, mode) => {
               const chat = findChat(tui);
-              return child === undefined || chat === undefined
-                ? null
-                : toggleBlock(chat, child);
-            },
-            toggleAll: () => {
-              const expanded = !ctx.ui.getToolsExpanded();
-              ctx.ui.setToolsExpanded(expanded);
-              return expanded
-                ? "All tool output expanded"
-                : "All tool output collapsed";
+              const block = chat?.children[child ?? -1];
+              if (block === undefined || block === null) return null;
+              return foldBlock(block, mode, config.thinkingHidden);
             },
             notify: (text, level) => ctx.ui.notify(text, level),
             style: themed(theme),
             requestRender: () => tui.requestRender(),
-            close: () => {
+            close: (insert) => {
               done(undefined);
               // Force a full repaint so the overlay's last frame leaves no stale cells.
               tui.requestRender(true);
+              if (insert) enterInsert();
             },
           });
         },
