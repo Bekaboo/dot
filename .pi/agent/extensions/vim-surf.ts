@@ -5,6 +5,9 @@
  * so this extension opens a full-screen overlay over the chat's own rendered
  * content. Nothing is ever edited.
  *
+ * Esc in the prompt's vim NORMAL mode enters the reader too (`vimSurf.fromPrompt`);
+ * overlays keep their own Esc, because the prompt editor never sees their keys.
+ *
  * Default keys, all of them replaceable in `vimSurf.keys`: `hjkl w b e 0 $
  * gg G ctrl+d ctrl+u { } %` move, `]]` and `[[` jump between the messages you
  * sent, `/ ? n N * #` search, `v V ctrl+v` select, `y`, `yy` and `Y` copy,
@@ -29,6 +32,7 @@ import {
   type Component,
   decodeKittyPrintable,
   type KeyId,
+  matchesKey,
   parseKey,
   sliceByColumn,
   stripTerminalSequences,
@@ -58,6 +62,9 @@ const SETTINGS_FILE = "settings.json";
 
 /** Key that opens the reader when the settings say nothing. */
 export const DEFAULT_OPEN = "ctrl+q";
+
+/** Key that enters the reader from the prompt's vim NORMAL mode by default. */
+export const DEFAULT_FROM_PROMPT = "escape";
 
 interface Pos {
   row: number;
@@ -674,6 +681,11 @@ export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
 interface Config {
   /** Key ids registered with Pi to open the reader; empty leaves only `/surf`. */
   readonly open: readonly string[];
+  /**
+   * Key that leaves the prompt for the reader while the prompt editor is in vim
+   * NORMAL mode; null turns the prompt entry off.
+   */
+  readonly fromPrompt: string | null;
   readonly keys: Keymap;
 }
 
@@ -685,17 +697,29 @@ interface Config {
  */
 export function readConfig(settings: unknown): Config {
   const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
-  if (raw === undefined) return { open: [DEFAULT_OPEN], keys: compileKeys() };
+  if (raw === undefined) {
+    return {
+      open: [DEFAULT_OPEN],
+      fromPrompt: DEFAULT_FROM_PROMPT,
+      keys: compileKeys(),
+    };
+  }
   if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
   for (const name of Object.keys(raw)) {
-    if (name !== "open" && name !== "keys") {
-      throw new Error(`${SETTINGS_KEY}.${name}: not a setting (open, keys)`);
+    if (name !== "open" && name !== "fromPrompt" && name !== "keys") {
+      throw new Error(
+        `${SETTINGS_KEY}.${name}: not a setting (open, fromPrompt, keys)`,
+      );
     }
   }
   const keys = raw.keys ?? {};
   if (!isRecord(keys))
     throw new Error(`${SETTINGS_KEY}.keys must be an object`);
-  return { open: openKeys(raw.open), keys: compileKeys(keys) };
+  return {
+    open: openKeys(raw.open),
+    fromPrompt: promptKey(raw.fromPrompt),
+    keys: compileKeys(keys),
+  };
 }
 
 /**
@@ -720,6 +744,19 @@ export function loadConfig(
     throw new Error(`${SETTINGS_FILE} is not valid JSON: ${reason}`);
   }
   return readConfig(settings);
+}
+
+/** `vimSurf.fromPrompt`: a key id, null to turn the prompt entry off. */
+function promptKey(value: unknown): string | null {
+  if (value === undefined) return DEFAULT_FROM_PROMPT;
+  if (value === null || value === false) return null;
+  const key = typeof value === "string" ? canonicalKeyId(value) : undefined;
+  if (key === undefined) {
+    throw new Error(
+      `${SETTINGS_KEY}.fromPrompt: ${JSON.stringify(value)} is not a key or null`,
+    );
+  }
+  return key;
 }
 
 function openKeys(value: unknown): readonly string[] {
@@ -2172,6 +2209,100 @@ async function openTarget(target: OpenTarget, deps: OpenDeps): Promise<void> {
   await launch(app.command, [...app.args, path]);
 }
 
+/** Where a decorated prompt editor publishes its vim status. */
+const VIM_EDITOR = Symbol.for("pi-vim-editor");
+
+/** Marks an editor factory as already wrapped by this extension. */
+const OURS = Symbol.for("vim-surf.editor");
+
+interface VimStatus {
+  mode: string;
+  pending: string;
+}
+
+interface EditorLike {
+  handleInput(data: string): void;
+  /** Pi's own `Ctrl-]` character jump waits for a character while this is set. */
+  jumpMode?: unknown;
+}
+
+interface EditorUi {
+  getEditorComponent?(): unknown;
+  setEditorComponent?(factory: unknown): void;
+}
+
+/** The vim status of a decorated editor, or undefined when it is not one. */
+function vimStatus(editor: object): VimStatus | undefined {
+  const capability = (editor as { [VIM_EDITOR]?: { status?(): VimStatus } })[
+    VIM_EDITOR
+  ];
+  return capability?.status?.();
+}
+
+/**
+ * Whether this key leaves the prompt for the reader.
+ *
+ * Only from vim's NORMAL mode, with no command or search half-typed, and with
+ * no character jump waiting for its character: every other Esc belongs to the
+ * prompt, to `pi-vim-editor`, or to whatever overlay has the keyboard.
+ */
+export function entersReader(
+  data: string,
+  editor: EditorLike,
+  key: string,
+): boolean {
+  if (!matchesKey(data, key as KeyId)) return false;
+  if (editor.jumpMode !== undefined && editor.jumpMode !== null) return false;
+  const status = vimStatus(editor);
+  return status?.mode === "normal" && status.pending === "";
+}
+
+/**
+ * Wrap the prompt editor so one key enters the reader from vim's NORMAL mode.
+ *
+ * The wrapper edits the instance the current factory builds, so it sees keys
+ * before `pi-vim-editor` and forwards everything it does not take. Overlays
+ * never reach it: Pi gives them the keyboard while the prompt editor waits.
+ *
+ * @param ui - Pi's editor slot.
+ * @param key - Key id that enters the reader.
+ * @param enter - Opens the reader.
+ */
+export function installPromptEntry(
+  ui: EditorUi,
+  key: string,
+  enter: () => void,
+): void {
+  const { getEditorComponent, setEditorComponent } = ui;
+  if (
+    typeof getEditorComponent !== "function" ||
+    typeof setEditorComponent !== "function"
+  ) {
+    return;
+  }
+  const previous = getEditorComponent.call(ui) as
+    | ((...args: unknown[]) => EditorLike | undefined)
+    | undefined;
+  if (typeof previous !== "function" || OURS in previous) return;
+  const factory = (...args: unknown[]): EditorLike | undefined => {
+    const editor = previous(...args);
+    if (editor === undefined || typeof editor.handleInput !== "function") {
+      return editor;
+    }
+    const handle = editor.handleInput.bind(editor);
+    editor.handleInput = (data: string): void => {
+      if (entersReader(data, editor, key)) {
+        enter();
+        return;
+      }
+      handle(data);
+    };
+    return editor;
+  };
+  Object.defineProperty(factory, OURS, { value: true });
+  setEditorComponent.call(ui, factory);
+}
+
 const KEY_OPTIONS: KeyOptions = {
   parseKey,
   decodePrintable: decodeKittyPrintable,
@@ -2188,6 +2319,7 @@ const readIfExists = (path: string): string | undefined =>
  */
 export default function vimSurf(pi: ExtensionAPI): void {
   const config = loadConfig(getAgentDir(), readIfExists);
+  let session: ExtensionContext | undefined;
 
   const open = async (ctx: ExtensionContext): Promise<void> => {
     if (ctx.mode !== "tui") return;
@@ -2245,6 +2377,21 @@ export default function vimSurf(pi: ExtensionAPI): void {
       for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
     }
   };
+
+  const fromPrompt = config.fromPrompt;
+  if (fromPrompt !== null) {
+    pi.on("session_start", (_event, ctx) => {
+      session = ctx;
+      if (ctx.mode !== "tui") return;
+      // Other extensions decorate the editor in their own handler; take the
+      // installed one, after them, and leave the slot as they left it.
+      setTimeout(() => {
+        installPromptEntry(ctx.ui, fromPrompt, () => {
+          if (session !== undefined) void open(session);
+        });
+      }, 0);
+    });
+  }
 
   for (const key of config.open) {
     pi.registerShortcut(key as KeyId, {

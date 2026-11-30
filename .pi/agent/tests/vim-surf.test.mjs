@@ -13,13 +13,16 @@ import vimSurf, {
   codeBlockAt,
   compileKeys,
   createState,
+  DEFAULT_FROM_PROMPT,
   DEFAULT_KEYS,
   DEFAULT_OPEN,
+  entersReader,
   fileAt,
   findChat,
   findInLine,
   findScrollRect,
   handleKey,
+  installPromptEntry,
   loadConfig,
   matchingBracket,
   normalizeKey,
@@ -428,6 +431,27 @@ describe("config", () => {
       ["alt+a", "ctrl+v"],
     );
     assert.deepEqual(readConfig({ vimSurf: { open: [] } }).open, []);
+  });
+
+  test("fromPrompt defaults to Escape, takes a key id, or null to turn it off", () => {
+    assert.equal(readConfig({}).fromPrompt, DEFAULT_FROM_PROMPT);
+    assert.equal(readConfig({ vimSurf: {} }).fromPrompt, "escape");
+    assert.equal(
+      readConfig({ vimSurf: { fromPrompt: "ctrl+e" } }).fromPrompt,
+      "ctrl+e",
+    );
+    assert.equal(
+      readConfig({ vimSurf: { fromPrompt: null } }).fromPrompt,
+      null,
+    );
+    assert.equal(
+      readConfig({ vimSurf: { fromPrompt: false } }).fromPrompt,
+      null,
+    );
+    assert.throws(
+      () => readConfig({ vimSurf: { fromPrompt: "nope+" } }),
+      /vimSurf\.fromPrompt/,
+    );
   });
 
   test("vimSurf.keys replaces the default keys of the actions it names", () => {
@@ -1640,6 +1664,124 @@ describe("view", () => {
   });
 });
 
+describe("prompt entry", () => {
+  const VIM_EDITOR = Symbol.for("pi-vim-editor");
+
+  /**
+   * A prompt editor with the vim status published on it.
+   *
+   * @param status - What `pi-vim-editor` reports, or undefined for a plain editor.
+   * @param jumpMode - Pi's pending character jump.
+   */
+  function editor(status, jumpMode = null) {
+    const keys = [];
+    const result = {
+      keys,
+      jumpMode,
+      handleInput: (data) => keys.push(data),
+    };
+    if (status !== undefined) {
+      Object.defineProperty(result, VIM_EDITOR, {
+        value: { version: 1, status: () => status },
+      });
+    }
+    return result;
+  }
+
+  /** An editor slot holding `build`, with the factory it ends up with. */
+  function slot(build) {
+    let factory = () => build;
+    const ui = {
+      getEditorComponent: () => factory,
+      setEditorComponent: (next) => {
+        factory = next;
+      },
+    };
+    return {
+      ui,
+      build: () => factory({}, {}, {}),
+      factory: () => factory,
+    };
+  }
+
+  const normal = { mode: "normal", pending: "", label: "NORMAL" };
+
+  test("Esc leaves the prompt only from NORMAL with nothing pending", () => {
+    const at = editor(normal);
+    assert.equal(entersReader("\x1b", at, "escape"), true);
+    assert.equal(
+      entersReader("\x1b", editor({ mode: "insert", pending: "" }), "escape"),
+      false,
+      "insert keeps Esc",
+    );
+    assert.equal(
+      entersReader("\x1b", editor({ mode: "normal", pending: "g" }), "escape"),
+      false,
+      "a half-typed command keeps Esc",
+    );
+    assert.equal(
+      entersReader("\x1b", editor({ mode: "visual", pending: "" }), "escape"),
+      false,
+      "visual mode keeps Esc",
+    );
+    assert.equal(entersReader("\x1b", editor(undefined), "escape"), false);
+    assert.equal(
+      entersReader("\x1b", editor(normal, { pending: true }), "escape"),
+      false,
+      "Pi's character jump keeps Esc",
+    );
+  });
+
+  test("a configured key is matched instead of Escape", () => {
+    const at = editor(normal);
+    assert.equal(entersReader("\x05", at, "ctrl+e"), true);
+    assert.equal(entersReader("\x05", at, "escape"), false);
+  });
+
+  test("the wrapper opens the reader once and forwards every other key", () => {
+    const at = editor(normal);
+    const { ui, build, factory } = slot(at);
+    let entered = 0;
+    installPromptEntry(ui, "escape", () => {
+      entered += 1;
+    });
+    assert.notEqual(factory(), undefined, "the slot is replaced by a wrapper");
+    const wrapped = build();
+    assert.equal(wrapped, at, "the same editor instance is wrapped");
+    wrapped.handleInput("\x1b");
+    assert.equal(entered, 1);
+    assert.deepEqual(at.keys, [], "the editor does not see the key");
+    wrapped.handleInput("j");
+    assert.deepEqual(at.keys, ["j"], "other keys still reach the editor");
+  });
+
+  test("installing twice wraps once", () => {
+    const at = editor(normal);
+    const { ui, build } = slot(at);
+    let entered = 0;
+    installPromptEntry(ui, "escape", () => {
+      entered += 1;
+    });
+    installPromptEntry(ui, "escape", () => {
+      entered += 1;
+    });
+    build().handleInput("\x1b");
+    assert.equal(entered, 1);
+    assert.deepEqual(at.keys, []);
+  });
+
+  test("a slot without editor support, or a plain editor, is left alone", () => {
+    const plain = editor(undefined);
+    const { ui, build } = slot(plain);
+    installPromptEntry(ui, "escape", () => {
+      throw new Error("must not open");
+    });
+    build().handleInput("\x1b");
+    assert.deepEqual(plain.keys, ["\x1b"], "without vim status Esc stays Pi's");
+    assert.doesNotThrow(() => installPromptEntry({}, "escape", () => {}));
+  });
+});
+
 describe("entry", () => {
   const chat = { render: () => [], children: [{ render: () => ["hello"] }] };
   const theme = { inverse: (text) => text, bg: (_color, text) => text };
@@ -1651,16 +1793,29 @@ describe("entry", () => {
     try {
       const shortcuts = new Map();
       const commands = new Map();
-      const listeners = new Set();
+      const listeners = new Map();
+      const on = (event, handler) => {
+        const list = listeners.get(event) ?? [];
+        list.push(handler);
+        listeners.set(event, list);
+        return () => {
+          const current = listeners.get(event) ?? [];
+          const index = current.indexOf(handler);
+          if (index >= 0) current.splice(index, 1);
+        };
+      };
+      const watching = () => (listeners.get("message_end") ?? []).length;
       vimSurf({
         registerShortcut: (key, options) => shortcuts.set(key, options),
         registerCommand: (name, options) => commands.set(name, options),
-        on: (_event, handler) => {
-          listeners.add(handler);
-          return () => listeners.delete(handler);
-        },
+        on,
       });
       assert.deepEqual([...shortcuts.keys()], [DEFAULT_OPEN]);
+      assert.equal(
+        (listeners.get("session_start") ?? []).length,
+        1,
+        "the prompt entry installs itself on session start",
+      );
       const command = commands.get("surf");
       assert.ok(command, "the command exists for hosts without the shortcut");
 
@@ -1715,7 +1870,7 @@ describe("entry", () => {
         component instanceof SurfView,
         "the overlay component is mounted",
       );
-      assert.equal(listeners.size, 1, "live output is watched while open");
+      assert.equal(watching(), 1, "live output is watched while open");
       assert.deepEqual(
         { overlay: options.overlay, ...options.overlayOptions },
         {
@@ -1730,7 +1885,7 @@ describe("entry", () => {
       assert.equal(component.render(30).length, 4, "one row per chat row");
       component.perform("close");
       await opening;
-      assert.equal(listeners.size, 0, "closing releases the listener");
+      assert.equal(watching(), 0, "closing releases the listener");
     } finally {
       if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = previous;
