@@ -21,6 +21,7 @@
  *   - `[count]%` that far down the transcript, the `percentJump` action
  * - Text selection and copying:
  *   - `v`/`V`/`ctrl+v` enters visual mode
+ *   - `gv` reselects the last selection, its mode and ends kept
  *   - `viw`, `vip`, `vi(`, `va"` and the rest of the objects select text
  *   - `y` in visual mode copies the selected text
  *   - `o`/`O` swap ends in visual mode
@@ -243,6 +244,7 @@ export const DEFAULT_KEYS = {
   select: ["v"],
   selectLine: ["V"],
   selectBlock: ["ctrl+v"],
+  reselect: ["gv"],
   yank: ["y"],
   yankLine: ["yy"],
   yankToEnd: ["Y"],
@@ -469,6 +471,16 @@ interface CharWaiting {
   readonly count: number;
 }
 
+/** A visual selection that was left, so `gv` can put it back. */
+interface VisualSelection {
+  readonly mode: Mode;
+  /** Both ends the selection had; `cursor` is where the cursor was left. */
+  readonly anchor: Pos;
+  readonly cursor: Pos;
+  /** A blockwise `$` widens every row to its end; this is the column that asks for it. */
+  readonly wantCol: number | null;
+}
+
 type OpenTarget =
   | { type: "open-url"; url: string }
   | { type: "open-file"; path: string; line?: number };
@@ -501,6 +513,8 @@ interface State {
   readonly mode: Mode;
   /** Other end of a visual selection. */
   readonly anchor: Pos | null;
+  /** The last selection left behind, which `gv` reselects; null before one. */
+  readonly lastVisual: VisualSelection | null;
   /** `i` or `a` typed in a selection, waiting for the object's key. */
   readonly visualObject: "i" | "a" | null;
   /** Keys held back while a longer key sequence is still possible. */
@@ -2046,6 +2060,7 @@ export function createState(
     count: null,
     mode: "normal",
     anchor: null,
+    lastVisual: null,
     visualObject: null,
     pending: [],
     operator: null,
@@ -2680,15 +2695,14 @@ export function runAction(
       return { state, effect: { type: "close", insert: true } };
     case "cancel":
       // The cancel keys leave a visual selection; outside one they close the reader.
-      if (state.mode !== "normal")
-        return {
-          state: { ...state, mode: "normal", anchor: null, visualObject: null },
-        };
+      if (state.mode !== "normal") return { state: leaveVisual(state) };
       return { state, effect: { type: "close", insert: false } };
     case "select":
     case "selectLine":
     case "selectBlock":
       return select(state, SELECT_MODES[action]);
+    case "reselect":
+      return reselect(state);
     case "yank":
       return yankSelection(state);
     case "yankLine":
@@ -3066,11 +3080,55 @@ function selectObject(
 
 /** Start a visual mode, or leave it when it is already on; the anchor stays put when switching between them. */
 function select(state: State, mode: Mode): HandleResult {
-  if (state.mode === mode)
-    return { state: { ...state, mode: "normal", anchor: null } };
+  if (state.mode === mode) return { state: leaveVisual(state) };
   const anchor = state.mode === "normal" ? state.cursor : state.anchor;
   // Output that keeps arriving must not drag the cursor and grow the selection.
   return { state: { ...state, mode, anchor, following: false } };
+}
+
+/**
+ * Leave the visual mode `state` is in, remembering the selection for `gv`.
+ *
+ * @returns The state in normal mode, its selection kept for `reselect`.
+ */
+function leaveVisual(state: State): State {
+  const mode = state.mode;
+  const anchor = state.anchor;
+  const left: State = {
+    ...state,
+    mode: "normal",
+    anchor: null,
+    visualObject: null,
+  };
+  if (mode === "normal" || mode === "search" || anchor === null) return left;
+  return {
+    ...left,
+    lastVisual: { mode, anchor, cursor: state.cursor, wantCol: state.wantCol },
+  };
+}
+
+/**
+ * `gv`: put the last visual selection back, mode and ends included. With none,
+ * vim starts a characterwise selection at the cursor, as `v` does.
+ */
+function reselect(state: State): HandleResult {
+  const last = state.lastVisual;
+  if (last === null) return select(state, "visual");
+  const row = clamp(last.cursor.row, 0, lastRow(state));
+  const anchorRow = clamp(last.anchor.row, 0, lastRow(state));
+  const placed = move(
+    {
+      ...state,
+      mode: last.mode,
+      anchor: {
+        row: anchorRow,
+        col: clampCol(state, anchorRow, last.anchor.col),
+      },
+    },
+    { row, col: clampCol(state, row, last.cursor.col) },
+  );
+  // Output that keeps arriving must not drag the cursor and grow the selection.
+  return { state: { ...placed, wantCol: last.wantCol, following: false } };
 }
 
 /** The selected range, ordered so `start` is the top-left end; null outside a visual mode. */
@@ -3112,7 +3170,7 @@ function selectionBounds(state: State): Bounds | null {
 /** `y`: copy the selection, drop it and put the cursor on its first character. */
 function yankSelection(state: State, asLines?: boolean): HandleResult {
   const bounds = selectionBounds(state);
-  const done: State = { ...state, mode: "normal", anchor: null };
+  const done: State = leaveVisual(state);
   if (bounds === null) return { state: done };
   const wholeLines = asLines ?? bounds.linewise;
   const rows = state.lines.slice(bounds.start.row, bounds.end.row + 1);
@@ -3395,9 +3453,7 @@ function searchWord(state: State, forward: boolean): HandleResult {
   const query = selected ?? wordAt(state.lines, state.cursor);
   if (query === null) return { state };
   const started: State = {
-    ...state,
-    mode: "normal",
-    anchor: null,
+    ...leaveVisual(state),
     pending: [],
     searchQuery: query,
     searchWholeWord: selected === null,

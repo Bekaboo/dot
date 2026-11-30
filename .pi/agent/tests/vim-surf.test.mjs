@@ -1858,6 +1858,56 @@ describe("vim-surf", () => {
       });
     });
 
+    test("reselect puts back the area the last selection covered", () => {
+      const state = run(
+        createState(["alpha beta"], { height: 2, follow: false }),
+        "select",
+        "right",
+        "right",
+      );
+      const yanked = runAction(state, "yank");
+      assert.equal(yanked.state.mode, "normal");
+      const back = press(keymap, yanked.state, "g", "v");
+      assert.equal(back.mode, "visual");
+      assert.deepEqual(back.anchor, { row: 0, col: 0 });
+      assert.deepEqual(
+        back.cursor,
+        { row: 0, col: 2 },
+        "the cursor comes back to the end it was left on, not where yank put it",
+      );
+      assert.deepEqual(runAction(back, "yank").effect, {
+        type: "copy",
+        text: "alp",
+      });
+    });
+
+    test("reselect puts the selection back in the mode it had", () => {
+      const state = run(
+        createState(["one", "two", "three"], { height: 3, follow: false }),
+        "selectLine",
+        "down",
+      );
+      const left = press(keymap, state, "escape");
+      assert.equal(left.mode, "normal");
+      const back = press(keymap, left, "g", "v");
+      assert.equal(back.mode, "visual-line");
+      assert.deepEqual(runAction(back, "yank").effect, {
+        type: "copy",
+        text: "one\ntwo",
+      });
+    });
+
+    test("reselect with no earlier selection starts one at the cursor", () => {
+      const state = run(
+        createState(["alpha beta"], { height: 2, follow: false }),
+        "right",
+        "reselect",
+      );
+      assert.equal(state.mode, "visual");
+      assert.deepEqual(state.anchor, { row: 0, col: 1 });
+      assert.deepEqual(state.cursor, { row: 0, col: 1 });
+    });
+
     test("selectBlock selects a rectangle and yank copies each row's slice", () => {
       const buffer = ["abcdef", "ghijkl", "mnopqr"];
       const state = run(
