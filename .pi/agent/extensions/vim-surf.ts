@@ -47,7 +47,7 @@
  *   - `vimSurf.open` (`ctrl+q`) to enter transcript and start surfing
  *   - `q` returns to the prompt
  *   - `i` returns and keeps typing (INSERT)
- *   - `esc` closes or leaves a selection
+ *   - `esc` or `ctrl+c` closes or leaves a selection
  *
  * A count repeats the next motion: `5j`, `3gg`, `2ctrl+d`, `5yy`.
  */
@@ -251,7 +251,7 @@ export const DEFAULT_KEYS = {
   closeFold: ["zc"],
   close: ["q"],
   closeInsert: ["i"],
-  cancel: ["escape"],
+  cancel: ["escape", "ctrl+c"],
 } as const satisfies Record<string, readonly string[]>;
 
 /**
@@ -2640,7 +2640,7 @@ export function runAction(
     case "closeInsert":
       return { state, effect: { type: "close", insert: true } };
     case "cancel":
-      // Esc leaves a visual selection; outside one it closes the reader.
+      // The cancel keys leave a visual selection; outside one they close the reader.
       if (state.mode !== "normal")
         return {
           state: { ...state, mode: "normal", anchor: null, visualObject: null },
