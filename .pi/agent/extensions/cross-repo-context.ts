@@ -1,5 +1,5 @@
 /**
- * Repo context reminder that provides project instructions and advertises
+ * Cross-repo context reminder that provides project instructions and advertises
  * available skills when working with multiple repos.
  *
  * Pi resolves context files (AGENTS.md / CLAUDE.md) and skills once, for the
@@ -41,7 +41,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 /** Custom message type for injected reminders. */
-const MESSAGE_TYPE = "repo-context";
+const MESSAGE_TYPE = "cross-repo-context";
 
 /** Tools that modify files; their first call into a new context is blocked. */
 const WRITE_TOOLS = new Set(["write", "edit"]);
@@ -138,7 +138,7 @@ function formatReminder(dir: string, resources: DirResources): string {
  * Tracks which context files and skills the model already knows about and
  * computes the not-yet-announced resources for directories touched by tools.
  */
-class RepoContextTracker {
+class CrossRepoContextTracker {
   private readonly agentDir = getAgentDir();
   private readonly trustStore = new ProjectTrustStore(this.agentDir);
   /** Resource lookups per directory; trust and files rarely change within a session. */
@@ -186,12 +186,12 @@ class RepoContextTracker {
 }
 
 /**
- * Announce new repo context for a write or edit, and block that first call so
+ * Announce new cross-repo context for a write or edit, and block that first call so
  * the model sees the instructions before modifying files.
  */
 async function handleToolCall(
   pi: ExtensionAPI,
-  tracker: RepoContextTracker,
+  tracker: CrossRepoContextTracker,
   event: ToolCallEvent,
   ctx: ExtensionContext,
 ): Promise<ToolCallEventResult | undefined> {
@@ -220,7 +220,10 @@ async function handleToolCall(
 }
 
 /** Fold the reminder in the TUI without changing its model-visible content. */
-const foldableRepoContextRenderer: MessageRenderer = (message, options) => {
+const foldableCrossRepoContextRenderer: MessageRenderer = (
+  message,
+  options,
+) => {
   // Returning undefined delegates the expanded view to Pi's default renderer.
   if (options.expanded) return;
 
@@ -244,10 +247,10 @@ const foldableRepoContextRenderer: MessageRenderer = (message, options) => {
   );
 };
 
-export default function repoContext(pi: ExtensionAPI): void {
-  const tracker = new RepoContextTracker();
+export default function crossRepoContext(pi: ExtensionAPI): void {
+  const tracker = new CrossRepoContextTracker();
 
-  pi.registerMessageRenderer(MESSAGE_TYPE, foldableRepoContextRenderer);
+  pi.registerMessageRenderer(MESSAGE_TYPE, foldableCrossRepoContextRenderer);
 
   pi.on("before_agent_start", ({ systemPromptOptions: opts }) =>
     tracker.setLoaded(opts.contextFiles, opts.skills),

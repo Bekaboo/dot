@@ -6,13 +6,17 @@ import test, { describe } from "node:test";
 
 // The extension reads HOME and the agent dir when it loads, so point both at a
 // throwaway directory first. Real projects and trust decisions stay untouched.
-const root = realpathSync(mkdtempSync(join(tmpdir(), "repo-context-test-")));
+const root = realpathSync(
+  mkdtempSync(join(tmpdir(), "cross-repo-context-test-")),
+);
 process.env.HOME = join(root, "home");
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
 mkdirSync(process.env.HOME);
 mkdirSync(process.env.PI_CODING_AGENT_DIR);
 
-const { default: repoContext } = await import("../extensions/repo-context.ts");
+const { default: crossRepoContext } = await import(
+  "../extensions/cross-repo-context.ts"
+);
 
 /** Create a directory with an `AGENTS.md`, and optionally a project skill. */
 function makeRepo(name, { skill } = {}) {
@@ -34,7 +38,7 @@ function makeRepo(name, { skill } = {}) {
 function setup(cwd = root) {
   const hooks = new Map();
   const reminders = [];
-  repoContext({
+  crossRepoContext({
     registerMessageRenderer() {},
     on: (name, handler) => hooks.set(name, handler),
     sendMessage: (message) => reminders.push(message.content),
@@ -49,7 +53,7 @@ function setup(cwd = root) {
   return { hooks, reminders, toolCall, startAgent };
 }
 
-describe("repo-context", () => {
+describe("cross-repo-context", () => {
   test("reading files in another repo sends no reminder", async () => {
     const repo = makeRepo("read-repo");
     const { reminders, toolCall } = setup();
