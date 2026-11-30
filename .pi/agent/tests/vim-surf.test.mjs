@@ -2727,6 +2727,8 @@ describe("vim-surf", () => {
         scrolloff: 0,
         pad: 0,
         sync: () => {},
+        position: () => ({ top: 0, following: true }),
+        lastCursor: () => undefined,
         chat: () => chat,
         keymap,
         normalize: (data) => normalizeKey(data, KEY_OPTIONS),
@@ -3038,6 +3040,144 @@ describe("vim-surf", () => {
         "three rows stay below the cursor",
       );
       assert.equal(rows.length, 10, "the viewport is full");
+    });
+
+    test("the reader opens where the chat is scrolled, not at the end", () => {
+      const buffer = Array.from({ length: 20 }, (_, index) => `row ${index}`);
+      const synced = [];
+      const { view } = mount(buffer, {
+        rows: () => 5,
+        sync: (top, following) => synced.push([top, following]),
+        position: () => ({ top: 8, following: false }),
+      });
+      const rows = text(view.render(20));
+      assert.match(rows[0], /^row 8/, "the viewport is the one it had");
+      assert.match(
+        rows[4],
+        /^\[r\]ow 12/,
+        "and the cursor sits at the end of it",
+      );
+      assert.deepEqual(
+        synced.at(-1),
+        [8, false],
+        "opening the reader does not scroll the chat",
+      );
+    });
+
+    test("entering with scrolloff keeps the viewport and does not scroll", () => {
+      const buffer = Array.from({ length: 30 }, (_, index) => `row ${index}`);
+      const { view } = mount(buffer, {
+        rows: () => 8,
+        scrolloff: 2,
+        position: () => ({ top: 10, following: false }),
+      });
+      const opened = text(view.render(20));
+      assert.match(opened[0], /^row 10/, "the chat's top row stays on top");
+      assert.match(
+        opened[5],
+        /^\[r\]ow 15/,
+        "the cursor sits at the end of the view, a margin clear of it",
+      );
+      view.perform("up");
+      assert.match(
+        text(view.render(20))[0],
+        /^row 10/,
+        "moving up from there scrolls nothing",
+      );
+    });
+
+    test("zt and zb stop a scrolloff short of the edge", () => {
+      const buffer = Array.from({ length: 30 }, (_, index) => `row ${index}`);
+      const { view } = mount(buffer, { rows: () => 8, scrolloff: 2 });
+      view.perform("fileStart");
+      for (let step = 0; step < 10; step++) view.perform("down");
+
+      view.perform("topLine");
+      let rows = text(view.render(20));
+      assert.match(rows[0], /^row 8/, "two rows stay above the cursor");
+      assert.match(rows[2], /^\[r\]ow 10/);
+
+      view.perform("bottomLine");
+      rows = text(view.render(20));
+      assert.match(rows[5], /^\[r\]ow 10/, "and two below it");
+      assert.match(rows[7], /^row 12/);
+    });
+
+    test("a re-read leaves an explicit placement alone", () => {
+      const buffer = Array.from({ length: 30 }, (_, index) => `row ${index}`);
+      const { view } = mount(buffer, { rows: () => 8, scrolloff: 2 });
+      view.perform("fileStart");
+      for (let step = 0; step < 10; step++) view.perform("down");
+      view.perform("topLine");
+      const placed = text(view.render(20))[2];
+      assert.match(placed, /^\[r\]ow 10/);
+      assert.match(
+        text(view.render(20))[2],
+        /^\[r\]ow 10/,
+        "and the next read does not push the margin back in",
+      );
+    });
+
+    test("re-entering puts the cursor back as vim would", () => {
+      const buffer = Array.from({ length: 30 }, (_, index) => `row ${index}`);
+      let at = { top: 10, following: false };
+      let remembered;
+      const open = () => {
+        const { view } = mount(buffer, {
+          rows: () => 8,
+          scrolloff: 2,
+          position: () => at,
+          lastCursor: () => remembered,
+          close: (_insert, cursor) => {
+            remembered = cursor;
+          },
+        });
+        view.render(20);
+        return view;
+      };
+
+      const first = open();
+      first.perform("up");
+      first.perform("up");
+      first.perform("close");
+      assert.deepEqual(
+        remembered,
+        { row: 13, col: 0 },
+        "the cursor is remembered",
+      );
+
+      assert.match(
+        text(open().render(20))[3],
+        /^\[r\]ow 13/,
+        "within the view, the cursor goes back where it was",
+      );
+
+      at = { top: 20, following: false };
+      assert.match(
+        text(open().render(20))[2],
+        /^\[r\]ow 22/,
+        "above the view, it lands a scrolloff below the top",
+      );
+
+      at = { top: 0, following: false };
+      assert.match(
+        text(open().render(20))[5],
+        /^\[r\]ow 5/,
+        "below the view, it lands a scrolloff above the bottom",
+      );
+    });
+
+    test("a chat that was following still opens at its end", () => {
+      const buffer = Array.from({ length: 20 }, (_, index) => `row ${index}`);
+      const synced = [];
+      const { view } = mount(buffer, {
+        rows: () => 5,
+        sync: (top, following) => synced.push([top, following]),
+        position: () => ({ top: 15, following: true }),
+      });
+      const rows = text(view.render(20));
+      assert.match(rows[4], /^\[r\]ow 19/, "the cursor sits on the last row");
+      assert.deepEqual(synced.at(-1), [15, true]);
     });
 
     test("the reader keeps the chat's scroll view in step for the ruler", () => {

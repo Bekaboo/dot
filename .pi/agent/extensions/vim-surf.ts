@@ -592,6 +592,8 @@ const stacked = new WeakSet<object>();
 
 /** One axis of Pi's transcript scroll view, as far as the reader drives it. */
 interface ChatScroll {
+  readonly scrollTop: number;
+  readonly isFollowingEnd: boolean;
   scrollTo(top: number, options?: { disableFollow?: boolean }): void;
 }
 
@@ -717,6 +719,10 @@ interface SurfDeps {
    * the reader opened.
    */
   sync(top: number, following: boolean): void;
+  /** Where the chat is scrolled to now, and whether it follows its end. */
+  position(): { readonly top: number; readonly following: boolean };
+  /** Where the cursor was when the reader last closed, if it was opened before. */
+  lastCursor(): Pos | undefined;
   /** Columns Pi pads every transcript row with. */
   pad: number;
   keymap: Keymap;
@@ -728,7 +734,7 @@ interface SurfDeps {
   notify(text: string, level: "info" | "warning" | "error"): void;
   requestRender(): void;
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
-  close(insert: boolean): void;
+  close(insert: boolean, cursor: Pos): void;
   style?: PaintStyle;
 }
 
@@ -1838,7 +1844,21 @@ function jumpTo(state: State, row: number): State {
  * @param height - Rows the transcript may use.
  */
 export function setHeight(state: State, height: number): State {
-  return scroll({ ...state, height: Math.max(1, Math.floor(height)) });
+  return keepVisible({ ...state, height: Math.max(1, Math.floor(height)) });
+}
+
+/**
+ * Scroll the viewport just enough to keep the cursor on screen. Re-reading the
+ * chat or resizing the overlay uses this, not `scroll`, so the margin of
+ * `scrolloff` cannot move a viewport that nothing scrolled -- an explicit `zt`
+ * or the position the reader opened at stay put until the cursor moves.
+ */
+function keepVisible(state: State): State {
+  let top = state.top;
+  if (state.cursor.row < top) top = state.cursor.row;
+  if (state.cursor.row >= top + state.height)
+    top = state.cursor.row - state.height + 1;
+  return clampTop({ ...state, top });
 }
 
 /**
@@ -2651,9 +2671,19 @@ function scrollLines(state: State, direction: 1 | -1, lines: number): State {
   );
 }
 
-/** Put the cursor's row `offset` rows below the top of the viewport. */
+/**
+ * Put the cursor's row `offset` rows below the top of the viewport, `scrolloff`
+ * aside: `zt` and `zb` stop a margin short of the edge, as vim's do, and the
+ * margin gives way only where the buffer itself does.
+ */
 function viewportTop(state: State, offset: number): State {
-  return clampTop({ ...state, top: state.cursor.row - offset });
+  const keep = scrollMargin(state);
+  const top = clamp(
+    state.cursor.row - offset,
+    state.cursor.row - state.height + 1 + keep,
+    state.cursor.row - keep,
+  );
+  return clampTop({ ...state, top });
 }
 
 /**
@@ -3759,13 +3789,7 @@ export class SurfView implements Component {
     ];
     let next = current
       ? setLines(current, lines, transcript?.meta ?? [], transcript?.user ?? [])
-      : createState(lines, {
-          lineMeta: transcript?.meta,
-          userMessages: transcript?.user,
-          height,
-          scrolloff: this.deps.scrolloff,
-          pad: this.deps.pad,
-        });
+      : this.open(lines, transcript, height);
     // A toggled block keeps the cursor where it was in that block, as far as the
     // block still reaches: folding a row under the cursor does not move it.
     if (this.keep !== null) {
@@ -3780,6 +3804,52 @@ export class SurfView implements Component {
     return setHeight(next, height);
   }
 
+  /**
+   * The reader's first state. It opens where the chat is scrolled to, so opening
+   * the reader neither moves the transcript nor loses the place it was read at,
+   * and follows the end only when the chat itself was following.
+   */
+  private open(
+    lines: readonly string[],
+    transcript: ChatTranscript | null,
+    height: number,
+  ): State {
+    const at = this.deps.position();
+    const state = createState(lines, {
+      lineMeta: transcript?.meta,
+      userMessages: transcript?.user,
+      height,
+      scrolloff: this.deps.scrolloff,
+      pad: this.deps.pad,
+      follow: at.following,
+    });
+    if (at.following) return state;
+    // The chat keeps its viewport; only the cursor moves, as vim does when you
+    // come back to a window: where it was if that is on screen, the first or the
+    // last row that keeps `scrolloff` clear of the edge if it is not, and the end
+    // of the view on a first visit.
+    const top = clamp(at.top, 0, maxTop(state));
+    const bottom = Math.min(top + state.height - 1, lastRow(state));
+    const keep = scrollMargin(state);
+    const last = this.deps.lastCursor();
+    const wanted =
+      last === undefined
+        ? bottom - keep
+        : last.row < top
+          ? top + keep
+          : last.row > bottom
+            ? bottom - keep
+            : last.row;
+    const row = clamp(wanted, top, bottom);
+    return {
+      ...state,
+      top,
+      cursor: { row, col: clampCol(state, row, last?.col ?? 0) },
+      wantCol: null,
+      following: false,
+    };
+  }
+
   private transcript(width: number): ChatTranscript | null {
     const chat = this.deps.chat();
     if (chat === undefined) return null;
@@ -3790,7 +3860,7 @@ export class SurfView implements Component {
   private apply(effect: Effect): void {
     switch (effect.type) {
       case "close":
-        this.deps.close(effect.insert);
+        this.deps.close(effect.insert, this.state.cursor);
         return;
       case "notice":
         this.deps.notify(effect.text, "warning");
@@ -4027,6 +4097,8 @@ class Surf {
   private readonly pi: ExtensionAPI;
   readonly config: Config;
   private session: ExtensionContext | undefined;
+  /** Where the cursor was when the reader last closed, so reopening returns there. */
+  private cursor: Pos | undefined;
 
   constructor(pi: ExtensionAPI, config: Config) {
     this.pi = pi;
@@ -4044,6 +4116,11 @@ class Surf {
         if (this.session !== undefined) void this.open(this.session);
       });
     }, 0);
+  }
+
+  /** Where the reader last left the cursor; the next opening puts it back there. */
+  lastCursor(): Pos | undefined {
+    return this.cursor;
   }
 
   /** Open the reader over the chat: the shortcut, the command and the prompt all land here. */
@@ -4092,6 +4169,14 @@ class Surf {
       pad: this.config.pad,
       sync: (top, following) =>
         transcriptScroll(tui)?.scrollTo(top, { disableFollow: !following }),
+      position: () => {
+        const view = transcriptScroll(tui);
+        return {
+          top: view?.scrollTop ?? 0,
+          following: view?.isFollowingEnd ?? true,
+        };
+      },
+      lastCursor: () => this.lastCursor(),
       keymap: this.config.keys,
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: (text) => copyToClipboard(text),
@@ -4101,7 +4186,8 @@ class Surf {
       notify: (text, level) => ctx.ui.notify(text, level),
       style: themed(theme),
       requestRender: () => tui.requestRender(),
-      close: (insert) => {
+      close: (insert, cursor) => {
+        this.cursor = cursor;
         // The prompt's own cursor comes back before the frame is painted.
         setPromptCursor(false);
         done(undefined);
