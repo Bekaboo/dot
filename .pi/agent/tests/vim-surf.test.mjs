@@ -1883,17 +1883,74 @@ describe("vim-surf", () => {
       assert.equal(findChat({}), undefined);
     });
 
-    test("rows keep their message and chat child; spacers join the message before them", () => {
-      const chat = container([
+    test("rows keep their message and block; spacers join the message before them", () => {
+      const [you, spacer, answer] = [
         userBlock(["you said"]),
         text([""]),
         text(["answer", "more"]),
-      ]);
-      const transcript = readChat(chat, 80);
+      ];
+      const transcript = readChat(container([you, spacer, answer]), 80);
       assert.deepEqual(transcript.lines, ["you said", "", "answer", "more"]);
       assert.deepEqual(transcript.meta, [0, 0, 1, 1]);
       assert.deepEqual(transcript.user, [true, false]);
-      assert.deepEqual(transcript.child, [0, 1, 2, 2]);
+      assert.deepEqual(transcript.block, [
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    });
+
+    test("a container Pi wraps the chat in is walked through", () => {
+      const stacking = (children) => ({
+        children,
+        render: (width) => children.flatMap((child) => child.render(width)),
+      });
+      const said = userBlock(["you said"]);
+      const answer = expandable(["answer"], false);
+      const document = stacking([
+        stacking([text(["pi header"])]),
+        stacking([text([""]), said, text([""]), answer]),
+      ]);
+      const transcript = readChat(document, 80);
+      assert.deepEqual(transcript.lines, [
+        "pi header",
+        "",
+        "you said",
+        "",
+        "answer",
+      ]);
+      assert.deepEqual(
+        transcript.user,
+        [false, true, false],
+        "the header, the user message and the tool block are blocks of their own",
+      );
+      assert.deepEqual(
+        transcript.meta,
+        [0, 0, 1, 1, 2],
+        "the blank spacer joins the block before it",
+      );
+      assert.deepEqual(
+        transcript.block,
+        [undefined, undefined, undefined, undefined, answer],
+        "fold keys reach the message inside the wrapper",
+      );
+    });
+
+    test("a container that adds layout is not walked through", () => {
+      const inner = expandable(["x"], false);
+      const boxed = {
+        children: [inner],
+        render: () => ["", "x", ""],
+      };
+      const transcript = readChat(container([boxed]), 80);
+      assert.equal(transcript.lines.length, 3, "its own rows are kept");
+      assert.deepEqual(transcript.lines, ["", "x", ""]);
+      assert.deepEqual(
+        transcript.block,
+        [undefined, undefined, undefined],
+        "the padded rows must not be replaced by the child's rows",
+      );
     });
 
     test("blank rows join the message before them", () => {
@@ -2372,17 +2429,16 @@ describe("vim-surf", () => {
     });
 
     test("folding keeps the cursor on the folded block's first row", () => {
-      let expanded = false;
       const target = {
-        render: () => (expanded ? ["b1", "b2", "b3"] : ["b1", "b2"]),
+        expanded: false,
+        setExpanded(next) {
+          target.expanded = next;
+        },
+        render: () => (target.expanded ? ["b1", "b2", "b3"] : ["b1", "b2"]),
       };
       const notices = [];
       const { view } = mount([block(["a1", "a2"]), target], {
-        fold: (child, mode) => {
-          if (child !== 1) return null;
-          expanded = mode !== "close";
-          return expanded ? "Expanded block" : "Collapsed block";
-        },
+        fold: (folded, mode) => foldBlock(folded, mode, false),
         notify: (text, level) => notices.push([text, level]),
       });
       view.render(20);
@@ -2393,6 +2449,49 @@ describe("vim-surf", () => {
         text(rows).join("\n"),
         /\[b\]1/,
         "the cursor sits on the block's first row",
+      );
+    });
+
+    test("fold keys reach a block Pi wrapped in a container", () => {
+      const stacking = (children) => ({
+        children,
+        render: (width) => children.flatMap((child) => child.render(width)),
+      });
+      const target = {
+        expanded: false,
+        setExpanded(next) {
+          target.expanded = next;
+        },
+        render: () => (target.expanded ? ["b1", "b2", "b3"] : ["b1", "b2"]),
+      };
+      const document = stacking([
+        stacking([block(["pi header"])]),
+        stacking([block(["a1", "a2"]), target]),
+      ]);
+      const notices = [];
+      const { view } = mount([], {
+        chat: () => document,
+        fold: (folded, mode) => foldBlock(folded, mode, false),
+        notify: (text) => notices.push(text),
+      });
+      view.render(20);
+      assert.match(
+        view
+          .render(20)
+          .map((row) => plain(row))
+          .join("\n"),
+        /\[b\]2/,
+        "the reader starts on the last row, inside the wrapper",
+      );
+      view.perform("toggleFold");
+      assert.deepEqual(notices, ["Expanded block"]);
+      assert.match(
+        view
+          .render(20)
+          .map((row) => plain(row))
+          .join("\n"),
+        /\[b\]1/,
+        "the cursor sits on the folded block's first row",
       );
     });
 

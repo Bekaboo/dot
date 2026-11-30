@@ -2665,8 +2665,8 @@ interface ChatTranscript {
   meta: number[];
   /** Per message index: true when the user sent it. */
   user: boolean[];
-  /** Chat child index per row. */
-  child: number[];
+  /** The block a fold key acts on for the row, when it belongs to one. */
+  block: unknown[];
 }
 
 interface ChatLike {
@@ -2705,6 +2705,46 @@ export function findChat(tui: unknown): ChatLike | undefined {
   return isContainer(child) ? child : undefined;
 }
 
+/** Whether the block folds tool output or thinking, as `foldBlock` does. */
+function isFoldable(child: unknown): boolean {
+  const value = child as {
+    setExpanded?: unknown;
+    setHideThinkingBlock?: unknown;
+  };
+  return (
+    typeof value?.setExpanded === "function" ||
+    typeof value?.setHideThinkingBlock === "function"
+  );
+}
+
+/** Whether Pi draws this node as a message of its own rather than a wrapper. */
+function isMessageBlock(child: unknown): boolean {
+  return isUserMessage(child) || isFoldable(child);
+}
+
+/** Containers already seen to draw nothing but their children, by identity. */
+const stacked = new WeakSet<object>();
+
+/**
+ * Whether `child` draws exactly its children's rows, which is how Pi's document,
+ * header and chat containers work. A container that stacks its children always
+ * does, so the check is kept per container instead of per frame.
+ */
+function stacksChildren(
+  child: ChatLike,
+  width: number,
+  height: number,
+): boolean {
+  if (stacked.has(child)) return true;
+  let total = 0;
+  for (const nested of child.children) {
+    if (isComponent(nested)) total += nested.render(width).length;
+  }
+  if (total !== height) return false;
+  stacked.add(child);
+  return true;
+}
+
 /** Pi's user-message component, recognized by shape because Pi's bundle renames the classes. */
 function isUserMessage(child: unknown): boolean {
   const value = child as Record<string, unknown>;
@@ -2718,37 +2758,54 @@ function isUserMessage(child: unknown): boolean {
   );
 }
 
-/** Render every chat child at `width` as plain rows. */
+/**
+ * Render every chat child at `width` as plain rows.
+ *
+ * Pi wraps messages in containers of its own -- the full-screen transcript
+ * scrolls a document container that holds the header and the chat -- so a
+ * container that only stacks its children is walked through. Every row keeps
+ * the message that owns it, and the block a fold key would act on.
+ */
 export function readChat(chat: ChatLike, width: number): ChatTranscript {
   const transcript: ChatTranscript = {
     lines: [],
     styled: [],
     meta: [],
     user: [],
-    child: [],
+    block: [],
   };
   let message = -1;
-  const children = [...chat.children];
-  for (let index = 0; index < children.length; index++) {
-    const child = children[index];
-    if (!isComponent(child)) continue;
-    const styled = child.render(width);
-    if (styled.length === 0) continue;
-    // Spacers and empty blocks belong to the message before them.
-    if (message < 0 || styled.some((line) => plain(line).trim() !== "")) {
+  let block: unknown;
+  const take = (owner: unknown, rows: readonly string[]): void => {
+    // Spacers and blank blocks belong to the message before them.
+    if (message < 0 || rows.some((line) => plain(line).trim() !== "")) {
       message++;
-      transcript.user[message] = isUserMessage(child);
+      transcript.user[message] = isUserMessage(owner);
+      if (isFoldable(owner)) block = owner;
     }
-    for (const line of styled) {
+    for (const line of rows) {
       transcript.styled.push(line);
       transcript.lines.push(plain(line));
       transcript.meta.push(message);
-      transcript.child.push(index);
+      transcript.block.push(block);
     }
-  }
+  };
+  const visit = (child: unknown): void => {
+    if (!isComponent(child)) return;
+    const rows = child.render(width);
+    if (
+      !isMessageBlock(child) &&
+      isContainer(child) &&
+      stacksChildren(child, width, rows.length)
+    ) {
+      for (const nested of child.children) visit(nested);
+      return;
+    }
+    if (rows.length > 0) take(child, rows);
+  };
+  for (const child of chat.children) visit(child);
   return transcript;
 }
-
 /** What a fold key asks for. */
 type FoldMode = "open" | "toggle" | "close";
 
@@ -3279,8 +3336,8 @@ interface SurfDeps {
   normalize(data: string): string[];
   copy(text: string): Promise<void>;
   open(target: OpenTarget): Promise<void>;
-  /** Fold the chat block at `child`, or null when it folds nothing. */
-  fold(child: number | undefined, mode: FoldMode): FoldState | null;
+  /** Fold the chat block the cursor is on, or null when it folds nothing. */
+  fold(block: unknown, mode: FoldMode): FoldState | null;
   notify(text: string, level: "info" | "warning" | "error"): void;
   requestRender(): void;
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
@@ -3294,11 +3351,12 @@ export class SurfView implements Component {
   readonly capturesViewportInput = true;
   private state: State;
   /** Chat child index per transcript row, from the last read. */
-  private child: number[] = [];
+  /** The block each transcript row belongs to, from the last read. */
+  private block: readonly unknown[] = [];
   /** The chat's own rendering per transcript row, from the last read. */
   private styled: readonly string[] = [];
   /** Block whose first row the cursor returns to after the next read. */
-  private keepChild: number | null = null;
+  private keep: { readonly block: unknown } | null = null;
   private readonly deps: SurfDeps;
   private readonly style: PaintStyle;
 
@@ -3380,7 +3438,7 @@ export class SurfView implements Component {
     current: State | undefined,
   ): State {
     const transcript = this.transcript(width);
-    this.child = transcript?.child ?? [];
+    this.block = transcript?.block ?? [];
     this.styled = transcript?.styled ?? [];
     const lines = transcript?.lines ?? [
       "(Pi's chat layout is unknown to vim-surf)",
@@ -3393,9 +3451,9 @@ export class SurfView implements Component {
           height,
         });
     // A toggled block keeps the cursor on its first row, wherever it moved.
-    if (this.keepChild !== null) {
-      const row = this.child.indexOf(this.keepChild);
-      this.keepChild = null;
+    if (this.keep !== null) {
+      const row = this.block.indexOf(this.keep.block);
+      this.keep = null;
       if (row >= 0) next = jumpTo(next, row);
     }
     return setHeight(next, height);
@@ -3433,12 +3491,12 @@ export class SurfView implements Component {
     }
   }
 
-  /** ctrl+o: the block under the cursor, or every tool output when the row has no block. */
+  /** `za`, `zo` and `zc`: fold the thinking or tool output the cursor is in. */
   private fold(mode: FoldMode): void {
-    const child = this.child[this.state.cursor.row];
-    const result = this.deps.fold(child, mode);
+    const block = this.block[this.state.cursor.row];
+    const result = this.deps.fold(block, mode);
     if (result === null) return;
-    this.keepChild = child ?? null;
+    this.keep = { block };
     this.deps.notify(result, "info");
     this.deps.requestRender();
   }
@@ -3713,12 +3771,8 @@ export default function vimSurf(pi: ExtensionAPI): void {
             copy: (text) => copyToClipboard(text),
             open: (target) =>
               openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
-            fold: (child, mode) => {
-              const chat = findChat(tui);
-              const block = chat?.children[child ?? -1];
-              if (block === undefined || block === null) return null;
-              return foldBlock(block, mode, config.thinkingHidden);
-            },
+            fold: (block, mode) =>
+              foldBlock(block, mode, config.thinkingHidden),
             notify: (text, level) => ctx.ui.notify(text, level),
             style: themed(theme),
             requestRender: () => tui.requestRender(),
