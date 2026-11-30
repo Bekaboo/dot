@@ -2278,7 +2278,7 @@ describe("vim-surf", () => {
       assert.deepEqual(missing.state.cursor, { row: 0, col: 1 });
     });
 
-    test("charRepeat repeats the character search and charRepeatBack takes it the other way", () => {
+    test("charNextRepeat repeats the character search and charPrevRepeat takes it the other way", () => {
       const lines = ["a-b-c d-e"];
       const at = (...list) =>
         press(lines, { row: 0, col: 0 }, ...list).state.cursor;
@@ -2292,7 +2292,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("charRepeatBack keeps its direction, and charRepeat the explicit one", () => {
+    test("charPrevRepeat keeps its direction, and charNextRepeat the explicit one", () => {
       const lines = ["a-b-c-d-e"];
       const path = (col, ...list) => {
         const columns = [];

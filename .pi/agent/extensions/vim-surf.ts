@@ -212,8 +212,8 @@ export const DEFAULT_KEYS = {
   charPrev: ["F"],
   tillNext: ["t"],
   tillPrev: ["T"],
-  charRepeat: [";"],
-  charRepeatBack: [","],
+  charNextRepeat: [";"],
+  charPrevRepeat: [","],
   lineStart: ["0", "home"],
   lineEnd: ["$", "end"],
   fileStart: ["gg"],
@@ -625,8 +625,8 @@ const MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "charPrev",
   "tillNext",
   "tillPrev",
-  "charRepeat",
-  "charRepeatBack",
+  "charNextRepeat",
+  "charPrevRepeat",
 ]);
 
 /** Motions that copy whole rows when an operator takes them. */
@@ -2357,7 +2357,7 @@ function handleOperatorKey(
   if (kind !== undefined) {
     return { state: { ...moved, charWaiting: { kind, count: times } } };
   }
-  if (action === "charRepeat" || action === "charRepeatBack") {
+  if (action === "charNextRepeat" || action === "charPrevRepeat") {
     return repeatOperatorCharSearch(moved, action, times);
   }
   if (action === "yankLine") {
@@ -2446,7 +2446,9 @@ function repeatOperatorCharSearch(
   const search = state.charSearch;
   if (search === null) return { state: clearOperator(state) };
   const kind =
-    action === "charRepeat" ? search.kind : OPPOSITE_CHAR_MOTION[search.kind];
+    action === "charNextRepeat"
+      ? search.kind
+      : OPPOSITE_CHAR_MOTION[search.kind];
   const forward = FORWARD_CHAR_MOTIONS.has(kind);
   const run = runCharSearch(
     state,
@@ -2859,8 +2861,8 @@ export function runAction(
       return waitForChar(state, "t", count);
     case "tillPrev":
       return waitForChar(state, "T", count);
-    case "charRepeat":
-    case "charRepeatBack":
+    case "charNextRepeat":
+    case "charPrevRepeat":
       return repeatCharSearch(state, action, count);
   }
   const pos = motion(state, action);
@@ -2887,7 +2889,9 @@ function repeatCharSearch(
   const search = state.charSearch;
   if (search === null) return { state };
   const kind =
-    action === "charRepeat" ? search.kind : OPPOSITE_CHAR_MOTION[search.kind];
+    action === "charNextRepeat"
+      ? search.kind
+      : OPPOSITE_CHAR_MOTION[search.kind];
   const run = runCharSearch(
     state,
     kind,
