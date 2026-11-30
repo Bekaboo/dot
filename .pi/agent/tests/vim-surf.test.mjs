@@ -940,11 +940,11 @@ describe("vim-surf", () => {
       assert.equal(copied.state.mode, "normal");
     });
 
-    test("searchWord survives a cancelled search prompt", () => {
+    test("searchWordForward survives a cancelled search prompt", () => {
       const buffer = ["cat concatenate cat"];
       const starred = runAction(
         createState(buffer, { height: 2, follow: false }),
-        "searchWord",
+        "searchWordForward",
       ).state;
       const prompt = runAction(starred, "searchForward").state;
       assert.equal(
@@ -1375,7 +1375,7 @@ describe("vim-surf", () => {
     test("cancelling puts the cursor and the search the prompt replaced back", () => {
       const starred = runAction(
         createState(["cat concatenate cat"], { height: 2, follow: false }),
-        "searchWord",
+        "searchWordForward",
       ).state;
       const typed = type(run(starred, "searchForward"), "conc");
       assert.equal(typed.searchQuery, "conc");
@@ -1393,7 +1393,7 @@ describe("vim-surf", () => {
     test("backspace on an empty prompt cancels it the way vim does", () => {
       const starred = runAction(
         createState(["cat concatenate cat"], { height: 2, follow: false }),
-        "searchWord",
+        "searchWordForward",
       ).state;
       const opened = run(starred, "searchForward");
       assert.equal(opened.searchInput, "");
@@ -1509,10 +1509,10 @@ describe("vim-surf", () => {
       });
     });
 
-    test("searchWord searches the word under the cursor, whole words only, without moving first", () => {
+    test("searchWordForward searches the word under the cursor, whole words only, without moving first", () => {
       const buffer = ["cat concatenate cat"];
       const start = createState(buffer, { height: 2, follow: false });
-      const found = runAction(start, "searchWord").state;
+      const found = runAction(start, "searchWordForward").state;
       assert.equal(found.searchQuery, "cat");
       assert.equal(found.searchWholeWord, true);
       assert.deepEqual(visibleSlice(found).rows[0].matches, [
@@ -1525,7 +1525,7 @@ describe("vim-surf", () => {
         "skips the longer word and the match under the cursor",
       );
       assert.deepEqual(run(found, "searchNext").cursor, { row: 0, col: 0 });
-      assert.deepEqual(runAction(found, "searchWordBack").state.cursor, {
+      assert.deepEqual(runAction(found, "searchWordBackward").state.cursor, {
         row: 0,
         col: 0,
       });
@@ -1535,7 +1535,7 @@ describe("vim-surf", () => {
       const buffer = ["cat concatenate cat"];
       const starred = runAction(
         createState(buffer, { height: 2, follow: false }),
-        "searchWord",
+        "searchWordForward",
       ).state;
       assert.equal(visibleSlice(starred).rows[0].matches.length, 2);
       const cleared = run(starred, "clearSearch");
@@ -1558,7 +1558,7 @@ describe("vim-surf", () => {
     test("cancelling after clearing leaves the highlights off, and keeps the pattern", () => {
       const starred = runAction(
         createState(["cat cat"], { height: 2, follow: false }),
-        "searchWord",
+        "searchWordForward",
       ).state;
       const cleared = runAction(starred, "clearSearch").state;
       const typed = type(run(cleared, "searchForward"), "cat");
@@ -1572,7 +1572,7 @@ describe("vim-surf", () => {
       assert.equal(cancelled.searchQuery, "cat");
     });
 
-    test("searchWord in visual mode searches the selected text literally", () => {
+    test("searchWordForward in visual mode searches the selected text literally", () => {
       const buffer = ["foo bar foo"];
       const selected = run(
         createState(buffer, { height: 2 }),
@@ -1584,7 +1584,7 @@ describe("vim-surf", () => {
         "right",
         "right",
       );
-      const found = runAction(selected, "searchWord").state;
+      const found = runAction(selected, "searchWordForward").state;
       assert.equal(found.searchQuery, "bar");
       assert.equal(found.searchWholeWord, false);
       assert.equal(found.mode, "normal");
@@ -1592,21 +1592,21 @@ describe("vim-surf", () => {
       assert.deepEqual(found.cursor, { row: 0, col: 4 });
     });
 
-    test("searchWord in visual mode falls back to the word under the cursor for a multi-row selection", () => {
+    test("searchWordForward in visual mode falls back to the word under the cursor for a multi-row selection", () => {
       const selected = run(
         createState(["alpha beta", "gamma"], { height: 2, follow: false }),
         "select",
         "down",
       );
-      const found = runAction(selected, "searchWord").state;
+      const found = runAction(selected, "searchWordForward").state;
       assert.equal(found.searchQuery, "gamma");
       assert.equal(found.searchWholeWord, true);
     });
 
-    test("a typed search is literal again after searchWord", () => {
+    test("a typed search is literal again after searchWordForward", () => {
       const state = run(
         createState(["cat concatenate cat"], { height: 2 }),
-        "searchWord",
+        "searchWordForward",
       );
       const typed = enter(find(state, "con"));
       assert.equal(typed.searchWholeWord, false);

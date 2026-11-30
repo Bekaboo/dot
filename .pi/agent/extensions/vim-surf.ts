@@ -239,8 +239,8 @@ export const DEFAULT_KEYS = {
   searchPrev: ["N"],
   searchPreviewNext: ["ctrl+g"],
   searchPreviewPrev: ["ctrl+t"],
-  searchWord: ["*"],
-  searchWordBack: ["#"],
+  searchWordForward: ["*"],
+  searchWordBackward: ["#"],
   searchForwardWithinSelection: ["alt+/"],
   searchBackwardWithinSelection: ["alt+?"],
   clearSearch: ["ctrl+l"],
@@ -2844,9 +2844,9 @@ export function runAction(
       return repeatSearch(state, false);
     case "percentJump":
       return { state: percentJump(state, count) };
-    case "searchWord":
+    case "searchWordForward":
       return searchWord(state, true);
-    case "searchWordBack":
+    case "searchWordBackward":
       return searchWord(state, false);
     case "clearSearch":
       // The pattern stays, as with `:nohlsearch`; the next search lights it up.
