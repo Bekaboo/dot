@@ -1058,6 +1058,80 @@ describe("vim-surf", () => {
       assert.deepEqual(back.cursor, { row: 0, col: 4 });
     });
 
+    test("ctrl+g and ctrl+t step the preview without touching the pattern", () => {
+      const start = createState(["one two one", "zzz one"], {
+        height: 3,
+        follow: false,
+      });
+      const typed = type(run(start, "search"), "one");
+      assert.deepEqual(typed.cursor, { row: 0, col: 8 });
+      const next = handleKey(typed, "ctrl+g", keymap).state;
+      assert.equal(next.mode, "search", "the prompt stays open");
+      assert.equal(next.searchInput, "one", "the pattern stays as typed");
+      assert.deepEqual(next.cursor, { row: 1, col: 4 });
+      assert.deepEqual(
+        handleKey(next, "ctrl+g", keymap).state.cursor,
+        { row: 0, col: 0 },
+        "stepping past the last match wraps",
+      );
+      assert.deepEqual(
+        handleKey(next, "ctrl+t", keymap).state.cursor,
+        { row: 0, col: 8 },
+        "the previous match",
+      );
+      assert.deepEqual(handleKey(typed, "ctrl+t", keymap).state.cursor, {
+        row: 0,
+        col: 0,
+      });
+    });
+
+    test("the cursor on the last row only follows the tail at its start", () => {
+      const start = createState(["aa", "bb"], { height: 2, follow: false });
+      const end = runAction(start, "fileEnd").state;
+      assert.equal(end.following, true);
+      const column = runAction(end, "lineEnd").state;
+      assert.deepEqual(column.cursor, { row: 1, col: 1 });
+      assert.equal(
+        column.following,
+        false,
+        "a cursor later on the row is not the tail",
+      );
+      assert.deepEqual(
+        setLines(column, ["aa", "bb", "cc"], [], []).cursor,
+        { row: 1, col: 1 },
+        "and new output leaves it where it is",
+      );
+    });
+
+    test("ctrl+g steps nothing before a pattern is typed", () => {
+      const opened = run(
+        createState(["one"], { height: 2, follow: false }),
+        "search",
+      );
+      assert.deepEqual(handleKey(opened, "ctrl+g", keymap).state.cursor, {
+        row: 0,
+        col: 0,
+      });
+      assert.equal(handleKey(opened, "ctrl+t", keymap).state.mode, "search");
+    });
+
+    test("enter keeps the match a step reached", () => {
+      const start = createState(["one two one", "zzz one"], {
+        height: 3,
+        follow: false,
+      });
+      const peeked = handleKey(
+        type(run(start, "search"), "one"),
+        "ctrl+g",
+        keymap,
+      ).state;
+      assert.deepEqual(peeked.cursor, { row: 1, col: 4 });
+      const done = handleKey(peeked, "enter", keymap).state;
+      assert.equal(done.mode, "normal");
+      assert.deepEqual(done.cursor, { row: 1, col: 4 });
+      assert.equal(done.searchQuery, "one");
+    });
+
     test("enter keeps the match the typing reached", () => {
       const start = createState(["alpha beta", "gamma alpha"], {
         height: 2,
@@ -2540,6 +2614,25 @@ describe("vim-surf", () => {
         "a long query drops its head, not its end",
       );
       assert.match(long, /901\[/, "the end of the query keeps the cursor");
+    });
+
+    test("the match counter follows a ctrl+g and ctrl+t step", () => {
+      const { view } = mount(["one two one", "zzz one"]);
+      view.perform("fileStart");
+      view.perform("search");
+      for (const char of "one") view.handleInput(char);
+      const box = () => plain(view.render(20)[2]);
+      assert.match(
+        box(),
+        /2\/3/,
+        "the typing already sits on the second match",
+      );
+      view.handleInput("\x07");
+      assert.match(box(), /3\/3/, "ctrl+g steps the preview forward");
+      view.handleInput("\x07");
+      assert.match(box(), /1\/3/, "stepping past the last match wraps");
+      view.handleInput("\x14");
+      assert.match(box(), /3\/3/, "ctrl+t steps it back");
     });
 
     test("the wheel scrolls the reader and the next frame shows the new top", () => {

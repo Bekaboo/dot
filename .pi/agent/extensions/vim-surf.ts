@@ -34,6 +34,7 @@
  * - Messages: `]` and `[[` for the next and previous message you sent
  * - Search:
  *   - `/` and `?` with `n`/`N`
+ *   - `ctrl+g`/`ctrl+t` step the preview to the next and previous match
  *   - `*`/`#` for the word or selection under the cursor
  * - Links and files: `gx` opens a URL, `gf`/`]f` open a file at its line in
  *   `$VISUAL`/`$EDITOR`
@@ -2353,13 +2354,20 @@ function messageStart(state: State, forward: boolean): Pos {
   return state.cursor;
 }
 
+/**
+ * Put the cursor on `pos` and keep it on screen. Landing on the start of the
+ * last row means the reader is back at the tail of the transcript and follows
+ * new output again; a cursor anywhere else, even later on that row, does not,
+ * so a match or `$` there is left alone.
+ */
 function move(state: State, pos: Pos & { want?: number }): State {
   const next: State = {
     ...state,
     cursor: { row: pos.row, col: pos.col },
     wantCol: pos.want === undefined ? null : pos.want,
   };
-  return scroll({ ...next, following: next.cursor.row === lastRow(next) });
+  const tail = next.cursor.row === lastRow(next) && next.cursor.col === 0;
+  return scroll({ ...next, following: tail });
 }
 
 interface Bounds {
@@ -2467,6 +2475,10 @@ function handleSearchKey(state: State, token: string): HandleResult {
     };
   }
   if (token === "enter") return finishPrompt(state, prompt);
+  // Vim's prompt steps the preview without touching the pattern: ctrl+g to the
+  // next match, ctrl+t to the previous one.
+  if (token === "ctrl+g") return stepMatch(state, true);
+  if (token === "ctrl+t") return stepMatch(state, false);
   const input = editedInput(state.searchInput, token);
   if (input === null) return { state };
   return {
@@ -2479,6 +2491,18 @@ function editedInput(input: string, token: string): string | null {
   if (token === "backspace") return [...input].slice(0, -1).join("");
   const char = token === "space" ? " " : token;
   return [...char].length === 1 ? input + char : null;
+}
+
+/**
+ * Step the preview to the next or previous match of what has been typed,
+ * wrapping around, while the prompt stays open. A pattern that is still empty
+ * has no match to step through.
+ */
+function stepMatch(state: State, forward: boolean): HandleResult {
+  const query = state.searchInput;
+  if (query === "" || state.lines.length === 0) return { state };
+  const hit = searchFrom(state.lines, state.cursor, query, forward);
+  return hit === null ? { state } : { state: move(state, hit) };
 }
 
 /**
