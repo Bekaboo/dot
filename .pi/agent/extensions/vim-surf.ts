@@ -68,6 +68,9 @@ import {
   type Component,
   compositeTuiLine,
   decodeKittyPrintable,
+  getKeybindings,
+  type Keybinding,
+  type KeybindingsManager,
   type KeyId,
   matchesKey,
   parseKey,
@@ -274,6 +277,61 @@ interface Keymap {
   readonly prefixes: ReadonlySet<string>;
   /** Single-key sequences: `y` starts its operator without waiting for `yy`. */
   readonly single: ReadonlyMap<string, Action>;
+  /** The search prompt's editing keys, from Pi's editor bindings rather than `vimSurf.keys`. */
+  readonly promptEdits: ReadonlyMap<string, PromptEdit>;
+}
+
+/** A readline edit the search prompt performs, named by what it does, not by a key. */
+type PromptEdit =
+  | "left"
+  | "right"
+  | "wordLeft"
+  | "wordRight"
+  | "lineStart"
+  | "lineEnd"
+  | "deleteCharBackward"
+  | "deleteCharForward"
+  | "deleteWordBackward"
+  | "deleteWordForward"
+  | "deleteToStart"
+  | "deleteToEnd"
+  | "yank";
+
+/**
+ * The prompt edits, each with the Pi keybinding it follows, in the order Pi's
+ * input tries them: a key two actions share keeps the first.
+ */
+const PROMPT_EDIT_ACTIONS: ReadonlyArray<readonly [PromptEdit, Keybinding]> = [
+  ["deleteCharBackward", "tui.editor.deleteCharBackward"],
+  ["deleteCharForward", "tui.editor.deleteCharForward"],
+  ["deleteWordBackward", "tui.editor.deleteWordBackward"],
+  ["deleteWordForward", "tui.editor.deleteWordForward"],
+  ["deleteToStart", "tui.editor.deleteToLineStart"],
+  ["deleteToEnd", "tui.editor.deleteToLineEnd"],
+  ["yank", "tui.editor.yank"],
+  ["left", "tui.editor.cursorLeft"],
+  ["right", "tui.editor.cursorRight"],
+  ["lineStart", "tui.editor.cursorLineStart"],
+  ["lineEnd", "tui.editor.cursorLineEnd"],
+  ["wordLeft", "tui.editor.cursorWordLeft"],
+  ["wordRight", "tui.editor.cursorWordRight"],
+];
+
+/**
+ * The prompt's editing keys as tokens, so a remapped `tui.editor.*` binding
+ * reaches the search bar the way it reaches Pi's own inputs.
+ */
+function compilePromptEdits(
+  keybindings: KeybindingsManager,
+): ReadonlyMap<string, PromptEdit> {
+  const edits = new Map<string, PromptEdit>();
+  for (const [edit, action] of PROMPT_EDIT_ACTIONS) {
+    for (const key of keybindings.getKeys(action)) {
+      const token = canonicalKeyId(key);
+      if (token !== undefined && !edits.has(token)) edits.set(token, edit);
+    }
+  }
+  return edits;
 }
 
 interface Resolution {
@@ -835,6 +893,8 @@ interface OverlayMount {
   readonly ctx: ExtensionContext;
   readonly tui: TUI;
   readonly theme: Theme;
+  /** Pi's keybindings, which the search prompt edits by. */
+  readonly keybindings: KeybindingsManager;
   /** Pi's overlay options, shrunk to the chat region in place every frame. */
   readonly options: Record<string, unknown>;
   /** Unsubscribers to run when the reader closes. */
@@ -1669,10 +1729,15 @@ export function parseKeySpec(spec: string): readonly string[] | undefined {
  * Compile `vimSurf.keys` over the defaults.
  *
  * @param overrides - The `vimSurf.keys` object; each entry replaces that action's keys.
+ * @param keybindings - Pi's keybindings, which the search prompt edits by;
+ *   defaults to the bindings Pi installed for this session.
  * @throws Error naming the offending property: unknown action, invalid key, or
  *   two actions on one sequence.
  */
-export function compileKeys(overrides: Record<string, unknown> = {}): Keymap {
+export function compileKeys(
+  overrides: Record<string, unknown> = {},
+  keybindings: KeybindingsManager = getKeybindings(),
+): Keymap {
   for (const name of Object.keys(overrides)) {
     if (!ACTIONS.includes(name as Action)) {
       throw new Error(
@@ -1710,7 +1775,12 @@ export function compileKeys(overrides: Record<string, unknown> = {}): Keymap {
       }
     }
   }
-  return { actions: sequences, prefixes, single };
+  return {
+    actions: sequences,
+    prefixes,
+    single,
+    promptEdits: compilePromptEdits(keybindings),
+  };
 }
 
 /** A settings value: one key spec, or a list of them for the same action. */
@@ -2042,7 +2112,7 @@ export function handleKey(
   token: string,
   keymap: Keymap,
 ): HandleResult {
-  if (state.mode === "search") return handleSearchKey(state, token);
+  if (state.mode === "search") return handleSearchKey(state, token, keymap);
   if (state.charWaiting !== null) return takeCharArgument(state, token);
   if (state.operator !== null) {
     return handleOperatorKey(state, state.operator, token, keymap);
@@ -2971,62 +3041,54 @@ function yankSelection(state: State, asLines?: boolean): HandleResult {
   return { state: move(done, cursor), effect: { type: "copy", text } };
 }
 
-/** A key the prompt runs itself; null hands the key to the prompt editor. */
-type PromptControl = (
-  state: State,
-  prompt: SearchPrompt,
-) => HandleResult | null;
-
-/** Backspace erases what is typed; with nothing typed, vim aborts the prompt. */
-function abortWhenEmpty(
-  state: State,
-  prompt: SearchPrompt,
-): HandleResult | null {
-  if (state.searchInput !== "") return null;
-  return { state: cancelPrompt(state, prompt) };
-}
+/** A key the prompt runs itself, such as Escape; every other key edits or types. */
+type PromptControl = (state: State, prompt: SearchPrompt) => HandleResult;
 
 /**
  * Vim's own prompt keys, keyed by token: Escape aborts, Enter keeps the query,
  * ctrl+g and ctrl+t step the preview. They are prompt controls, not actions, so
- * `vimSurf.keys` does not reach them.
+ * `vimSurf.keys` does not reach them; the editing keys come from Pi instead.
  */
 const PROMPT_CONTROLS: ReadonlyMap<string, PromptControl> = new Map([
   ["escape", (state, prompt) => ({ state: cancelPrompt(state, prompt) })],
   ["enter", finishPrompt],
   ["ctrl+g", (state) => stepMatch(state, true)],
   ["ctrl+t", (state) => stepMatch(state, false)],
-  ["backspace", abortWhenEmpty],
-  ["ctrl+h", abortWhenEmpty],
 ]);
 
 /**
  * Type into the search prompt. The query applies as it is typed, the way vim's
  * `incsearch` does, so matches light up and the cursor moves to the first one;
  * Enter keeps what the cursor reached and Esc puts the cursor and the search it
- * replaced back. Every key the prompt does not control edits the query.
+ * replaced back. Every other key edits the query with Pi's own input keys, or
+ * types its character.
  */
-function handleSearchKey(state: State, token: string): HandleResult {
+function handleSearchKey(
+  state: State,
+  token: string,
+  keymap: Keymap,
+): HandleResult {
   const prompt = state.prompt;
   if (prompt === null) return { state: closePrompt(state) };
-  const controlled = PROMPT_CONTROLS.get(token)?.(state, prompt);
-  if (controlled !== null && controlled !== undefined) return controlled;
-  const edit = searchEdit(
-    state.searchInput,
-    state.searchCursor,
-    token,
-    state.searchKill,
-  );
-  if (edit === null) return { state };
+  const control = PROMPT_CONTROLS.get(token);
+  if (control !== undefined) return control(state, prompt);
+  const edit = keymap.promptEdits.get(token);
+  // Vim aborts the prompt when backspace runs off its start.
+  if (edit === "deleteCharBackward" && state.searchInput === "") {
+    return { state: cancelPrompt(state, prompt) };
+  }
+  const next =
+    edit === undefined ? typeInto(state, token) : searchEdit(state, edit);
+  if (next === null) return { state };
   const typed: State = {
     ...state,
-    searchInput: edit.text,
-    searchCursor: clamp(edit.cursor, 0, edit.text.length),
-    searchKill: edit.kill ?? state.searchKill,
+    searchInput: next.text,
+    searchCursor: clamp(next.cursor, 0, next.text.length),
+    searchKill: next.kill ?? state.searchKill,
   };
   // Only text changes re-run the query; moving the cursor in the prompt must not
   // move the cursor in the transcript.
-  return edit.text === state.searchInput
+  return next.text === state.searchInput
     ? { state: typed }
     : { state: applyQuery(typed, prompt, typed.searchInput) };
 }
@@ -3035,7 +3097,7 @@ function handleSearchKey(state: State, token: string): HandleResult {
 interface SearchEdit {
   readonly text: string;
   readonly cursor: number;
-  /** Text a kill removed, for a following `ctrl+y`. */
+  /** Text a kill removed, for a following yank. */
   readonly kill?: string;
 }
 
@@ -3078,18 +3140,13 @@ function boundaryAfter(text: string, at: number): number {
 }
 
 /**
- * The query after one editing key, or null for a key that edits nothing. The
- * keys are the prompt editor's own: `ctrl+a`/`ctrl+e`, `ctrl+b`/`ctrl+f`,
- * `alt+b`/`alt+f` (and their arrow spellings) move the cursor, `backspace`,
- * `delete`, `ctrl+h` and `ctrl+d` delete a character, `ctrl+w` and `alt+d` a
- * word, `ctrl+u` and `ctrl+k` to an end, and `ctrl+y` puts the last kill back.
+ * The query after one readline edit, or null when that edit has nothing to do
+ * there: at either end for a delete, or with nothing killed for a yank. The
+ * edit's keys are Pi's own `tui.editor.*` bindings, so a remap reaches here too.
  */
-function searchEdit(
-  text: string,
-  cursor: number,
-  token: string,
-  kill: string,
-): SearchEdit | null {
+function searchEdit(state: State, edit: PromptEdit): SearchEdit | null {
+  const text = state.searchInput;
+  const cursor = state.searchCursor;
   const before = boundaryBefore(text, cursor);
   const after = boundaryAfter(text, cursor);
   const cut = (from: number, to: number): SearchEdit => ({
@@ -3097,64 +3154,60 @@ function searchEdit(
     cursor: from,
     kill: text.slice(from, to),
   });
-  switch (token) {
+  switch (edit) {
     case "left":
-    case "ctrl+b":
       return { text, cursor: before };
     case "right":
-    case "ctrl+f":
       return { text, cursor: after };
-    case "alt+b":
-    case "alt+left":
-    case "ctrl+left":
+    case "wordLeft":
       return { text, cursor: wordStep(text, cursor, -1) };
-    case "alt+f":
-    case "alt+right":
-    case "ctrl+right":
+    case "wordRight":
       return { text, cursor: wordStep(text, cursor, 1) };
-    case "home":
-    case "ctrl+a":
+    case "lineStart":
       return { text, cursor: 0 };
-    case "end":
-    case "ctrl+e":
+    case "lineEnd":
       return { text, cursor: text.length };
-    case "backspace":
-    case "ctrl+h":
+    case "deleteCharBackward":
       return cursor === before
         ? null
         : { text: text.slice(0, before) + text.slice(cursor), cursor: before };
-    case "delete":
-    case "ctrl+d":
+    case "deleteCharForward":
       return cursor === after
         ? null
         : { text: text.slice(0, cursor) + text.slice(after), cursor };
-    case "ctrl+w":
-    case "alt+backspace": {
+    case "deleteWordBackward": {
       const word = wordStep(text, cursor, -1);
       return word === cursor ? null : cut(word, cursor);
     }
-    case "alt+d":
-    case "alt+delete": {
+    case "deleteWordForward": {
       const word = wordStep(text, cursor, 1);
       return word === cursor ? null : cut(cursor, word);
     }
-    case "ctrl+y":
+    case "deleteToStart":
+      return cursor === 0 ? null : cut(0, cursor);
+    case "deleteToEnd":
+      return cursor === text.length ? null : cut(cursor, text.length);
+    case "yank": {
+      const kill = state.searchKill;
       if (kill === "") return null;
       return {
         text: text.slice(0, cursor) + kill + text.slice(cursor),
         cursor: cursor + kill.length,
       };
-    case "ctrl+u":
-      return cursor === 0 ? null : cut(0, cursor);
-    case "ctrl+k":
-      return cursor === text.length ? null : cut(cursor, text.length);
-    default:
-      break;
+    }
   }
+}
+
+/** The query with the character `token` types at the cursor; null for a key that types none. */
+function typeInto(state: State, token: string): SearchEdit | null {
   const char = typedChar(token);
   if (char === null) return null;
-  const inserted = text.slice(0, cursor) + char + text.slice(cursor);
-  return { text: inserted, cursor: cursor + char.length };
+  const at = state.searchCursor;
+  const text = state.searchInput;
+  return {
+    text: text.slice(0, at) + char + text.slice(at),
+    cursor: at + char.length,
+  };
 }
 
 /**
@@ -4614,8 +4667,8 @@ class Surf {
     setPromptCursor(true);
     try {
       await ctx.ui.custom<void>(
-        (tui, theme, _keybindings, done) =>
-          this.view({ ctx, tui, theme, options, stops, done }),
+        (tui, theme, keybindings, done) =>
+          this.view({ ctx, tui, theme, keybindings, options, stops, done }),
         { overlay: true, overlayOptions: options },
       );
     } finally {
@@ -4629,6 +4682,7 @@ class Surf {
     ctx,
     tui,
     theme,
+    keybindings,
     options,
     stops,
     done,
@@ -4658,7 +4712,10 @@ class Surf {
         };
       },
       lastCursor: () => this.lastCursor(),
-      keymap: this.config.keys,
+      keymap: {
+        ...this.config.keys,
+        promptEdits: compilePromptEdits(keybindings),
+      },
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: (text) => copyToClipboard(text),
       open: (target) =>

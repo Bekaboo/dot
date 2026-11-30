@@ -7,8 +7,10 @@ import test, { describe } from "node:test";
 import {
   CURSOR_MARKER,
   decodeKittyPrintable,
+  KeybindingsManager,
   parseKey,
   renderFakeCursor,
+  TUI_KEYBINDINGS,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 
@@ -1266,7 +1268,6 @@ describe("vim-surf", () => {
       const withText = (text) => type(run(start, "search"), text);
 
       assert.equal(keys(withText("abc"), "backspace").searchInput, "ab");
-      assert.equal(keys(withText("abc"), "ctrl+h").searchInput, "ab");
       assert.equal(
         keys(withText("ab"), "space").searchInput,
         "ab ",
@@ -1305,6 +1306,42 @@ describe("vim-surf", () => {
         "ctrl+y puts the kill back",
       );
       assert.equal(yanked.searchCursor, 10);
+    });
+
+    test("the prompt edits with Pi's editor keys", () => {
+      const remapped = new KeybindingsManager(TUI_KEYBINDINGS, {
+        "tui.editor.deleteWordBackward": "ctrl+backspace",
+        "tui.editor.deleteCharBackward": "ctrl+x",
+      });
+      const keys = compileKeys({}, remapped);
+      const press = (state, ...list) =>
+        list.reduce(
+          (current, token) => handleKey(current, token, keys).state,
+          state,
+        );
+      const start = createState(["alpha beta"], { height: 2, follow: false });
+      const typed = type(run(start, "search"), "alpha beta");
+      assert.equal(
+        press(typed, "ctrl+backspace").searchInput,
+        "alpha ",
+        "the remapped delete word",
+      );
+      assert.equal(
+        press(typed, "ctrl+w").searchInput,
+        "alpha beta",
+        "the key it replaced deletes nothing",
+      );
+      assert.equal(press(typed, "ctrl+x").searchInput, "alpha bet");
+      const emptied = press(typed, "ctrl+u");
+      assert.equal(emptied.searchInput, "");
+      assert.equal(
+        emptied.mode,
+        "search",
+        "emptying the query keeps the prompt",
+      );
+      const aborted = press(emptied, "ctrl+x");
+      assert.equal(aborted.prompt, null, "the remapped backspace aborts too");
+      assert.equal(aborted.mode, "normal");
     });
 
     test("the preview steps to the next and previous match without touching the pattern", () => {
@@ -1419,13 +1456,11 @@ describe("vim-surf", () => {
       ).state;
       const opened = run(starred, "search");
       assert.equal(opened.searchInput, "");
-      for (const key of ["backspace", "ctrl+h"]) {
-        const cancelled = handleKey(opened, key, keymap).state;
-        assert.equal(cancelled.mode, "normal");
-        assert.equal(cancelled.prompt, null);
-        assert.deepEqual(cancelled.cursor, starred.cursor);
-        assert.equal(cancelled.searchQuery, "cat");
-      }
+      const cancelled = handleKey(opened, "backspace", keymap).state;
+      assert.equal(cancelled.mode, "normal");
+      assert.equal(cancelled.prompt, null);
+      assert.deepEqual(cancelled.cursor, starred.cursor);
+      assert.equal(cancelled.searchQuery, "cat");
       const erased = handleKey(type(opened, "x"), "backspace", keymap).state;
       const aborted = handleKey(erased, "backspace", keymap).state;
       assert.equal(erased.searchInput, "", "one backspace only erases");
@@ -3769,7 +3804,12 @@ describe("vim-surf", () => {
               const mounted = new Promise((resolve) => {
                 finish = resolve;
               });
-              component = factory(tui, theme, {}, finish);
+              component = factory(
+                tui,
+                theme,
+                new KeybindingsManager(TUI_KEYBINDINGS),
+                finish,
+              );
               return mounted;
             },
             notify: () => {},
