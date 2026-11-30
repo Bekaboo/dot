@@ -21,6 +21,7 @@
  *   - `[count]%` that far down the transcript, the `percentJump` action
  * - Text selection and copying:
  *   - `v`/`V`/`ctrl+v` enters visual mode
+ *   - `viw`, `vip`, `vi(`, `va"` and the rest of the objects select text
  *   - `y` in visual mode copies the selected text
  *   - `o`/`O` swap ends in visual mode
  *   - `yiw`/`yaw` and `yiW`/`yaW`, paragraphs: `yip`/`yap`
@@ -1361,6 +1362,8 @@ interface State {
   readonly mode: Mode;
   /** Other end of a visual selection. */
   readonly anchor: Pos | null;
+  /** `i` or `a` typed in a selection, waiting for the object's key. */
+  readonly visualObject: "i" | "a" | null;
   /** Keys held back while a longer key sequence is still possible. */
   readonly pending: readonly string[];
   /** `y` waiting for the motion or the object it copies; null outside one. */
@@ -1429,6 +1432,7 @@ export function createState(
     count: null,
     mode: "normal",
     anchor: null,
+    visualObject: null,
     pending: [],
     operator: null,
     operatorKeys: [],
@@ -1577,12 +1581,19 @@ export function handleKey(
   if (state.operator !== null) {
     return handleOperatorKey(state, state.operator, token, keymap);
   }
+  if (state.visualObject !== null) {
+    return selectObject(state, state.visualObject, token);
+  }
   const visual = state.mode !== "normal";
   const held = state.pending.length > 0;
   // `y` opens its operator before the keymap sees it: `y` is also the start of
   // `yy` and `y.`, so the keymap alone would only ever hold it.
   if (!(visual || held) && keymap.single.get(token) === "yank") {
     return startOperator(state, token);
+  }
+  // In a selection `i` and `a` name a text object, as vim's visual mode does.
+  if (visual && !held && (token === "i" || token === "a")) {
+    return { state: { ...state, visualObject: token } };
   }
   // Digits in front of a key repeat it; `0` without a count is the line start.
   if (!held && isCountDigit(token, state.count)) {
@@ -2135,7 +2146,9 @@ export function runAction(
     case "cancel":
       // Esc leaves a visual selection; outside one it closes the reader.
       if (state.mode !== "normal")
-        return { state: { ...state, mode: "normal", anchor: null } };
+        return {
+          state: { ...state, mode: "normal", anchor: null, visualObject: null },
+        };
       return { state, effect: { type: "close", insert: false } };
     case "select":
     case "selectLine":
@@ -2487,6 +2500,43 @@ const SELECT_MODES: Record<"select" | "selectLine" | "selectBlock", Mode> = {
   selectLine: "visual-line",
   selectBlock: "visual-block",
 };
+
+/**
+ * The key after `i` or `a` in a selection: the object it names becomes the
+ * selection, in the kind the object has -- a paragraph is linewise, the rest
+ * charwise -- whatever the selection was before, as vim does.
+ *
+ * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
+ * @param token - The key naming the object, or a digit of the count.
+ */
+function selectObject(
+  state: State,
+  prefix: "i" | "a",
+  token: string,
+): HandleResult {
+  if (isCountDigit(token, state.count)) {
+    return { state: { ...state, count: extendCount(state.count, token) } };
+  }
+  const object = textObject(
+    state.lines,
+    state.cursor,
+    prefix,
+    token,
+    state.count ?? 1,
+  );
+  const picked: State = { ...state, visualObject: null, count: null };
+  // A key that names no object leaves the selection as it was.
+  if (object === null) return { state: picked };
+  return {
+    state: {
+      ...picked,
+      mode: object.linewise ? "visual-line" : "visual",
+      anchor: object.start,
+      cursor: object.end,
+      following: false,
+    },
+  };
+}
 
 /** Start a visual mode, or leave it when it is already on; the anchor stays put when switching between them. */
 function select(state: State, mode: Mode): HandleResult {

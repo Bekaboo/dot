@@ -1548,6 +1548,99 @@ describe("vim-surf", () => {
       assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
     });
 
+    test("select takes the text objects the operator does", () => {
+      const start = createState(["foo bar baz"], { height: 2, follow: false });
+      const at = (cursor, ...tokens) =>
+        press(keymap, { ...start, cursor }, ...tokens);
+      const word = at({ row: 0, col: 5 }, "v", "i", "w");
+      assert.equal(word.mode, "visual");
+      assert.deepEqual(word.anchor, { row: 0, col: 4 });
+      assert.deepEqual(word.cursor, { row: 0, col: 6 });
+      assert.deepEqual(runAction(word, "yank").effect, {
+        type: "copy",
+        text: "bar",
+      });
+      assert.deepEqual(
+        runAction(at({ row: 0, col: 5 }, "v", "a", "w"), "yank").effect,
+        {
+          type: "copy",
+          text: "bar ",
+        },
+      );
+      assert.deepEqual(
+        runAction(at({ row: 0, col: 5 }, "v", "a", "w", "y"), "yank").effect,
+        undefined,
+        "the object already left the selection with y",
+      );
+    });
+
+    test("a linewise object makes the selection whole lines", () => {
+      const selected = press(
+        keymap,
+        run(
+          createState(["a b", "c d", "", "e f"], { height: 4, follow: false }),
+          "select",
+        ),
+        "i",
+        "p",
+      );
+      assert.equal(selected.mode, "visual-line");
+      assert.deepEqual(runAction(selected, "yank").effect, {
+        type: "copy",
+        text: "a b\nc d",
+      });
+    });
+
+    test("a charwise object wins over a linewise selection", () => {
+      const selected = press(
+        keymap,
+        run(
+          createState(["foo bar baz"], { height: 2, follow: false }),
+          "selectLine",
+        ),
+        "i",
+        "w",
+      );
+      assert.equal(selected.mode, "visual", "as vim's Viw does");
+      assert.deepEqual(runAction(selected, "yank").effect, {
+        type: "copy",
+        text: "foo",
+      });
+    });
+
+    test("a count takes that many objects", () => {
+      const selected = press(
+        keymap,
+        run(
+          createState(["foo bar baz"], { height: 2, follow: false }),
+          "select",
+        ),
+        "2",
+        "i",
+        "w",
+      );
+      assert.deepEqual(runAction(selected, "yank").effect, {
+        type: "copy",
+        text: "foo ",
+      });
+    });
+
+    test("a key that names no object leaves the selection as it was", () => {
+      const selected = press(
+        keymap,
+        {
+          ...createState(["foo bar baz"], { height: 2, follow: false }),
+          cursor: { row: 0, col: 5 },
+        },
+        "v",
+        "i",
+        "z",
+      );
+      assert.equal(selected.mode, "visual");
+      assert.deepEqual(selected.anchor, { row: 0, col: 5 });
+      assert.deepEqual(selected.cursor, { row: 0, col: 5 });
+    });
+
     test("selectLine copies whole rows", () => {
       const state = run(
         createState(["one", "two", "three"], { height: 3, follow: false }),
