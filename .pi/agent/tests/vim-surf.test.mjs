@@ -1192,6 +1192,116 @@ describe("vim-surf", () => {
       assert.deepEqual(back.cursor, { row: 0, col: 4 });
     });
 
+    test("the prompt takes the prompt editor's editing keys", () => {
+      const start = createState(["alpha beta", "beta alpha"], {
+        height: 2,
+        follow: false,
+      });
+      const keys = (state, ...tokens) =>
+        tokens.reduce(
+          (current, token) => handleKey(current, token, keymap).state,
+          state,
+        );
+      const type = (state, text) =>
+        [...text].reduce(
+          (current, char) => handleKey(current, char, keymap).state,
+          state,
+        );
+      const opened = run(start, "search");
+
+      const typed = type(opened, "alpha");
+      assert.equal(typed.searchInput, "alpha");
+      assert.equal(
+        typed.searchCursor,
+        5,
+        "typing leaves the cursor at the end",
+      );
+      assert.deepEqual(
+        typed.cursor,
+        { row: 1, col: 5 },
+        "the query is live: the next match after the start",
+      );
+
+      const home = keys(typed, "ctrl+a");
+      assert.equal(home.searchCursor, 0);
+      assert.deepEqual(
+        home.cursor,
+        typed.cursor,
+        "moving in the prompt leaves the transcript cursor alone",
+      );
+      assert.equal(keys(typed, "ctrl+e").searchCursor, 5);
+      assert.equal(keys(typed, "ctrl+b").searchCursor, 4);
+      assert.equal(keys(home, "ctrl+f").searchCursor, 1);
+      assert.equal(keys(home, "end").searchCursor, 5);
+      assert.equal(keys(typed, "home").searchCursor, 0);
+
+      const inserted = keys(home, "x");
+      assert.equal(inserted.searchInput, "xalpha");
+      assert.equal(inserted.searchCursor, 1);
+      assert.equal(keys(typed, "ctrl+a", "ctrl+e", "y").searchInput, "alphay");
+      assert.equal(
+        keys(type(opened, "alpha beta"), "ctrl+a", "alt+f").searchCursor,
+        5,
+        "alt+f stops at the end of a word",
+      );
+      assert.equal(
+        keys(type(opened, "alpha beta"), "alt+b").searchCursor,
+        6,
+        "alt+b stops at the start of the word before",
+      );
+    });
+
+    test("the prompt deletes like the prompt editor", () => {
+      const start = createState(["alpha beta"], { height: 2, follow: false });
+      const keys = (state, ...tokens) =>
+        tokens.reduce(
+          (current, token) => handleKey(current, token, keymap).state,
+          state,
+        );
+      const type = (state, text) =>
+        [...text].reduce(
+          (current, char) => handleKey(current, char, keymap).state,
+          state,
+        );
+      const withText = (text) => type(run(start, "search"), text);
+
+      assert.equal(keys(withText("abc"), "backspace").searchInput, "ab");
+      assert.equal(keys(withText("abc"), "ctrl+h").searchInput, "ab");
+      assert.equal(
+        keys(withText("abc"), "ctrl+a", "delete").searchInput,
+        "bc",
+        "delete takes the character under the cursor",
+      );
+      assert.equal(
+        keys(withText("abc"), "ctrl+a", "ctrl+d").searchInput,
+        "bc",
+        "ctrl+d takes it too",
+      );
+      assert.equal(
+        keys(withText("alpha beta"), "ctrl+w").searchInput,
+        "alpha ",
+        "ctrl+w takes the word before",
+      );
+      assert.equal(
+        keys(withText("alpha beta"), "ctrl+a", "alt+d").searchInput,
+        " beta",
+        "alt+d takes the word after the cursor",
+      );
+      assert.equal(keys(withText("alpha"), "ctrl+u").searchInput, "");
+      assert.equal(
+        keys(withText("alpha"), "ctrl+a", "ctrl+k").searchInput,
+        "",
+        "ctrl+k takes everything from the cursor",
+      );
+      const yanked = keys(withText("alpha beta"), "ctrl+w", "ctrl+y");
+      assert.equal(
+        yanked.searchInput,
+        "alpha beta",
+        "ctrl+y puts the kill back",
+      );
+      assert.equal(yanked.searchCursor, 10);
+    });
+
     test("the preview steps to the next and previous match without touching the pattern", () => {
       const start = createState(["one two one", "zzz one"], {
         height: 3,
@@ -2425,7 +2535,7 @@ describe("vim-surf", () => {
 
     test("the search box sits at the top-right and keeps every row", () => {
       const rows = ["alpha", "beta", "gamma", "delta"];
-      const box = searchBox(rows, 40, "/two", DEFAULT_STYLE);
+      const box = searchBox(rows, 40, "/two", 4, DEFAULT_STYLE);
       assert.equal(box.length, 4, "the box costs no row");
       assert.match(plain(box[0]), /^alpha$/, "the first row stays");
       assert.match(
@@ -2440,7 +2550,7 @@ describe("vim-surf", () => {
       );
       assert.match(plain(box[3]), /^delta {2}└─{30}┘$/);
 
-      const short = searchBox(["alpha"], 40, "/x", DEFAULT_STYLE);
+      const short = searchBox(["alpha"], 40, "/x", 2, DEFAULT_STYLE);
       assert.equal(short.length, 1, "a one-row viewport gains no rows");
       assert.match(
         plain(short[0]),
@@ -2452,22 +2562,37 @@ describe("vim-surf", () => {
         ["alpha", "beta", "gamma", "delta"],
         40,
         `/${"q".repeat(40)}`,
+        41,
         DEFAULT_STYLE,
       );
       assert.match(plain(long[2]), /qqqq/, "a long query shows its tail");
       assert.doesNotMatch(plain(long[2]), /│\/q/, "and drops its head");
     });
 
+    test("the search box keeps the query cursor in view", () => {
+      const rows = ["alpha", "beta", "gamma", "delta"];
+      const home = searchBox(rows, 40, "/alpha beta", 1, MARK_STYLE);
+      assert.match(
+        plain(home[2]),
+        /^gamma {2}│\/\[a\]lpha beta/,
+        "the cursor sits where it is in the query",
+      );
+      const middle = searchBox(rows, 40, "/alpha beta", 5, MARK_STYLE);
+      assert.match(plain(middle[2]), /│\/alph\[a\] beta/);
+      const end = searchBox(rows, 40, "/alpha beta", 11, MARK_STYLE);
+      assert.match(plain(end[2]), /│\/alpha beta\[ \]/);
+    });
+
     test("the search box shows the match count beside the query", () => {
       const rows = ["alpha", "beta", "gamma", "delta"];
-      const counted = searchBox(rows, 40, "/two", DEFAULT_STYLE, "1/2");
+      const counted = searchBox(rows, 40, "/two", 4, DEFAULT_STYLE, "1/2");
       assert.match(
         plain(counted[2]),
         /^gamma {2}│\/two +1\/2 │$/,
         "the count sits faintly at the right end of the box",
       );
       assert.equal(visibleWidth(counted[2]), 40, "the row keeps its width");
-      const none = searchBox(rows, 40, "/zz", DEFAULT_STYLE, "No matches");
+      const none = searchBox(rows, 40, "/zz", 3, DEFAULT_STYLE, "No matches");
       assert.match(plain(none[2]), /No matches/);
     });
 

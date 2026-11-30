@@ -419,6 +419,10 @@ interface State {
     readonly at: Pos;
   } | null;
   readonly searchInput: string;
+  /** Cursor offset in `searchInput`, on a grapheme boundary. */
+  readonly searchCursor: number;
+  /** The text the last `ctrl+w`/`ctrl+u`/`ctrl+k` removed, which `ctrl+y` puts back. */
+  readonly searchKill: string;
   /** The `/` or `?` in progress; null outside one. */
   readonly prompt: SearchPrompt | null;
   readonly searchQuery: string | null;
@@ -1793,6 +1797,8 @@ export function createState(
     charWaiting: null,
     charSearch: null,
     searchInput: "",
+    searchCursor: 0,
+    searchKill: "",
     prompt: null,
     searchQuery: null,
     searchWholeWord: false,
@@ -2247,6 +2253,7 @@ function openSearch(state: State, forward: boolean): HandleResult {
       ...state,
       mode: "search",
       searchInput: "",
+      searchCursor: 0,
       searchForward: forward,
       searchReturn: state.mode,
       prompt: {
@@ -2883,18 +2890,150 @@ function handleSearchKey(state: State, token: string): HandleResult {
   // next match, ctrl+t to the previous one.
   if (token === "ctrl+g") return stepMatch(state, true);
   if (token === "ctrl+t") return stepMatch(state, false);
-  const input = editedInput(state.searchInput, token);
-  if (input === null) return { state };
-  return {
-    state: applyQuery({ ...state, searchInput: input }, prompt, input),
+  const edit = searchEdit(
+    state.searchInput,
+    state.searchCursor,
+    token,
+    state.searchKill,
+  );
+  if (edit === null) return { state };
+  const typed: State = {
+    ...state,
+    searchInput: edit.text,
+    searchCursor: clamp(edit.cursor, 0, edit.text.length),
+    searchKill: edit.kill ?? state.searchKill,
   };
+  // Only text changes re-run the query; moving the cursor in the prompt must not
+  // move the cursor in the transcript.
+  return edit.text === state.searchInput
+    ? { state: typed }
+    : { state: applyQuery(typed, prompt, typed.searchInput) };
 }
 
-/** The prompt's input after `token`, or null when the token is not text to type. */
-function editedInput(input: string, token: string): string | null {
-  if (token === "backspace") return [...input].slice(0, -1).join("");
+/** What one editing key does to the query, as the prompt editor's keys do it. */
+interface SearchEdit {
+  readonly text: string;
+  readonly cursor: number;
+  /** Text a kill removed, for a following `ctrl+y`. */
+  readonly kill?: string;
+}
+
+/**
+ * The cursor `direction` words from `cursor`, over graphemes so a combining mark
+ * or an emoji moves as one cell.
+ */
+function wordStep(text: string, cursor: number, direction: 1 | -1): number {
+  const starts = clusterStarts(text);
+  let index = starts.filter((start) => start < cursor).length;
+  const grapheme = (slot: number): string =>
+    text.slice(starts[slot], starts[slot + 1] ?? text.length);
+  const inside = (slot: number): boolean => isWordChar(grapheme(slot));
+  if (direction < 0) {
+    while (index > 0 && !inside(index - 1)) index--;
+    while (index > 0 && inside(index - 1)) index--;
+  } else {
+    while (index < starts.length && !inside(index)) index++;
+    while (index < starts.length && inside(index)) index++;
+  }
+  return index < starts.length ? (starts[index] as number) : text.length;
+}
+
+/** The grapheme boundary before `at`, for an insertion cursor at `at`. */
+function boundaryBefore(text: string, at: number): number {
+  let before = 0;
+  for (const start of clusterStarts(text)) {
+    if (start >= at) break;
+    before = start;
+  }
+  return before;
+}
+
+/** The grapheme boundary after `at`, which is `text.length` at the end. */
+function boundaryAfter(text: string, at: number): number {
+  for (const start of clusterStarts(text)) {
+    if (start > at) return start;
+  }
+  return text.length;
+}
+
+/**
+ * The query after one editing key, or null for a key that edits nothing. The
+ * keys are the prompt editor's own: `ctrl+a`/`ctrl+e`, `ctrl+b`/`ctrl+f`,
+ * `alt+b`/`alt+f` (and their arrow spellings) move the cursor, `backspace`,
+ * `delete`, `ctrl+h` and `ctrl+d` delete a character, `ctrl+w` and `alt+d` a
+ * word, `ctrl+u` and `ctrl+k` to an end, and `ctrl+y` puts the last kill back.
+ */
+function searchEdit(
+  text: string,
+  cursor: number,
+  token: string,
+  kill: string,
+): SearchEdit | null {
+  const before = boundaryBefore(text, cursor);
+  const after = boundaryAfter(text, cursor);
+  const cut = (from: number, to: number): SearchEdit => ({
+    text: text.slice(0, from) + text.slice(to),
+    cursor: from,
+    kill: text.slice(from, to),
+  });
+  switch (token) {
+    case "left":
+    case "ctrl+b":
+      return { text, cursor: before };
+    case "right":
+    case "ctrl+f":
+      return { text, cursor: after };
+    case "alt+b":
+    case "alt+left":
+    case "ctrl+left":
+      return { text, cursor: wordStep(text, cursor, -1) };
+    case "alt+f":
+    case "alt+right":
+    case "ctrl+right":
+      return { text, cursor: wordStep(text, cursor, 1) };
+    case "home":
+    case "ctrl+a":
+      return { text, cursor: 0 };
+    case "end":
+    case "ctrl+e":
+      return { text, cursor: text.length };
+    case "backspace":
+    case "ctrl+h":
+      return cursor === before
+        ? null
+        : { text: text.slice(0, before) + text.slice(cursor), cursor: before };
+    case "delete":
+    case "ctrl+d":
+      return cursor === after
+        ? null
+        : { text: text.slice(0, cursor) + text.slice(after), cursor };
+    case "ctrl+w":
+    case "alt+backspace": {
+      const word = wordStep(text, cursor, -1);
+      return word === cursor ? null : cut(word, cursor);
+    }
+    case "alt+d":
+    case "alt+delete": {
+      const word = wordStep(text, cursor, 1);
+      return word === cursor ? null : cut(cursor, word);
+    }
+    case "ctrl+y":
+      if (kill === "") return null;
+      return {
+        text: text.slice(0, cursor) + kill + text.slice(cursor),
+        cursor: cursor + kill.length,
+      };
+    case "ctrl+u":
+      return cursor === 0 ? null : cut(0, cursor);
+    case "ctrl+k":
+      return cursor === text.length ? null : cut(cursor, text.length);
+    default:
+      break;
+  }
   const char = token === "space" ? " " : token;
-  return [...char].length === 1 ? input + char : null;
+  if ([...char].length !== 1) return null;
+  const inserted = text.slice(0, cursor) + char + text.slice(cursor);
+  return { text: inserted, cursor: cursor + char.length };
 }
 
 /**
@@ -3479,6 +3618,7 @@ export function searchBox(
   rows: string[],
   width: number,
   prompt: string,
+  cursor: number,
   style: PaintStyle,
   result = "",
 ): string[] {
@@ -3495,19 +3635,16 @@ export function searchBox(
       : style.dim(` ${result} `);
   const inputWidth = Math.max(0, inner - visibleWidth(label));
   const total = visibleWidth(prompt);
-  // A query wider than its part of the box shows its tail, where the cursor is.
-  const text =
-    total > inputWidth
-      ? sliceByColumn(
-          prompt,
-          total - inputWidth + 1,
-          Math.max(0, inputWidth - 1),
-        )
-      : prompt;
+  const at = visibleWidth(prompt.slice(0, cursor));
+  // A query wider than its part of the box scrolls just enough to keep the
+  // cursor in it, one column of the box being its cursor cell.
+  const shown = Math.max(1, inputWidth - 1);
+  const from = total > shown ? clamp(at - (shown - 1), 0, total - shown) : 0;
+  const text = total > shown ? sliceByColumn(prompt, from, shown) : prompt;
   const input: SliceRow = {
     row: -1,
     text,
-    cursorCol: text.length,
+    cursorCol: sliceByColumn(prompt.slice(0, cursor), from, at - from).length,
     matches: [],
   };
   const line = `│${paintRow(input, inputWidth, style)}${label}│`;
@@ -3751,7 +3888,14 @@ export class SurfView implements Component {
     this.sync();
     if (this.state.mode !== "search") return rows;
     const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
-    return searchBox(rows, width, prompt, this.style, this.result());
+    return searchBox(
+      rows,
+      width,
+      prompt,
+      1 + this.state.searchCursor,
+      this.style,
+      this.result(),
+    );
   }
 
   invalidate(): void {}
