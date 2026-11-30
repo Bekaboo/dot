@@ -710,6 +710,29 @@ export function findInLine(
   return out;
 }
 
+/**
+ * How many matches `query` has in the buffer, and which one the cursor sits on
+ * (1-based, or 0 when it sits on none).
+ *
+ * @param wholeWord - Count only whole-word matches, as `*` and `#` do.
+ */
+export function searchCount(
+  lines: readonly string[],
+  cursor: Pos,
+  query: string,
+  wholeWord = false,
+): { readonly index: number; readonly count: number } {
+  let count = 0;
+  let index = 0;
+  for (let row = 0; row < lines.length; row++) {
+    for (const hit of findInLine(lines[row] ?? "", query, wholeWord)) {
+      count++;
+      if (row === cursor.row && hit.start === cursor.col) index = count;
+    }
+  }
+  return { index, count };
+}
+
 /** A query is literal text, so its regex metacharacters must not act. */
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1242,6 +1265,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type Mode = "normal" | "search" | "visual" | "visual-line" | "visual-block";
 
+/** A `/` or `?` in progress: where it started, and the search it replaced. */
+interface SearchPrompt {
+  /** Cursor position the prompt opened at; cancelling returns there. */
+  readonly anchor: Pos;
+  /** The search before this prompt, put back when it is cancelled. */
+  readonly previous: {
+    readonly query: string | null;
+    readonly wholeWord: boolean;
+    readonly forward: boolean;
+  };
+}
+
 /** `y` waiting for the motion or the object it copies. */
 interface Operator {
   /** Digits typed before the operator. */
@@ -1301,6 +1336,8 @@ interface State {
     readonly at: Pos;
   } | null;
   readonly searchInput: string;
+  /** The `/` or `?` in progress; null outside one. */
+  readonly prompt: SearchPrompt | null;
   readonly searchQuery: string | null;
   /** The query came from `*` / `#`, so it only matches whole words. */
   readonly searchWholeWord: boolean;
@@ -1350,6 +1387,7 @@ export function createState(
     charWaiting: null,
     charSearch: null,
     searchInput: "",
+    prompt: null,
     searchQuery: null,
     searchWholeWord: false,
     searchForward: true,
@@ -1852,7 +1890,10 @@ function nothingToYank(state: State): HandleResult {
   };
 }
 
-export /** Open the search prompt, remembering the mode to return to and the direction. */
+/**
+ * Open the search prompt, remembering the mode to return to, the direction and
+ * the search it is about to replace.
+ */
 function openSearch(state: State, forward: boolean): HandleResult {
   return {
     state: {
@@ -1861,6 +1902,14 @@ function openSearch(state: State, forward: boolean): HandleResult {
       searchInput: "",
       searchForward: forward,
       searchReturn: state.mode,
+      prompt: {
+        anchor: state.cursor,
+        previous: {
+          query: state.searchQuery,
+          wholeWord: state.searchWholeWord,
+          forward: state.searchForward,
+        },
+      },
     },
   };
 }
@@ -2395,35 +2444,101 @@ function yankSelection(state: State, asLines?: boolean): HandleResult {
  * Type into the search prompt. Enter runs the query, Esc leaves it and
  * backspace edits it; those three are prompt controls, not keymap actions.
  */
+/**
+ * Type into the search prompt. The query applies as it is typed, the way vim's
+ * `incsearch` does, so matches light up and the cursor moves to the first one;
+ * Enter keeps what the cursor reached, Esc puts the cursor and the search it
+ * replaced back.
+ */
 function handleSearchKey(state: State, token: string): HandleResult {
-  const leave = (current: State): State => ({
-    ...current,
-    mode: current.searchReturn,
-    searchInput: "",
-  });
-  if (token === "escape") return { state: leave(state) };
-  if (token === "backspace") {
-    if (state.searchInput === "") return { state: leave(state) };
-    const input = [...state.searchInput].slice(0, -1).join("");
-    return { state: { ...state, searchInput: input } };
+  const prompt = state.prompt;
+  if (prompt === null) return { state: closePrompt(state) };
+  if (token === "escape") {
+    return {
+      state: move(
+        {
+          ...closePrompt(state),
+          searchQuery: prompt.previous.query,
+          searchWholeWord: prompt.previous.wholeWord,
+          searchForward: prompt.previous.forward,
+        },
+        prompt.anchor,
+      ),
+    };
   }
-  if (token === "enter") {
-    const typed = state.searchInput !== "";
-    const query = typed ? state.searchInput : state.searchQuery;
-    const done = leave(state);
-    if (query === null || query === "") return { state: done };
-    // A typed query is literal; an empty Enter repeats the last search as it was.
-    const ready = typed
-      ? { ...done, searchQuery: query, searchWholeWord: false }
-      : done;
-    return runSearch(ready, query, state.searchForward);
-  }
-  const char = token === "space" ? " " : token;
-  if ([...char].length === 1) {
-    return { state: { ...state, searchInput: state.searchInput + char } };
-  }
-  return { state };
+  if (token === "enter") return finishPrompt(state, prompt);
+  const input = editedInput(state.searchInput, token);
+  if (input === null) return { state };
+  return {
+    state: applyQuery({ ...state, searchInput: input }, prompt, input),
+  };
 }
+
+/** The prompt's input after `token`, or null when the token is not text to type. */
+function editedInput(input: string, token: string): string | null {
+  if (token === "backspace") return [...input].slice(0, -1).join("");
+  const char = token === "space" ? " " : token;
+  return [...char].length === 1 ? input + char : null;
+}
+
+/**
+ * Apply the query as it stands: matches light up and the cursor goes to the
+ * first one from where the prompt opened. A query that matches nothing leaves
+ * the cursor there.
+ */
+function applyQuery(state: State, prompt: SearchPrompt, input: string): State {
+  const query = input === "" ? null : input;
+  const applied: State = {
+    ...state,
+    searchQuery: query,
+    searchWholeWord: false,
+  };
+  const hit =
+    query === null || state.lines.length === 0
+      ? null
+      : searchFrom(state.lines, prompt.anchor, query, state.searchForward);
+  return move(applied, hit ?? prompt.anchor);
+}
+
+/** Enter: keep the query the typing applied, or repeat the last one when nothing was typed. */
+function finishPrompt(state: State, prompt: SearchPrompt): HandleResult {
+  const typed = state.searchInput !== "";
+  if (!typed) {
+    const query = state.searchQuery;
+    if (query === null || query === "") return { state: closePrompt(state) };
+    return runSearch(closePrompt(state), query, state.searchForward);
+  }
+  // The typed query is already applied; it only still owes a report when it
+  // matched nothing at all.
+  const hit = searchFrom(
+    state.lines,
+    prompt.anchor,
+    state.searchInput,
+    state.searchForward,
+  );
+  return hit === null
+    ? {
+        state: closePrompt(state),
+        effect: patternNotFound(state.searchInput),
+      }
+    : { state: closePrompt(state) };
+}
+
+/** Leave the prompt, keeping the query it applied and closing the box. */
+function closePrompt(state: State): State {
+  return {
+    ...state,
+    mode: state.searchReturn,
+    searchInput: "",
+    prompt: null,
+  };
+}
+
+/** What a search with no match reports. */
+const patternNotFound = (query: string): Effect => ({
+  type: "notice",
+  text: `Pattern not found: ${query}`,
+});
 
 /**
  * `*` and `#`: search the selected text, or else the word under the cursor.
@@ -2481,11 +2596,7 @@ function runSearch(
           state.searchWholeWord,
         )
       : null;
-  if (hit === null)
-    return {
-      state,
-      effect: { type: "notice", text: `Pattern not found: ${query}` },
-    };
+  if (hit === null) return { state, effect: patternNotFound(query) };
   return { state: move(state, hit) };
 }
 
@@ -2708,6 +2819,8 @@ interface PaintStyle {
   cursor(text: string): string;
   selection(text: string): string;
   match(text: string): string;
+  /** Faint text, for the match count beside the search query. */
+  dim(text: string): string;
 }
 
 /** Fallback colours when no theme is at hand: reverse video, underline. */
@@ -2715,6 +2828,7 @@ export const DEFAULT_STYLE: PaintStyle = {
   cursor: (text) => `\x1b[7m${text}\x1b[27m`,
   selection: (text) => `\x1b[48;5;236m${text}\x1b[49m`,
   match: (text) => `\x1b[4m${text}\x1b[24m`,
+  dim: (text) => `\x1b[2m${text}\x1b[22m`,
 };
 
 /** The reader's colours from Pi's theme, so a light theme keeps the selection readable. */
@@ -2723,6 +2837,7 @@ function themed(theme: Theme): PaintStyle {
     cursor: (text) => theme.inverse(text),
     selection: (text) => theme.bg("selectedBg", text),
     match: (text) => theme.bg("searchMatchBg", text),
+    dim: (text) => theme.fg("dim", text),
   };
 }
 
@@ -2935,6 +3050,7 @@ const SEARCH_BOX_MARGIN = 1;
  * @param width - Columns each row has.
  * @param prompt - `/` or `?` followed by what has been typed.
  * @param style - Cursor paint for the cell after the query.
+ * @param result - What the query matched so far, shown faintly at the right.
  * @returns The rows with the box composited in.
  */
 export function searchBox(
@@ -2942,17 +3058,29 @@ export function searchBox(
   width: number,
   prompt: string,
   style: PaintStyle,
+  result = "",
 ): string[] {
   const boxWidth = Math.min(
     width - SEARCH_BOX_MARGIN,
     Math.max(SEARCH_BOX_MIN_WIDTH, Math.round(width * SEARCH_BOX_SHARE)),
   );
   const inner = Math.max(0, boxWidth - 2);
+  // The count keeps its two spaces clear of the query, or goes when the box is
+  // too narrow to hold both.
+  const label =
+    result === "" || visibleWidth(result) + 2 > inner
+      ? ""
+      : style.dim(` ${result} `);
+  const inputWidth = Math.max(0, inner - visibleWidth(label));
   const total = visibleWidth(prompt);
-  // A query wider than the box shows its tail, where the cursor is.
+  // A query wider than its part of the box shows its tail, where the cursor is.
   const text =
-    total > inner
-      ? sliceByColumn(prompt, total - inner + 1, Math.max(0, inner - 1))
+    total > inputWidth
+      ? sliceByColumn(
+          prompt,
+          total - inputWidth + 1,
+          Math.max(0, inputWidth - 1),
+        )
       : prompt;
   const input: SliceRow = {
     row: -1,
@@ -2960,7 +3088,7 @@ export function searchBox(
     cursorCol: text.length,
     matches: [],
   };
-  const line = `│${paintRow(input, inner, style)}│`;
+  const line = `│${paintRow(input, inputWidth, style)}${label}│`;
   const fits = rows.length >= SEARCH_BOX_ROWS + SEARCH_BOX_MARGIN;
   const box = fits
     ? [`┌${"─".repeat(inner)}┐`, line, `└${"─".repeat(inner)}┘`]
@@ -3217,10 +3345,23 @@ export class SurfView implements Component {
     const rows = paintRows(slice, width, this.state.height, this.style);
     if (this.state.mode !== "search") return rows;
     const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
-    return searchBox(rows, width, prompt, this.style);
+    return searchBox(rows, width, prompt, this.style, this.result());
   }
 
   invalidate(): void {}
+
+  /** What the query typed so far matches, for the faint count in the box. */
+  private result(): string {
+    const query = this.state.searchInput;
+    if (query === "") return "";
+    const { index, count } = searchCount(
+      this.state.lines,
+      this.state.cursor,
+      query,
+    );
+    if (count === 0) return "No matches";
+    return index === 0 ? "" : `${index}/${count}`;
+  }
 
   private height(): number {
     return Math.max(1, this.deps.rows());

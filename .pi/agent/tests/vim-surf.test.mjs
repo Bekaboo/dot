@@ -9,6 +9,7 @@ import {
   decodeKittyPrintable,
   parseKey,
   renderFakeCursor,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 
 import vimSurf, {
@@ -47,6 +48,7 @@ import vimSurf, {
   SurfView,
   scrollBy,
   searchBox,
+  searchCount,
   setHeight,
   setLines,
   setPromptCursor,
@@ -68,6 +70,7 @@ const MARK_STYLE = {
   cursor: (text) => `[${text}]`,
   selection: (text) => `{${text}}`,
   match: (text) => `<${text}>`,
+  dim: (text) => text,
 };
 
 const lines = ["hello there", "answer one here", "", "question two", "tail"];
@@ -1011,6 +1014,151 @@ describe("vim-surf", () => {
       assert.deepEqual(left.cursor, { row: 0, col: 0 });
     });
 
+    test("searchCount counts the matches and finds the cursor's own", () => {
+      const buffer = ["one two one", "zzz"];
+      assert.deepEqual(searchCount(buffer, { row: 0, col: 0 }, "o"), {
+        index: 1,
+        count: 3,
+      });
+      assert.deepEqual(
+        searchCount(buffer, { row: 0, col: 8 }, "o"),
+        { index: 3, count: 3 },
+        "the last match of the buffer",
+      );
+      assert.deepEqual(
+        searchCount(buffer, { row: 1, col: 0 }, "o"),
+        { index: 0, count: 3 },
+        "the cursor sits on no match",
+      );
+      assert.deepEqual(searchCount(buffer, { row: 0, col: 0 }, "z"), {
+        index: 0,
+        count: 3,
+      });
+    });
+
+    test("the query applies as it is typed, each key from where the search started", () => {
+      const start = createState(["alpha beta", "gamma alpha"], {
+        height: 2,
+        follow: false,
+      });
+      const typed = type(run(start, "search"), "a");
+      assert.deepEqual(
+        typed.cursor,
+        { row: 0, col: 4 },
+        "the first match after the start, not the one under it",
+      );
+      assert.equal(typed.searchQuery, "a", "matches light up while typing");
+      const longer = handleKey(typed, "l", keymap).state;
+      assert.deepEqual(
+        longer.cursor,
+        { row: 1, col: 6 },
+        "the longer query is searched from the start again",
+      );
+      const back = handleKey(longer, "backspace", keymap).state;
+      assert.deepEqual(back.cursor, { row: 0, col: 4 });
+    });
+
+    test("enter keeps the match the typing reached", () => {
+      const start = createState(["alpha beta", "gamma alpha"], {
+        height: 2,
+        follow: false,
+      });
+      const typed = type(run(start, "search"), "al");
+      assert.deepEqual(typed.cursor, { row: 1, col: 6 });
+      const done = enter(typed);
+      assert.equal(done.mode, "normal");
+      assert.deepEqual(done.cursor, { row: 1, col: 6 }, "not the next match");
+      assert.equal(done.searchQuery, "al");
+      assert.deepEqual(run(done, "searchNext").cursor, { row: 0, col: 0 });
+    });
+
+    test("esc puts the cursor and the search the prompt replaced back", () => {
+      const starred = runAction(
+        createState(["cat concatenate cat"], { height: 2, follow: false }),
+        "searchWord",
+      ).state;
+      const typed = type(run(starred, "search"), "conc");
+      assert.equal(typed.searchQuery, "conc");
+      assert.deepEqual(typed.cursor, { row: 0, col: 4 });
+      const cancelled = handleKey(typed, "escape", keymap).state;
+      assert.equal(cancelled.mode, "normal");
+      assert.deepEqual(cancelled.cursor, starred.cursor);
+      assert.equal(cancelled.searchQuery, "cat");
+      assert.equal(cancelled.searchWholeWord, true);
+      assert.equal(cancelled.prompt, null);
+      assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
+    });
+
+    test("a query that matches nothing moves nothing and reports on enter", () => {
+      const typed = type(
+        run(
+          createState(["alpha beta"], { height: 2, follow: false }),
+          "search",
+        ),
+        "zz",
+      );
+      assert.deepEqual(typed.cursor, { row: 0, col: 0 });
+      assert.equal(typed.searchQuery, "zz");
+      assert.equal(typed.mode, "search", "typing says nothing");
+      const entered = handleKey(typed, "enter", keymap);
+      assert.deepEqual(entered.effect, {
+        type: "notice",
+        text: "Pattern not found: zz",
+      });
+      assert.equal(entered.state.mode, "normal");
+      assert.deepEqual(entered.state.cursor, { row: 0, col: 0 });
+    });
+
+    test("? searches backward as it is typed and an empty enter repeats the last search", () => {
+      const start = {
+        ...createState(["alpha beta", "gamma alpha"], {
+          height: 2,
+          follow: false,
+        }),
+        cursor: { row: 1, col: 11 },
+      };
+      const typed = type(run(start, "searchBack"), "a");
+      assert.deepEqual(typed.cursor, { row: 1, col: 10 });
+      const erased = handleKey(typed, "backspace", keymap).state;
+      assert.equal(erased.searchQuery, null);
+      assert.deepEqual(erased.cursor, { row: 1, col: 11 });
+
+      const found = enter(
+        type(
+          run(
+            createState(["alpha beta"], { height: 2, follow: false }),
+            "search",
+          ),
+          "beta",
+        ),
+      );
+      const prompt = runAction(
+        { ...found, cursor: { row: 0, col: 11 } },
+        "searchBack",
+      ).state;
+      const repeated = handleKey(prompt, "enter", keymap).state;
+      assert.equal(repeated.searchQuery, "beta");
+      assert.deepEqual(repeated.cursor, { row: 0, col: 6 });
+    });
+
+    test("a live search extends a visual selection, and esc takes it back", () => {
+      const selected = run(
+        createState(["one two one"], { height: 3 }),
+        "select",
+        "right",
+      );
+      const typed = type(run(selected, "search"), "o");
+      assert.equal(typed.mode, "search");
+      assert.deepEqual(typed.cursor, { row: 0, col: 6 });
+      const cancelled = handleKey(typed, "escape", keymap).state;
+      assert.equal(cancelled.mode, "visual");
+      assert.deepEqual(cancelled.cursor, { row: 0, col: 1 });
+      assert.deepEqual(runAction(cancelled, "yank").effect, {
+        type: "copy",
+        text: "on",
+      });
+    });
+
     test("searchNext and searchPrev repeat the search and wrap around", () => {
       const buffer = ["alpha beta", "gamma alpha"];
       const start = createState(buffer, { height: 2 });
@@ -1865,6 +2013,19 @@ describe("vim-surf", () => {
       assert.doesNotMatch(plain(long[2]), /│\/q/, "and drops its head");
     });
 
+    test("the search box shows the match count beside the query", () => {
+      const rows = ["alpha", "beta", "gamma", "delta"];
+      const counted = searchBox(rows, 40, "/two", DEFAULT_STYLE, "1/2");
+      assert.match(
+        plain(counted[2]),
+        /^gamma {2}│\/two +1\/2 │$/,
+        "the count sits faintly at the right end of the box",
+      );
+      assert.equal(visibleWidth(counted[2]), 40, "the row keeps its width");
+      const none = searchBox(rows, 40, "/zz", DEFAULT_STYLE, "No matches");
+      assert.match(plain(none[2]), /No matches/);
+    });
+
     test("the cursor cell is marked and the row is padded to the width", () => {
       assert.equal(paint("abc", 1, 5), "a[b]c  ");
       assert.equal(paint("abc", 0, 3), "[a]bc");
@@ -2246,18 +2407,34 @@ describe("vim-surf", () => {
     });
 
     test("typing shows the search prompt in a box over the top rows", () => {
-      const { view } = mount(["one", "two", "one", "four"]);
+      const { view } = mount(["one", "two", "one", "zzz"]);
       view.perform("search");
       view.handleInput("o");
       const rows = view.render(20).map((row) => plain(row));
       assert.equal(rows.length, 4, "the prompt costs no row of the transcript");
-      assert.match(rows[0], /^one/, "the first row stays");
+      assert.match(
+        rows[0],
+        /^\[o\]ne/,
+        "the typing already moved the cursor to the first match",
+      );
       assert.match(rows[1], /^┌─+┐$/, "the box starts below it");
       assert.match(rows[2], /^│\/o\[ \]/, "the query sits in the box");
       assert.match(rows[3], /^└─+┘$/);
 
+      assert.match(
+        plain(view.render(20)[2]),
+        /1\/3/,
+        "the box counts the matches as the query is typed",
+      );
+
       view.handleInput("123456789012345678901");
+      assert.match(plain(view.render(20)[2]), /No matches/);
       const long = plain(view.render(20)[2]);
+      assert.match(
+        plain(view.render(20)[0]),
+        /^one/,
+        "a query with no match leaves the cursor where it started",
+      );
       assert.doesNotMatch(
         long,
         /^│\//,
