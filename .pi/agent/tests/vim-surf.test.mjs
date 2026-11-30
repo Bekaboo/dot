@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 
-import { decodeKittyPrintable, parseKey } from "@earendil-works/pi-tui";
+import {
+  CURSOR_MARKER,
+  decodeKittyPrintable,
+  parseKey,
+  renderFakeCursor,
+} from "@earendil-works/pi-tui";
 
 import vimSurf, {
   applyMargin,
@@ -42,6 +47,7 @@ import vimSurf, {
   scrollBy,
   setHeight,
   setLines,
+  setPromptCursor,
   urlAt,
   visibleSlice,
   wordAt,
@@ -1875,6 +1881,7 @@ describe("vim-surf", () => {
         keys,
         jumpMode,
         handleInput: (data) => keys.push(data),
+        render: () => [`${CURSOR_MARKER}a${renderFakeCursor("b")}c`],
       };
       if (status !== undefined) {
         Object.defineProperty(result, VIM_EDITOR, {
@@ -1972,6 +1979,48 @@ describe("vim-surf", () => {
       build().handleInput("\x1b");
       assert.equal(entered, 1);
       assert.deepEqual(at.keys, []);
+    });
+
+    test("the prompt draws no cursor while the reader is open", () => {
+      const at = editor({ mode: "normal", pending: "" });
+      const { ui, build } = slot(at);
+      installPromptEntry(ui, "escape", () => {});
+      const wrapped = build();
+      const visible = () =>
+        wrapped
+          .render(20)
+          .join("")
+          .replace(/\x1b_pi:[^\x07]*\x07/g, "");
+      setPromptCursor(true);
+      try {
+        assert.equal(
+          visible(),
+          "abc",
+          "no marker and no fake cursor left behind",
+        );
+      } finally {
+        setPromptCursor(false);
+      }
+      assert.match(
+        wrapped.render(20).join(""),
+        /\x1b_pi:fc\x07/,
+        "the cursor is back once the reader closes",
+      );
+    });
+
+    test("the cursor is hidden even when no entry key is configured", () => {
+      const plain = editor(undefined);
+      const { ui, build } = slot(plain);
+      installPromptEntry(ui, null, () => {});
+      const wrapped = build();
+      setPromptCursor(true);
+      try {
+        assert.doesNotMatch(wrapped.render(20).join(""), /\x1b_pi:/);
+      } finally {
+        setPromptCursor(false);
+      }
+      wrapped.handleInput("\x1b");
+      assert.deepEqual(plain.keys, ["\x1b"], "no key is taken");
     });
 
     test("enterInsert asks a modal prompt for INSERT, and only when needed", () => {

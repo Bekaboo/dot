@@ -2428,6 +2428,7 @@ interface VimStatus {
 
 interface EditorLike {
   handleInput(data: string): void;
+  render?(width: number): string[];
   /** Pi's own `Ctrl-]` character jump waits for a character while this is set. */
   jumpMode?: unknown;
 }
@@ -2439,6 +2440,25 @@ interface EditorUi {
 
 /** The prompt editor the wrapper below last built, when it built one. */
 let promptEditor: EditorLike | undefined;
+
+/** True while the reader covers the chat: the prompt then draws no cursor. */
+let surfing = false;
+
+/** pi-tui's zero-width APC markers: the hardware cursor and the fake cursor. */
+const PI_MARKER = new RegExp(
+  `${ESC}_pi:[^${String.fromCharCode(7)}]*${String.fromCharCode(7)}`,
+  "g",
+);
+
+/**
+ * Hide the prompt's cursor while the reader is open, so only the transcript
+ * cursor is on screen.
+ *
+ * @param hidden - Whether the reader has the keyboard.
+ */
+export function setPromptCursor(hidden: boolean): void {
+  surfing = hidden;
+}
 
 /**
  * Put the prompt editor into INSERT, as its own `i` would.
@@ -2492,7 +2512,7 @@ export function entersReader(
  */
 export function installPromptEntry(
   ui: EditorUi,
-  key: string,
+  key: string | null,
   enter: () => void,
 ): void {
   const { getEditorComponent, setEditorComponent } = ui;
@@ -2514,12 +2534,23 @@ export function installPromptEntry(
     promptEditor = editor;
     const handle = editor.handleInput.bind(editor);
     editor.handleInput = (data: string): void => {
-      if (entersReader(data, editor, key)) {
+      if (key !== null && entersReader(data, editor, key)) {
         enter();
         return;
       }
       handle(data);
     };
+    const render = editor.render?.bind(editor);
+    if (render !== undefined) {
+      // While surfing, the marker that positions the hardware cursor and the
+      // fake cursor cell both go: the reader shows the only cursor.
+      editor.render = (width: number): string[] => {
+        const lines = render(width);
+        return surfing
+          ? lines.map((line) => line.replace(PI_MARKER, ""))
+          : lines;
+      };
+    }
     return editor;
   };
   Object.defineProperty(factory, OURS, { value: true });
@@ -2550,6 +2581,7 @@ export default function vimSurf(pi: ExtensionAPI): void {
     // pi-tui keeps this object by reference and re-resolves it every frame, so
     // the factory can shrink it to the chat region in place.
     const overlayOptions: Record<string, unknown> = { ...OVERLAY };
+    setPromptCursor(true);
     try {
       await ctx.ui.custom<void>(
         (tui, theme, _keybindings, done) => {
@@ -2581,6 +2613,8 @@ export default function vimSurf(pi: ExtensionAPI): void {
             style: themed(theme),
             requestRender: () => tui.requestRender(),
             close: (insert) => {
+              // The prompt's own cursor comes back before the frame is painted.
+              setPromptCursor(false);
               done(undefined);
               // Force a full repaint so the overlay's last frame leaves no stale cells.
               tui.requestRender(true);
@@ -2591,24 +2625,23 @@ export default function vimSurf(pi: ExtensionAPI): void {
         { overlay: true, overlayOptions },
       );
     } finally {
+      setPromptCursor(false);
       for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
     }
   };
 
   const fromPrompt = config.fromPrompt;
-  if (fromPrompt !== null) {
-    pi.on("session_start", (_event, ctx) => {
-      session = ctx;
-      if (ctx.mode !== "tui") return;
-      // Other extensions decorate the editor in their own handler; take the
-      // installed one, after them, and leave the slot as they left it.
-      setTimeout(() => {
-        installPromptEntry(ctx.ui, fromPrompt, () => {
-          if (session !== undefined) void open(session);
-        });
-      }, 0);
-    });
-  }
+  pi.on("session_start", (_event, ctx) => {
+    session = ctx;
+    if (ctx.mode !== "tui") return;
+    // Other extensions decorate the editor in their own handler; take the
+    // installed one, after them, and leave the slot as they left it.
+    setTimeout(() => {
+      installPromptEntry(ctx.ui, fromPrompt, () => {
+        if (session !== undefined) void open(session);
+      });
+    }, 0);
+  });
 
   for (const key of config.open) {
     pi.registerShortcut(key as KeyId, {
