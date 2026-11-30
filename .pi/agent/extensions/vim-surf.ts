@@ -1176,6 +1176,8 @@ interface Config {
   readonly thinkingHidden: boolean;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   readonly scrolloff: number;
+  /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
+  readonly pad: number;
   readonly keys: Keymap;
 }
 
@@ -1188,6 +1190,9 @@ interface Config {
 export function readConfig(settings: unknown): Config {
   const thinkingHidden =
     isRecord(settings) && settings.hideThinkingBlock === true;
+  // Pi pads the transcript by its `outputPad` setting, 0 or 1; its own
+  // `getOutputPad` treats anything but 0 as 1.
+  const pad = isRecord(settings) && settings.outputPad === 0 ? 0 : 1;
   const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
   if (raw === undefined) {
     return {
@@ -1195,6 +1200,7 @@ export function readConfig(settings: unknown): Config {
       fromPrompt: DEFAULT_FROM_PROMPT,
       thinkingHidden,
       scrolloff: DEFAULT_SCROLLOFF,
+      pad,
       keys: compileKeys(),
     };
   }
@@ -1219,6 +1225,7 @@ export function readConfig(settings: unknown): Config {
     fromPrompt: promptKey(raw.fromPrompt),
     thinkingHidden,
     scrolloff: scrolloffSetting(raw.scrolloff),
+    pad,
     keys: compileKeys(keys),
   };
 }
@@ -1345,6 +1352,8 @@ interface State {
   readonly height: number;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   readonly scrolloff: number;
+  /** Columns of Pi's `outputPad` left out of `lines`; the chat still draws them. */
+  readonly pad: number;
   /** Digits typed before a key, or null when none are waiting. */
   readonly count: number | null;
   readonly mode: Mode;
@@ -1389,6 +1398,8 @@ interface CreateOptions {
   height?: number;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   scrolloff?: number;
+  /** Columns of Pi's `outputPad` left out of `lines`. */
+  pad?: number;
   /** Open on the last row following live output (default true). */
   follow?: boolean;
 }
@@ -1412,6 +1423,7 @@ export function createState(
     top: 0,
     height: Math.max(1, options.height ?? 20),
     scrolloff: Math.max(0, Math.floor(options.scrolloff ?? DEFAULT_SCROLLOFF)),
+    pad: Math.max(0, Math.floor(options.pad ?? 0)),
     count: null,
     mode: "normal",
     anchor: null,
@@ -1495,6 +1507,8 @@ interface SliceRow {
 interface Slice {
   top: number;
   total: number;
+  /** Columns of Pi's left padding that the rows' text leaves out. */
+  pad: number;
   rows: SliceRow[];
 }
 
@@ -1523,7 +1537,7 @@ export function visibleSlice(state: State): Slice {
     }
     rows.push(slice);
   }
-  return { top: state.top, total: state.lines.length, rows };
+  return { top: state.top, total: state.lines.length, pad: state.pad, rows };
 }
 
 /** The selected columns of one row, end exclusive; the paint and the copy share it. */
@@ -2824,6 +2838,13 @@ function stacksChildren(
   return true;
 }
 
+/** `line` without up to `padding` of its leading spaces. */
+function dedent(line: string, padding: number): string {
+  let at = 0;
+  while (at < padding && line[at] === " ") at++;
+  return line.slice(at);
+}
+
 /** Pi's user-message component, recognized by shape because Pi's bundle renames the classes. */
 function isUserMessage(child: unknown): boolean {
   const value = child as Record<string, unknown>;
@@ -2844,8 +2865,16 @@ function isUserMessage(child: unknown): boolean {
  * scrolls a document container that holds the header and the chat -- so a
  * container that only stacks its children is walked through. Every row keeps
  * the message that owns it, and the block a fold key would act on.
+ *
+ * @param pad - Columns Pi pads every row with; the text leaves them out so
+ *   yanks and columns start at the first character, while `styled` keeps them
+ *   and the chat still draws where it drew.
  */
-export function readChat(chat: ChatLike, width: number): ChatTranscript {
+export function readChat(
+  chat: ChatLike,
+  width: number,
+  pad = 0,
+): ChatTranscript {
   const transcript: ChatTranscript = {
     lines: [],
     styled: [],
@@ -2864,7 +2893,7 @@ export function readChat(chat: ChatLike, width: number): ChatTranscript {
     }
     for (const line of rows) {
       transcript.styled.push(line);
-      transcript.lines.push(plain(line));
+      transcript.lines.push(dedent(plain(line), pad));
       transcript.meta.push(message);
       transcript.block.push(block);
     }
@@ -3122,6 +3151,7 @@ function paintStyledRow(
   row: SliceRow,
   width: number,
   style: PaintStyle,
+  pad: number,
 ): string {
   let out = "";
   let active = "";
@@ -3153,7 +3183,7 @@ function paintStyledRow(
       continue;
     }
     if (used + item.width > width) break;
-    const next = kindAt(row, item.offset, item.units);
+    const next = kindAt(row, item.offset - pad, item.units);
     if (next === "cursor") drawn = true;
     put(item.text, next);
     used += item.width;
@@ -3250,7 +3280,7 @@ export function paintRows(
   const rows = slice.rows.map((row) =>
     row.styled === undefined
       ? paintRow(row, width, style)
-      : paintStyledRow(row.styled, row, width, style),
+      : paintStyledRow(row.styled, row, width, style, slice.pad),
   );
   while (rows.length < height) rows.push(" ".repeat(width));
   return rows;
@@ -3413,6 +3443,8 @@ interface SurfDeps {
   chat(): ChatLike | undefined;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   scrolloff: number;
+  /** Columns Pi pads every transcript row with. */
+  pad: number;
   keymap: Keymap;
   normalize(data: string): string[];
   copy(text: string): Promise<void>;
@@ -3531,6 +3563,7 @@ export class SurfView implements Component {
           userMessages: transcript?.user,
           height,
           scrolloff: this.deps.scrolloff,
+          pad: this.deps.pad,
         });
     // A toggled block keeps the cursor on its first row, wherever it moved.
     if (this.keep !== null) {
@@ -3544,7 +3577,7 @@ export class SurfView implements Component {
   private transcript(width: number): ChatTranscript | null {
     const chat = this.deps.chat();
     if (chat === undefined) return null;
-    const transcript = readChat(chat, width);
+    const transcript = readChat(chat, width, this.deps.pad);
     return transcript.lines.length > 0 ? transcript : null;
   }
 
@@ -3894,6 +3927,7 @@ class Surf {
       },
       chat: () => findChat(tui),
       scrolloff: this.config.scrolloff,
+      pad: this.config.pad,
       keymap: this.config.keys,
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: (text) => copyToClipboard(text),

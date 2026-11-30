@@ -478,6 +478,12 @@ describe("vim-surf", () => {
       );
     });
 
+    test("pad mirrors Pi's outputPad, one column unless it is off", () => {
+      assert.equal(readConfig({}).pad, 1);
+      assert.equal(readConfig({ outputPad: 0 }).pad, 0);
+      assert.equal(readConfig({ outputPad: 3 }).pad, 1);
+    });
+
     test("scrolloff is a whole number of rows, zero unless it is set", () => {
       assert.equal(readConfig({}).scrolloff, DEFAULT_SCROLLOFF);
       assert.equal(readConfig({ vimSurf: {} }).scrolloff, 0);
@@ -2137,6 +2143,17 @@ describe("vim-surf", () => {
       );
     });
 
+    test("readChat leaves Pi's padding out of the text, not the styled rows", () => {
+      const chat = container([text([" a", "  b", "", "c"])]);
+      const transcript = readChat(chat, 10, 1);
+      assert.deepEqual(transcript.lines, ["a", " b", "", "c"]);
+      assert.deepEqual(
+        transcript.styled,
+        [" a", "  b", "", "c"],
+        "the chat still draws its own columns",
+      );
+    });
+
     test("blank rows join the message before them", () => {
       const chat = container([userBlock(["a"]), text(["", ""]), text(["b"])]);
       const transcript = readChat(chat, 80);
@@ -2342,6 +2359,7 @@ describe("vim-surf", () => {
       const slice = {
         top: 0,
         total: 1,
+        pad: 0,
         rows: [
           {
             row: 0,
@@ -2361,6 +2379,7 @@ describe("vim-surf", () => {
       const slice = {
         top: 0,
         total: 1,
+        pad: 0,
         rows: [
           {
             row: 0,
@@ -2372,6 +2391,28 @@ describe("vim-surf", () => {
       };
       const painted = paintRows(slice, 3, 1, MARK_STYLE)[0];
       assert.equal(painted.replace(/\x1b\[[0-9;]*m/g, "").trimEnd(), "<red>");
+    });
+
+    test("a padded styled row marks the character, not Pi's pad", () => {
+      const slice = {
+        top: 0,
+        total: 1,
+        pad: 1,
+        rows: [
+          {
+            row: 0,
+            text: "red",
+            styled: "\x1b[31m red\x1b[0m",
+            matches: [{ start: 0, end: 3 }],
+          },
+        ],
+      };
+      const painted = paintRows(slice, 4, 1, MARK_STYLE)[0];
+      assert.equal(
+        painted.replace(/\x1b\[[0-9;]*m/g, "").trimEnd(),
+        " <red>",
+        "the pad keeps its column, unmarked",
+      );
     });
 
     test("blank rows fill the height", () => {
@@ -2508,6 +2549,7 @@ describe("vim-surf", () => {
         rows: () => 4,
         columns: () => 20,
         scrolloff: 0,
+        pad: 0,
         chat: () => chat,
         keymap,
         normalize: (data) => normalizeKey(data, KEY_OPTIONS),
@@ -2564,6 +2606,17 @@ describe("vim-surf", () => {
       view.perform("yank");
       await tick();
       assert.deepEqual(copied, ["alp"]);
+    });
+
+    test("a yank leaves Pi's left padding out of the copied text", async () => {
+      const copied = [];
+      const { view } = mount([" padded row"], {
+        pad: 1,
+        copy: async (text) => copied.push(text),
+      });
+      view.perform("yankLine");
+      await tick();
+      assert.deepEqual(copied, ["padded row"]);
     });
 
     test("a failing clipboard write is reported instead of thrown", async () => {
