@@ -79,11 +79,6 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 
-/** Slash command that opens the reader, for hosts without the shortcut. */
-const COMMAND = "surf";
-
-const DESCRIPTION = "Read the conversation with vim keys";
-
 /** Starting overlay box; the chat's own region replaces it once the TUI is known. */
 const OVERLAY: Record<string, unknown> = {
   width: "100%",
@@ -97,12 +92,6 @@ const SETTINGS_KEY = "vimSurf";
 
 const SETTINGS_FILE = "settings.json";
 
-/** Key that opens the reader when the settings say nothing. */
-export const DEFAULT_OPEN = "ctrl+q";
-
-/** Key that enters the reader from the prompt's vim NORMAL mode by default. */
-export const DEFAULT_FROM_PROMPT = "escape";
-
 /** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
 export const DEFAULT_SCROLLOFF = 0;
 
@@ -114,6 +103,691 @@ interface Pos {
 interface Range {
   start: number;
   end: number;
+}
+
+/** Class of the character at a position, for small words or for WORDS. */
+type ClassAt = (lines: readonly string[], pos: Pos) => number;
+
+const BRACKET_PAIRS: Record<string, string> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  ")": "(",
+  "]": "[",
+  "}": "{",
+};
+
+const OPENING_BRACKETS = new Set(["(", "[", "{"]);
+
+/** Vim's character motions: `f`, `F`, `t` and `T`. */
+type CharMotion = "f" | "F" | "t" | "T";
+
+/**
+ * `f` and `t` look ahead and keep the character they land on, both when they
+ * move the cursor and in an operator's range; `F` and `T` mirror them.
+ */
+const FORWARD_CHAR_MOTIONS: ReadonlySet<CharMotion> = new Set<CharMotion>([
+  "f",
+  "t",
+]);
+
+/** What `,` repeats: the same search the other way. */
+const OPPOSITE_CHAR_MOTION: Readonly<Record<CharMotion, CharMotion>> = {
+  f: "F",
+  F: "f",
+  t: "T",
+  T: "t",
+};
+
+/** Where a character motion landed, and the character it found. */
+interface CharHit {
+  /** Where the motion puts the cursor. */
+  readonly pos: Pos;
+  /** Where the character itself is; `;` and `,` search on from there. */
+  readonly at: Pos;
+}
+
+/** A text object's characters, end included, and whether it takes whole rows. */
+interface TextObject {
+  readonly start: Pos;
+  readonly end: Pos;
+  readonly linewise: boolean;
+}
+
+const BRACKET_CLOSERS: Readonly<Record<string, string>> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  "<": ">",
+};
+
+const QUOTES: ReadonlySet<string> = new Set(['"', "'", "`"]);
+
+const FENCE = /^\s*(```|~~~)/;
+
+const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/g;
+
+const TRAILING_PUNCTUATION = /[.,;:!?'"]$/;
+
+const CLOSING_BRACKETS: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+  ">": "<",
+};
+
+interface FileRef {
+  path: string;
+  line?: number;
+}
+
+const FILE_PATH = /^[\w.\-~@+/]+$/;
+
+/**
+ * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
+ * `vimSurf.keys` are this object's keys.
+ */
+export const DEFAULT_KEYS = {
+  down: ["j", "down"],
+  up: ["k", "up"],
+  left: ["h", "left"],
+  right: ["l", "right"],
+  wordNext: ["w"],
+  wordPrev: ["b"],
+  wordEnd: ["e"],
+  bigWordNext: ["W"],
+  bigWordPrev: ["B"],
+  bigWordEnd: ["E"],
+  wordEndBack: ["ge"],
+  bigWordEndBack: ["gE"],
+  charNext: ["f"],
+  charPrev: ["F"],
+  tillNext: ["t"],
+  tillPrev: ["T"],
+  charRepeat: [";"],
+  charRepeatBack: [","],
+  lineStart: ["0", "home"],
+  lineEnd: ["$", "end"],
+  fileStart: ["gg"],
+  fileEnd: ["G"],
+  halfDown: ["ctrl+d"],
+  halfUp: ["ctrl+u"],
+  pageDown: ["ctrl+f", "pageDown"],
+  pageUp: ["ctrl+b", "pageUp"],
+  scrollDown: ["ctrl+e"],
+  scrollUp: ["ctrl+y"],
+  topLine: ["zt"],
+  centerLine: ["zz"],
+  bottomLine: ["zb"],
+  paragraphNext: ["}"],
+  paragraphPrev: ["{"],
+  matchBracket: ["%"],
+  percentJump: [],
+  messageNext: ["]]"],
+  messagePrev: ["[["],
+  search: ["/"],
+  searchBack: ["?"],
+  searchNext: ["n"],
+  searchPrev: ["N"],
+  searchWord: ["*"],
+  searchWordBack: ["#"],
+  clearSearch: ["ctrl+l"],
+  select: ["v"],
+  selectLine: ["V"],
+  selectBlock: ["ctrl+v"],
+  yank: ["y"],
+  yankLine: ["yy"],
+  yankToEnd: ["Y"],
+  swapEnds: ["o", "O"],
+  yankCode: ["y."],
+  openUrl: ["gx"],
+  openFile: ["gf", "]f"],
+  openFold: ["zo"],
+  toggleFold: ["za"],
+  closeFold: ["zc"],
+  close: ["q"],
+  closeInsert: ["i"],
+  cancel: ["escape"],
+} as const satisfies Record<string, readonly string[]>;
+
+/**
+ * Pi's own bindings, not the reader's: the shortcut that opens the reader, and
+ * the key that leaves the prompt for it. They sit outside `DEFAULT_KEYS` because
+ * the reader never dispatches them -- Pi takes one, the prompt editor the other.
+ */
+export const ENTRY_KEYS = {
+  open: ["ctrl+q"],
+  fromPrompt: ["escape"],
+} as const satisfies Record<string, readonly string[]>;
+
+/** Everything the reader can do, in settings order. */
+export type Action = keyof typeof DEFAULT_KEYS;
+
+const ACTIONS = Object.keys(DEFAULT_KEYS) as Action[];
+
+/** Token sequences are joined with a separator no key can contain. */
+const SEP = "\u0000";
+
+interface Keymap {
+  /** Whole key sequences, keyed by their joined tokens. */
+  readonly actions: ReadonlyMap<string, Action>;
+  /** Every proper prefix of a longer sequence. */
+  readonly prefixes: ReadonlySet<string>;
+  /** Single-key sequences: `y` starts its operator without waiting for `yy`. */
+  readonly single: ReadonlyMap<string, Action>;
+}
+
+interface Resolution {
+  readonly action?: Action;
+  /** Keys held back while a longer sequence is still possible. */
+  readonly pending: readonly string[];
+}
+
+const MODIFIER_PREFIX = /^(ctrl|shift|alt|super)\+/i;
+
+const MODIFIERS = ["ctrl", "shift", "alt", "super"] as const;
+
+/** Named keys, keyed by lowercase spelling, valued by the token they produce. */
+const NAMED_KEYS: ReadonlyMap<string, string> = new Map([
+  ["escape", "escape"],
+  ["esc", "escape"],
+  ["enter", "enter"],
+  ["return", "enter"],
+  ["tab", "tab"],
+  ["space", "space"],
+  ["backspace", "backspace"],
+  ["delete", "delete"],
+  ["home", "home"],
+  ["end", "end"],
+  ["pageup", "pageUp"],
+  ["pagedown", "pageDown"],
+  ["up", "up"],
+  ["down", "down"],
+  ["left", "left"],
+  ["right", "right"],
+  ...Array.from(
+    { length: 12 },
+    (_, index) => [`f${index + 1}`, `f${index + 1}`] as const,
+  ),
+]);
+
+interface KeyOptions {
+  /** pi-tui `parseKey`: a key id such as "ctrl+d" or "escape". */
+  parseKey?(data: string): string | undefined;
+  /** pi-tui `decodeKittyPrintable`: the character of a Kitty CSI-u sequence. */
+  decodePrintable?(data: string): string | undefined;
+}
+
+interface Config {
+  /** Key ids registered with Pi to open the reader; empty leaves only `/surf`. */
+  readonly open: readonly string[];
+  /**
+   * Key that leaves the prompt for the reader while the prompt editor is in vim
+   * NORMAL mode; null turns the prompt entry off.
+   */
+  readonly fromPrompt: string | null;
+  /** Whether Pi's `hideThinkingBlock` starts thinking folded. */
+  readonly thinkingHidden: boolean;
+  /** Rows kept above and below the cursor; vim's `scrolloff`. */
+  readonly scrolloff: number;
+  /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
+  readonly pad: number;
+  readonly keys: Keymap;
+}
+
+type Mode = "normal" | "search" | "visual" | "visual-line" | "visual-block";
+
+/** A `/` or `?` in progress: where it started, and the search it replaced. */
+interface SearchPrompt {
+  /** Cursor position the prompt opened at; cancelling returns there. */
+  readonly anchor: Pos;
+  /** The search before this prompt, put back when it is cancelled. */
+  readonly previous: {
+    readonly query: string | null;
+    readonly wholeWord: boolean;
+    readonly highlight: boolean;
+    readonly forward: boolean;
+  };
+}
+
+/** `y` waiting for the motion or the object it copies. */
+interface Operator {
+  /** Digits typed before the operator. */
+  readonly count: number;
+  /** The key that started it, so `yy` and `y.` can still be found as sequences. */
+  readonly key: string;
+  /** `i` or `a` typed: the object prefix, waiting for the object's key. */
+  readonly object: "i" | "a" | null;
+}
+
+/** A character motion waiting for its character, as `f` does. */
+interface CharWaiting {
+  readonly kind: CharMotion;
+  /** Occurrences to pass, already multiplied by the operator's count. */
+  readonly count: number;
+}
+
+type OpenTarget =
+  | { type: "open-url"; url: string }
+  | { type: "open-file"; path: string; line?: number };
+
+type Effect =
+  | { type: "close"; insert: boolean }
+  | { type: "copy"; text: string }
+  | { type: "notice"; text: string }
+  | { type: "fold"; mode: FoldMode }
+  | OpenTarget;
+
+interface State {
+  readonly lines: readonly string[];
+  /** Message index per row; a change between two rows marks a new message. */
+  readonly lineMeta: readonly number[];
+  /** Per message index: true when the user sent it. */
+  readonly userMessages: readonly boolean[];
+  readonly cursor: Pos;
+  /** Column a vertical motion aims for; null means the cursor column. */
+  readonly wantCol: number | null;
+  readonly top: number;
+  readonly height: number;
+  /** Rows kept above and below the cursor; vim's `scrolloff`. */
+  readonly scrolloff: number;
+  /** Columns of Pi's `outputPad` left out of `lines`; the chat still draws them. */
+  readonly pad: number;
+  /** Digits typed before a key, or null when none are waiting. */
+  readonly count: number | null;
+  readonly mode: Mode;
+  /** Other end of a visual selection. */
+  readonly anchor: Pos | null;
+  /** `i` or `a` typed in a selection, waiting for the object's key. */
+  readonly visualObject: "i" | "a" | null;
+  /** Keys held back while a longer key sequence is still possible. */
+  readonly pending: readonly string[];
+  /** `y` waiting for the motion or the object it copies; null outside one. */
+  readonly operator: Operator | null;
+  /** Keys held back while a longer motion after the operator is still possible. */
+  readonly operatorKeys: readonly string[];
+  readonly charWaiting: CharWaiting | null;
+  /** The last `f`/`F`/`t`/`T`, which `;` and `,` repeat. */
+  readonly charSearch: {
+    readonly kind: CharMotion;
+    readonly char: string;
+    /** Where the character was found, so a repeat skips it. */
+    readonly at: Pos;
+  } | null;
+  readonly searchInput: string;
+  /** The `/` or `?` in progress; null outside one. */
+  readonly prompt: SearchPrompt | null;
+  readonly searchQuery: string | null;
+  /** The query came from `*` / `#`, so it only matches whole words. */
+  readonly searchWholeWord: boolean;
+  /** Whether the query's matches are painted; `ctrl+l` turns that off. */
+  readonly searchHighlight: boolean;
+  readonly searchForward: boolean;
+  /** Mode `/` and `?` return to when they finish. */
+  readonly searchReturn: Mode;
+  readonly following: boolean;
+}
+
+interface HandleResult {
+  state: State;
+  effect?: Effect;
+}
+
+interface CreateOptions {
+  lineMeta?: readonly number[];
+  userMessages?: readonly boolean[];
+  height?: number;
+  /** Rows kept above and below the cursor; vim's `scrolloff`. */
+  scrolloff?: number;
+  /** Columns of Pi's `outputPad` left out of `lines`. */
+  pad?: number;
+  /** Open on the last row following live output (default true). */
+  follow?: boolean;
+}
+
+interface SliceRow {
+  row: number;
+  text: string;
+  /** The chat's own rendering of this row, when the view has it. */
+  styled?: string;
+  /** Column of the cursor on this row (UTF-16 offset). */
+  cursorCol?: number;
+  /** Selected columns, end exclusive. */
+  selection?: Range;
+  /** Occurrences of the current search query. */
+  matches: Range[];
+}
+
+interface Slice {
+  top: number;
+  total: number;
+  /** Columns of Pi's left padding that the rows' text leaves out. */
+  pad: number;
+  rows: SliceRow[];
+}
+
+/** Motions an operator takes as its range; any other action drops the operator. */
+const MOTIONS: ReadonlySet<Action> = new Set<Action>([
+  "down",
+  "up",
+  "left",
+  "right",
+  "wordNext",
+  "wordPrev",
+  "wordEnd",
+  "bigWordNext",
+  "bigWordPrev",
+  "bigWordEnd",
+  "wordEndBack",
+  "bigWordEndBack",
+  "lineStart",
+  "lineEnd",
+  "paragraphNext",
+  "paragraphPrev",
+  "matchBracket",
+  "fileStart",
+  "fileEnd",
+  "messageNext",
+  "messagePrev",
+  "charNext",
+  "charPrev",
+  "tillNext",
+  "tillPrev",
+  "charRepeat",
+  "charRepeatBack",
+]);
+
+/** Motions that copy whole rows when an operator takes them. */
+const LINEWISE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
+  "down",
+  "up",
+  "fileStart",
+  "fileEnd",
+  "paragraphNext",
+  "paragraphPrev",
+  "messageNext",
+  "messagePrev",
+]);
+
+/** Motions that leave the character they land on out of the operator's range. */
+const EXCLUSIVE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
+  "left",
+  "right",
+  "lineStart",
+  "wordNext",
+  "bigWordNext",
+  "wordPrev",
+  "bigWordPrev",
+  "charPrev",
+  "tillPrev",
+]);
+
+/** Exclusive motions that look ahead: stuck, they still keep the cursor's character. */
+const FORWARD_MOTIONS: ReadonlySet<Action> = new Set<Action>([
+  "right",
+  "wordNext",
+  "bigWordNext",
+]);
+
+/** The character motions, by the action their keys run. */
+const CHAR_MOTIONS: ReadonlyMap<Action, CharMotion> = new Map<
+  Action,
+  CharMotion
+>([
+  ["charNext", "f"],
+  ["charPrev", "F"],
+  ["tillNext", "t"],
+  ["tillPrev", "T"],
+]);
+
+/** Digits up to 9999, as vim counts are. */
+const MAX_COUNT = 9999;
+
+/** Where a motion ended, and whether its last step ran out of words to land on. */
+interface MotionTarget {
+  readonly pos: Pos & { want?: number };
+  readonly ranOut: boolean;
+}
+
+/** Wider than any row, so `$` and `j` from `$` land on the last character. */
+const MAX_COL = Number.MAX_SAFE_INTEGER;
+
+interface Bounds {
+  /** Top-left end of the selection. */
+  start: Pos;
+  /** Bottom-right end of the selection. */
+  end: Pos;
+  linewise: boolean;
+  /** A rectangle between the two ends, not a run of characters. Its columns
+   * are character offsets, so a row of wide characters is selected narrower
+   * than the same rectangle over narrow ones. */
+  block: boolean;
+}
+
+const SELECT_MODES: Record<"select" | "selectLine" | "selectBlock", Mode> = {
+  select: "visual",
+  selectLine: "visual-line",
+  selectBlock: "visual-block",
+};
+
+interface ChatTranscript {
+  /** Text of each row, trimmed: motions, search and copies work on it. */
+  lines: string[];
+  /** Each row as the chat drew it, colors and all; the reader paints over it. */
+  styled: string[];
+  /** Message index per row; a change between two rows marks a new message. */
+  meta: number[];
+  /** Per message index: true when the user sent it. */
+  user: boolean[];
+  /** The block a fold key acts on for the row, when it belongs to one. */
+  block: unknown[];
+}
+
+interface ChatLike {
+  children: unknown[];
+}
+
+/** Containers already seen to draw nothing but their children, by identity. */
+const stacked = new WeakSet<object>();
+
+/** One axis of Pi's transcript scroll view, as far as the reader drives it. */
+interface ChatScroll {
+  scrollTo(top: number, options?: { disableFollow?: boolean }): void;
+}
+
+/** What a fold key asks for. */
+type FoldMode = "open" | "toggle" | "close";
+
+const FOLD_MODES: Record<"openFold" | "toggleFold" | "closeFold", FoldMode> = {
+  openFold: "open",
+  toggleFold: "toggle",
+  closeFold: "close",
+};
+
+/** Status text a fold reports. */
+type FoldState =
+  | "Expanded block"
+  | "Collapsed block"
+  | "Thinking shown"
+  | "Thinking hidden";
+
+/** Assistant messages whose thinking this reader folded, with the state it set. */
+const thinkingFolds = new WeakMap<object, boolean>();
+
+/**
+ * How the reader colors a cursor cell, a selection and a search match. A paint
+ * must keep the visible width of its text: the layouts count columns before
+ * styling.
+ */
+interface PaintStyle {
+  cursor(text: string): string;
+  selection(text: string): string;
+  match(text: string): string;
+  /** The match the cursor sits in, painted apart from the others. */
+  matchCurrent(text: string): string;
+  /** Faint text, for the match count beside the search query. */
+  dim(text: string): string;
+}
+
+/** Fallback colours when no theme is at hand: reverse video, underline. */
+export const DEFAULT_STYLE: PaintStyle = {
+  cursor: (text) => `\x1b[7m${text}\x1b[27m`,
+  selection: (text) => `\x1b[48;5;236m${text}\x1b[49m`,
+  match: (text) => `\x1b[4m${text}\x1b[24m`,
+  matchCurrent: (text) => `\x1b[1m\x1b[7m${text}\x1b[27m\x1b[22m`,
+  dim: (text) => `\x1b[2m${text}\x1b[22m`,
+};
+
+/** pi-tui lays cards out counting a tab as 3 columns, so the reader draws it that way. */
+const TAB = "   ";
+
+/** Grapheme clusters: one cell per character the user sees, combining marks included. */
+const GRAPHEMES = new Intl.Segmenter();
+
+/** One grapheme of a row: what it draws, its source length in code units and its columns. */
+interface Cell {
+  text: string;
+  units: number;
+  width: number;
+}
+
+type Kind = "plain" | "cursor" | "selection" | "match" | "matchCurrent";
+
+/** ESC as a string, so the patterns below carry no control character in a literal. */
+const ESC = String.fromCharCode(27);
+
+/** Every attribute off; the chat's own colors are replayed after it. */
+const RESET = `${ESC}[0m`;
+
+/** CSI, OSC, APC/PM/SOS and the two-character escapes. */
+const ESCAPE = new RegExp(
+  `${ESC}(?:\\[[0-9;:?]*[ -/]*[@-~]|\\][^\\x07${ESC}]*(?:\\x07|${ESC}\\\\)|[PX^_][^${ESC}]*${ESC}\\\\|.)`,
+  "g",
+);
+
+const SGR = new RegExp(`^${ESC}\\[([0-9;:]*)m$`);
+
+const SGR_RESET = new RegExp(`^${ESC}\\[(0|)m$`);
+
+/** An escape sequence, or a grapheme of the plain text with its offset in it. */
+type Item =
+  | { esc: string }
+  | { text: string; units: number; offset: number; width: number };
+
+/** Rows the search box takes, the share of the width it wants, and its floor. */
+const SEARCH_BOX_ROWS = 3;
+
+const SEARCH_BOX_SHARE = 0.4;
+
+const SEARCH_BOX_MIN_WIDTH = 32;
+
+/** Columns and rows the box keeps clear of the chat's edges, as Pi's search does. */
+const SEARCH_BOX_MARGIN = 1;
+
+interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface Region {
+  top: number;
+  left: number;
+  right: number;
+  bottom: number;
+  rows: number;
+  columns: number;
+}
+
+interface SurfDeps {
+  /** Rows and columns of the region the overlay covers. */
+  rows(): number;
+  columns(): number;
+  /** Runs at the start of every frame: the entry re-measures the chat region there. */
+  beforeRender?(): void;
+  /** Pi's chat container, or undefined when its layout is unknown. */
+  chat(): ChatLike | undefined;
+  /** Rows kept above and below the cursor; vim's `scrolloff`. */
+  scrolloff: number;
+  /**
+   * Scroll the chat's own view to the reader's viewport. The reader paints the
+   * transcript itself, so without this the chat -- and anything reading its
+   * scroll view, such as the footer's ruler -- would report where it was before
+   * the reader opened.
+   */
+  sync(top: number, following: boolean): void;
+  /** Columns Pi pads every transcript row with. */
+  pad: number;
+  keymap: Keymap;
+  normalize(data: string): string[];
+  copy(text: string): Promise<void>;
+  open(target: OpenTarget): Promise<void>;
+  /** Fold the chat block the cursor is on, or null when it folds nothing. */
+  fold(block: unknown, mode: FoldMode): FoldState | null;
+  notify(text: string, level: "info" | "warning" | "error"): void;
+  requestRender(): void;
+  /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
+  close(insert: boolean): void;
+  style?: PaintStyle;
+}
+
+interface OpenDeps {
+  cwd: string;
+  home: string;
+  tui: TUI;
+}
+
+/** Where a decorated prompt editor publishes its vim status. */
+const VIM_EDITOR = Symbol.for("pi-vim-editor");
+
+/** Marks an editor factory as already wrapped by this extension. */
+const OURS = Symbol.for("vim-surf.editor");
+
+interface VimStatus {
+  mode: string;
+  pending: string;
+}
+
+interface EditorLike {
+  handleInput(data: string): void;
+  render?(width: number): string[];
+  /** Pi's own `Ctrl-]` character jump waits for a character while this is set. */
+  jumpMode?: unknown;
+}
+
+interface EditorUi {
+  getEditorComponent?(): unknown;
+  setEditorComponent?(factory: unknown): void;
+}
+
+/** The prompt editor the wrapper below last built, when it built one. */
+let promptEditor: EditorLike | undefined;
+
+/** True while the reader covers the chat: the prompt then draws no cursor. */
+let surfing = false;
+
+/** pi-tui's zero-width APC markers: the hardware cursor and the fake cursor. */
+const PI_MARKER = new RegExp(
+  `${ESC}_pi:[^${String.fromCharCode(7)}]*${String.fromCharCode(7)}`,
+  "g",
+);
+
+const KEY_OPTIONS: KeyOptions = {
+  parseKey,
+  decodePrintable: decodeKittyPrintable,
+};
+
+/** One open of the reader: Pi's overlay slot, the TUI it draws on, and its end. */
+interface OverlayMount {
+  readonly ctx: ExtensionContext;
+  readonly tui: TUI;
+  readonly theme: Theme;
+  /** Pi's overlay options, shrunk to the chat region in place every frame. */
+  readonly options: Record<string, unknown>;
+  /** Unsubscribers to run when the reader closes. */
+  readonly stops: Array<() => void>;
+  readonly done: (result: undefined) => void;
 }
 
 /** 0 = whitespace or end of row, 1 = punctuation, 2 = word character ([A-Za-z0-9_]). */
@@ -147,9 +821,6 @@ function lastPos(lines: readonly string[]): Pos {
 function bigCharClass(ch: string | undefined): number {
   return ch === undefined || /\s/.test(ch) ? 0 : 1;
 }
-
-/** Class of the character at a position, for small words or for WORDS. */
-type ClassAt = (lines: readonly string[], pos: Pos) => number;
 
 const classAt: ClassAt = (lines, pos) => charClass(lines[pos.row]?.[pos.col]);
 
@@ -299,17 +970,6 @@ export function paragraphBackward(lines: readonly string[], cur: Pos): Pos {
   return { row: 0, col: 0 };
 }
 
-const BRACKET_PAIRS: Record<string, string> = {
-  "(": ")",
-  "[": "]",
-  "{": "}",
-  ")": "(",
-  "]": "[",
-  "}": "{",
-};
-
-const OPENING_BRACKETS = new Set(["(", "[", "{"]);
-
 const isBracket = (char: string | undefined): char is string =>
   char !== undefined && Object.hasOwn(BRACKET_PAIRS, char);
 
@@ -363,34 +1023,6 @@ const isWordChar = (char: string | undefined): boolean =>
 
 const comparePos = (a: Pos, b: Pos): number => a.row - b.row || a.col - b.col;
 
-/** Vim's character motions: `f`, `F`, `t` and `T`. */
-type CharMotion = "f" | "F" | "t" | "T";
-
-/**
- * `f` and `t` look ahead and keep the character they land on, both when they
- * move the cursor and in an operator's range; `F` and `T` mirror them.
- */
-const FORWARD_CHAR_MOTIONS: ReadonlySet<CharMotion> = new Set<CharMotion>([
-  "f",
-  "t",
-]);
-
-/** What `,` repeats: the same search the other way. */
-const OPPOSITE_CHAR_MOTION: Readonly<Record<CharMotion, CharMotion>> = {
-  f: "F",
-  F: "f",
-  t: "T",
-  T: "t",
-};
-
-/** Where a character motion landed, and the character it found. */
-interface CharHit {
-  /** Where the motion puts the cursor. */
-  readonly pos: Pos;
-  /** Where the character itself is; `;` and `,` search on from there. */
-  readonly at: Pos;
-}
-
 /**
  * Where a character motion lands, or null when the character is not on the
  * cursor's row. Character motions stay on their row, as vim's do.
@@ -437,13 +1069,6 @@ const searchStart = (cursor: Pos, at: Pos, forward: boolean): Pos =>
     ? at
     : cursor;
 
-/** A text object's characters, end included, and whether it takes whole rows. */
-interface TextObject {
-  readonly start: Pos;
-  readonly end: Pos;
-  readonly linewise: boolean;
-}
-
 /** The bracket a text object names; `b`, `B` and the closing characters are aliases. */
 function objectBracket(key: string): string | undefined {
   switch (key) {
@@ -464,15 +1089,6 @@ function objectBracket(key: string): string | undefined {
   }
   return undefined;
 }
-
-const BRACKET_CLOSERS: Readonly<Record<string, string>> = {
-  "(": ")",
-  "[": "]",
-  "{": "}",
-  "<": ">",
-};
-
-const QUOTES: ReadonlySet<string> = new Set(['"', "'", "`"]);
 
 /**
  * The text `i` or `a` plus `key` selects around `cur`, repeated `count` times
@@ -769,8 +1385,6 @@ function searchFrom(
   return null;
 }
 
-const FENCE = /^\s*(```|~~~)/;
-
 /**
  * The fenced code block that contains `row`, without its fences or the fence's
  * indentation; null when the row is outside one. Fences come from the text
@@ -818,17 +1432,6 @@ function fenceBody(
     .join("\n");
 }
 
-const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/g;
-
-const TRAILING_PUNCTUATION = /[.,;:!?'"]$/;
-
-const CLOSING_BRACKETS: Record<string, string> = {
-  ")": "(",
-  "]": "[",
-  "}": "{",
-  ">": "<",
-};
-
 function count(text: string, char: string): number {
   let total = 0;
   for (const current of text) if (current === char) total++;
@@ -861,13 +1464,6 @@ export function urlAt(line: string, col: number): string | null {
   return null;
 }
 
-interface FileRef {
-  path: string;
-  line?: number;
-}
-
-const FILE_PATH = /^[\w.\-~@+/]+$/;
-
 /** The file path (with an optional `:line`) under `col`; null for URLs, plain words and spaces. */
 export function fileAt(line: string, col: number): FileRef | null {
   if (col < 0 || col >= line.length || /\s/.test(line[col])) return null;
@@ -887,124 +1483,6 @@ export function fileAt(line: string, col: number): FileRef | null {
   if (!FILE_PATH.test(path) || !pathLike || /^\.+$/.test(path)) return null;
   return parts[2] === undefined ? { path } : { path, line: Number(parts[2]) };
 }
-
-/**
- * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
- * `vimSurf.keys` are this object's keys.
- */
-export const DEFAULT_KEYS = {
-  down: ["j", "down"],
-  up: ["k", "up"],
-  left: ["h", "left"],
-  right: ["l", "right"],
-  wordNext: ["w"],
-  wordPrev: ["b"],
-  wordEnd: ["e"],
-  bigWordNext: ["W"],
-  bigWordPrev: ["B"],
-  bigWordEnd: ["E"],
-  wordEndBack: ["ge"],
-  bigWordEndBack: ["gE"],
-  charNext: ["f"],
-  charPrev: ["F"],
-  tillNext: ["t"],
-  tillPrev: ["T"],
-  charRepeat: [";"],
-  charRepeatBack: [","],
-  lineStart: ["0", "home"],
-  lineEnd: ["$", "end"],
-  fileStart: ["gg"],
-  fileEnd: ["G"],
-  halfDown: ["ctrl+d"],
-  halfUp: ["ctrl+u"],
-  pageDown: ["ctrl+f", "pageDown"],
-  pageUp: ["ctrl+b", "pageUp"],
-  scrollDown: ["ctrl+e"],
-  scrollUp: ["ctrl+y"],
-  topLine: ["zt"],
-  centerLine: ["zz"],
-  bottomLine: ["zb"],
-  paragraphNext: ["}"],
-  paragraphPrev: ["{"],
-  matchBracket: ["%"],
-  percentJump: [],
-  messageNext: ["]]"],
-  messagePrev: ["[["],
-  search: ["/"],
-  searchBack: ["?"],
-  searchNext: ["n"],
-  searchPrev: ["N"],
-  searchWord: ["*"],
-  searchWordBack: ["#"],
-  clearSearch: ["ctrl+l"],
-  select: ["v"],
-  selectLine: ["V"],
-  selectBlock: ["ctrl+v"],
-  yank: ["y"],
-  yankLine: ["yy"],
-  yankToEnd: ["Y"],
-  swapEnds: ["o", "O"],
-  yankCode: ["y."],
-  openUrl: ["gx"],
-  openFile: ["gf", "]f"],
-  openFold: ["zo"],
-  toggleFold: ["za"],
-  closeFold: ["zc"],
-  close: ["q"],
-  closeInsert: ["i"],
-  cancel: ["escape"],
-} as const satisfies Record<string, readonly string[]>;
-
-/** Everything the reader can do, in settings order. */
-export type Action = keyof typeof DEFAULT_KEYS;
-
-const ACTIONS = Object.keys(DEFAULT_KEYS) as Action[];
-
-/** Token sequences are joined with a separator no key can contain. */
-const SEP = "\u0000";
-
-interface Keymap {
-  /** Whole key sequences, keyed by their joined tokens. */
-  readonly actions: ReadonlyMap<string, Action>;
-  /** Every proper prefix of a longer sequence. */
-  readonly prefixes: ReadonlySet<string>;
-  /** Single-key sequences: `y` starts its operator without waiting for `yy`. */
-  readonly single: ReadonlyMap<string, Action>;
-}
-
-interface Resolution {
-  readonly action?: Action;
-  /** Keys held back while a longer sequence is still possible. */
-  readonly pending: readonly string[];
-}
-
-const MODIFIER_PREFIX = /^(ctrl|shift|alt|super)\+/i;
-
-const MODIFIERS = ["ctrl", "shift", "alt", "super"] as const;
-
-/** Named keys, keyed by lowercase spelling, valued by the token they produce. */
-const NAMED_KEYS: ReadonlyMap<string, string> = new Map([
-  ["escape", "escape"],
-  ["esc", "escape"],
-  ["enter", "enter"],
-  ["return", "enter"],
-  ["tab", "tab"],
-  ["space", "space"],
-  ["backspace", "backspace"],
-  ["delete", "delete"],
-  ["home", "home"],
-  ["end", "end"],
-  ["pageup", "pageUp"],
-  ["pagedown", "pageDown"],
-  ["up", "up"],
-  ["down", "down"],
-  ["left", "left"],
-  ["right", "right"],
-  ...Array.from(
-    { length: 12 },
-    (_, index) => [`f${index + 1}`, `f${index + 1}`] as const,
-  ),
-]);
 
 /** One character the user can see: a single grapheme that is not a control character. */
 const isPrintable = (text: string): boolean =>
@@ -1146,13 +1624,6 @@ export function resolveKeys(
   return { pending: [] };
 }
 
-interface KeyOptions {
-  /** pi-tui `parseKey`: a key id such as "ctrl+d" or "escape". */
-  parseKey?(data: string): string | undefined;
-  /** pi-tui `decodeKittyPrintable`: the character of a Kitty CSI-u sequence. */
-  decodePrintable?(data: string): string | undefined;
-}
-
 /** One chunk of terminal input as reader tokens; pasted text is one token per character. */
 export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
   if (data === "") return [];
@@ -1165,23 +1636,6 @@ export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
   return chars.every(isPrintable)
     ? chars.map((ch) => (ch === " " ? "space" : ch))
     : [];
-}
-
-interface Config {
-  /** Key ids registered with Pi to open the reader; empty leaves only `/surf`. */
-  readonly open: readonly string[];
-  /**
-   * Key that leaves the prompt for the reader while the prompt editor is in vim
-   * NORMAL mode; null turns the prompt entry off.
-   */
-  readonly fromPrompt: string | null;
-  /** Whether Pi's `hideThinkingBlock` starts thinking folded. */
-  readonly thinkingHidden: boolean;
-  /** Rows kept above and below the cursor; vim's `scrolloff`. */
-  readonly scrolloff: number;
-  /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
-  readonly pad: number;
-  readonly keys: Keymap;
 }
 
 /**
@@ -1199,8 +1653,8 @@ export function readConfig(settings: unknown): Config {
   const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
   if (raw === undefined) {
     return {
-      open: [DEFAULT_OPEN],
-      fromPrompt: DEFAULT_FROM_PROMPT,
+      open: [...ENTRY_KEYS.open],
+      fromPrompt: ENTRY_KEYS.fromPrompt[0],
       thinkingHidden,
       scrolloff: DEFAULT_SCROLLOFF,
       pad,
@@ -1270,7 +1724,7 @@ function scrolloffSetting(value: unknown): number {
 
 /** `vimSurf.fromPrompt`: a key id, null to turn the prompt entry off. */
 function promptKey(value: unknown): string | null {
-  if (value === undefined) return DEFAULT_FROM_PROMPT;
+  if (value === undefined) return ENTRY_KEYS.fromPrompt[0];
   if (value === null || value === false) return null;
   const key = typeof value === "string" ? canonicalKeyId(value) : undefined;
   if (key === undefined) {
@@ -1282,7 +1736,7 @@ function promptKey(value: unknown): string | null {
 }
 
 function openKeys(value: unknown): readonly string[] {
-  if (value === undefined) return [DEFAULT_OPEN];
+  if (value === undefined) return [...ENTRY_KEYS.open];
   const list = Array.isArray(value) ? value : [value];
   return list.map((entry) => {
     const key = typeof entry === "string" ? canonicalKeyId(entry) : undefined;
@@ -1297,116 +1751,6 @@ function openKeys(value: unknown): readonly string[] {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-type Mode = "normal" | "search" | "visual" | "visual-line" | "visual-block";
-
-/** A `/` or `?` in progress: where it started, and the search it replaced. */
-interface SearchPrompt {
-  /** Cursor position the prompt opened at; cancelling returns there. */
-  readonly anchor: Pos;
-  /** The search before this prompt, put back when it is cancelled. */
-  readonly previous: {
-    readonly query: string | null;
-    readonly wholeWord: boolean;
-    readonly highlight: boolean;
-    readonly forward: boolean;
-  };
-}
-
-/** `y` waiting for the motion or the object it copies. */
-interface Operator {
-  /** Digits typed before the operator. */
-  readonly count: number;
-  /** The key that started it, so `yy` and `y.` can still be found as sequences. */
-  readonly key: string;
-  /** `i` or `a` typed: the object prefix, waiting for the object's key. */
-  readonly object: "i" | "a" | null;
-}
-
-/** A character motion waiting for its character, as `f` does. */
-interface CharWaiting {
-  readonly kind: CharMotion;
-  /** Occurrences to pass, already multiplied by the operator's count. */
-  readonly count: number;
-}
-
-type OpenTarget =
-  | { type: "open-url"; url: string }
-  | { type: "open-file"; path: string; line?: number };
-
-type Effect =
-  | { type: "close"; insert: boolean }
-  | { type: "copy"; text: string }
-  | { type: "notice"; text: string }
-  | { type: "fold"; mode: FoldMode }
-  | OpenTarget;
-
-interface State {
-  readonly lines: readonly string[];
-  /** Message index per row; a change between two rows marks a new message. */
-  readonly lineMeta: readonly number[];
-  /** Per message index: true when the user sent it. */
-  readonly userMessages: readonly boolean[];
-  readonly cursor: Pos;
-  /** Column a vertical motion aims for; null means the cursor column. */
-  readonly wantCol: number | null;
-  readonly top: number;
-  readonly height: number;
-  /** Rows kept above and below the cursor; vim's `scrolloff`. */
-  readonly scrolloff: number;
-  /** Columns of Pi's `outputPad` left out of `lines`; the chat still draws them. */
-  readonly pad: number;
-  /** Digits typed before a key, or null when none are waiting. */
-  readonly count: number | null;
-  readonly mode: Mode;
-  /** Other end of a visual selection. */
-  readonly anchor: Pos | null;
-  /** `i` or `a` typed in a selection, waiting for the object's key. */
-  readonly visualObject: "i" | "a" | null;
-  /** Keys held back while a longer key sequence is still possible. */
-  readonly pending: readonly string[];
-  /** `y` waiting for the motion or the object it copies; null outside one. */
-  readonly operator: Operator | null;
-  /** Keys held back while a longer motion after the operator is still possible. */
-  readonly operatorKeys: readonly string[];
-  readonly charWaiting: CharWaiting | null;
-  /** The last `f`/`F`/`t`/`T`, which `;` and `,` repeat. */
-  readonly charSearch: {
-    readonly kind: CharMotion;
-    readonly char: string;
-    /** Where the character was found, so a repeat skips it. */
-    readonly at: Pos;
-  } | null;
-  readonly searchInput: string;
-  /** The `/` or `?` in progress; null outside one. */
-  readonly prompt: SearchPrompt | null;
-  readonly searchQuery: string | null;
-  /** The query came from `*` / `#`, so it only matches whole words. */
-  readonly searchWholeWord: boolean;
-  /** Whether the query's matches are painted; `ctrl+l` turns that off. */
-  readonly searchHighlight: boolean;
-  readonly searchForward: boolean;
-  /** Mode `/` and `?` return to when they finish. */
-  readonly searchReturn: Mode;
-  readonly following: boolean;
-}
-
-interface HandleResult {
-  state: State;
-  effect?: Effect;
-}
-
-interface CreateOptions {
-  lineMeta?: readonly number[];
-  userMessages?: readonly boolean[];
-  height?: number;
-  /** Rows kept above and below the cursor; vim's `scrolloff`. */
-  scrolloff?: number;
-  /** Columns of Pi's `outputPad` left out of `lines`. */
-  pad?: number;
-  /** Open on the last row following live output (default true). */
-  follow?: boolean;
 }
 
 /**
@@ -1495,27 +1839,6 @@ function jumpTo(state: State, row: number): State {
  */
 export function setHeight(state: State, height: number): State {
   return scroll({ ...state, height: Math.max(1, Math.floor(height)) });
-}
-
-interface SliceRow {
-  row: number;
-  text: string;
-  /** The chat's own rendering of this row, when the view has it. */
-  styled?: string;
-  /** Column of the cursor on this row (UTF-16 offset). */
-  cursorCol?: number;
-  /** Selected columns, end exclusive. */
-  selection?: Range;
-  /** Occurrences of the current search query. */
-  matches: Range[];
-}
-
-interface Slice {
-  top: number;
-  total: number;
-  /** Columns of Pi's left padding that the rows' text leaves out. */
-  pad: number;
-  rows: SliceRow[];
 }
 
 /**
@@ -1613,80 +1936,6 @@ export function handleKey(
     state.count ?? 1,
   );
 }
-
-/** Motions an operator takes as its range; any other action drops the operator. */
-const MOTIONS: ReadonlySet<Action> = new Set<Action>([
-  "down",
-  "up",
-  "left",
-  "right",
-  "wordNext",
-  "wordPrev",
-  "wordEnd",
-  "bigWordNext",
-  "bigWordPrev",
-  "bigWordEnd",
-  "wordEndBack",
-  "bigWordEndBack",
-  "lineStart",
-  "lineEnd",
-  "paragraphNext",
-  "paragraphPrev",
-  "matchBracket",
-  "fileStart",
-  "fileEnd",
-  "messageNext",
-  "messagePrev",
-  "charNext",
-  "charPrev",
-  "tillNext",
-  "tillPrev",
-  "charRepeat",
-  "charRepeatBack",
-]);
-
-/** Motions that copy whole rows when an operator takes them. */
-const LINEWISE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
-  "down",
-  "up",
-  "fileStart",
-  "fileEnd",
-  "paragraphNext",
-  "paragraphPrev",
-  "messageNext",
-  "messagePrev",
-]);
-
-/** Motions that leave the character they land on out of the operator's range. */
-const EXCLUSIVE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
-  "left",
-  "right",
-  "lineStart",
-  "wordNext",
-  "bigWordNext",
-  "wordPrev",
-  "bigWordPrev",
-  "charPrev",
-  "tillPrev",
-]);
-
-/** Exclusive motions that look ahead: stuck, they still keep the cursor's character. */
-const FORWARD_MOTIONS: ReadonlySet<Action> = new Set<Action>([
-  "right",
-  "wordNext",
-  "bigWordNext",
-]);
-
-/** The character motions, by the action their keys run. */
-const CHAR_MOTIONS: ReadonlyMap<Action, CharMotion> = new Map<
-  Action,
-  CharMotion
->([
-  ["charNext", "f"],
-  ["charPrev", "F"],
-  ["tillNext", "t"],
-  ["tillPrev", "T"],
-]);
 
 /** `y`: hold the operator until its motion, object or second key arrives. */
 function startOperator(state: State, key: string): HandleResult {
@@ -1986,9 +2235,6 @@ function openSearch(state: State, forward: boolean): HandleResult {
   };
 }
 
-/** Digits up to 9999, as vim counts are. */
-const MAX_COUNT = 9999;
-
 /** Whether `token` is a digit of a count: `0` only extends one already typed. */
 function isCountDigit(token: string, count: number | null): boolean {
   if (!/^[0-9]$/.test(token)) return false;
@@ -2003,12 +2249,6 @@ function extendCount(count: number | null, digit: string): number {
 function repeatMotion(state: State, action: Action, count: number): State {
   const target = motionTarget(state, action, count);
   return target === null ? state : move(state, target.pos);
-}
-
-/** Where a motion ended, and whether its last step ran out of words to land on. */
-interface MotionTarget {
-  readonly pos: Pos & { want?: number };
-  readonly ranOut: boolean;
 }
 
 /**
@@ -2389,9 +2629,6 @@ function motion(
   return null;
 }
 
-/** Wider than any row, so `$` and `j` from `$` land on the last character. */
-const MAX_COL = Number.MAX_SAFE_INTEGER;
-
 /** ctrl+d / ctrl+u: move the viewport and the cursor by half a page. */
 function scrollHalf(state: State, direction: 1 | -1, times = 1): State {
   return scrollLines(state, direction, Math.floor(state.height / 2) * times);
@@ -2482,24 +2719,6 @@ function move(state: State, pos: Pos & { want?: number }): State {
   const tail = next.cursor.row === lastRow(next) && next.cursor.col === 0;
   return scroll({ ...next, following: tail });
 }
-
-interface Bounds {
-  /** Top-left end of the selection. */
-  start: Pos;
-  /** Bottom-right end of the selection. */
-  end: Pos;
-  linewise: boolean;
-  /** A rectangle between the two ends, not a run of characters. Its columns
-   * are character offsets, so a row of wide characters is selected narrower
-   * than the same rectangle over narrow ones. */
-  block: boolean;
-}
-
-const SELECT_MODES: Record<"select" | "selectLine" | "selectBlock", Mode> = {
-  select: "visual",
-  selectLine: "visual-line",
-  selectBlock: "visual-block",
-};
 
 /**
  * The key after `i` or `a` in a selection: the object it names becomes the
@@ -2841,23 +3060,6 @@ function scroll(state: State): State {
   return clampTop({ ...state, top });
 }
 
-interface ChatTranscript {
-  /** Text of each row, trimmed: motions, search and copies work on it. */
-  lines: string[];
-  /** Each row as the chat drew it, colors and all; the reader paints over it. */
-  styled: string[];
-  /** Message index per row; a change between two rows marks a new message. */
-  meta: number[];
-  /** Per message index: true when the user sent it. */
-  user: boolean[];
-  /** The block a fold key acts on for the row, when it belongs to one. */
-  block: unknown[];
-}
-
-interface ChatLike {
-  children: unknown[];
-}
-
 /** The text of a rendered line without escapes and without pi-tui's right padding. */
 export function plain(line: string): string {
   return stripTerminalSequences(line).trimEnd();
@@ -2907,9 +3109,6 @@ function isMessageBlock(child: unknown): boolean {
   return isUserMessage(child) || isFoldable(child);
 }
 
-/** Containers already seen to draw nothing but their children, by identity. */
-const stacked = new WeakSet<object>();
-
 /**
  * Whether `child` draws exactly its children's rows, which is how Pi's document,
  * header and chat containers work. A container that stacks its children always
@@ -2935,11 +3134,6 @@ function dedent(line: string, padding: number): string {
   let at = 0;
   while (at < padding && line[at] === " ") at++;
   return line.slice(at);
-}
-
-/** One axis of Pi's transcript scroll view, as far as the reader drives it. */
-interface ChatScroll {
-  scrollTo(top: number, options?: { disableFollow?: boolean }): void;
 }
 
 /** The scroll view the chat lives in; `getPrimaryScrollView` is private in Pi's typings. */
@@ -3017,24 +3211,6 @@ export function readChat(
   for (const child of chat.children) visit(child);
   return transcript;
 }
-/** What a fold key asks for. */
-type FoldMode = "open" | "toggle" | "close";
-
-const FOLD_MODES: Record<"openFold" | "toggleFold" | "closeFold", FoldMode> = {
-  openFold: "open",
-  toggleFold: "toggle",
-  closeFold: "close",
-};
-
-/** Status text a fold reports. */
-type FoldState =
-  | "Expanded block"
-  | "Collapsed block"
-  | "Thinking shown"
-  | "Thinking hidden";
-
-/** Assistant messages whose thinking this reader folded, with the state it set. */
-const thinkingFolds = new WeakMap<object, boolean>();
 
 /** Whether the reader hid the thinking of `block`, falling back to Pi's setting. */
 function thinkingHidden(block: object, fallback: boolean): boolean {
@@ -3078,30 +3254,6 @@ export function foldBlock(
   return null;
 }
 
-/**
- * How the reader colors a cursor cell, a selection and a search match. A paint
- * must keep the visible width of its text: the layouts count columns before
- * styling.
- */
-interface PaintStyle {
-  cursor(text: string): string;
-  selection(text: string): string;
-  match(text: string): string;
-  /** The match the cursor sits in, painted apart from the others. */
-  matchCurrent(text: string): string;
-  /** Faint text, for the match count beside the search query. */
-  dim(text: string): string;
-}
-
-/** Fallback colours when no theme is at hand: reverse video, underline. */
-export const DEFAULT_STYLE: PaintStyle = {
-  cursor: (text) => `\x1b[7m${text}\x1b[27m`,
-  selection: (text) => `\x1b[48;5;236m${text}\x1b[49m`,
-  match: (text) => `\x1b[4m${text}\x1b[24m`,
-  matchCurrent: (text) => `\x1b[1m\x1b[7m${text}\x1b[27m\x1b[22m`,
-  dim: (text) => `\x1b[2m${text}\x1b[22m`,
-};
-
 /** The reader's colours from Pi's theme, so a light theme keeps the selection readable. */
 /**
  * The reader's colours from Pi's theme. The search marks match Pi's own
@@ -3120,19 +3272,6 @@ function themed(theme: Theme): PaintStyle {
   };
 }
 
-/** pi-tui lays cards out counting a tab as 3 columns, so the reader draws it that way. */
-const TAB = "   ";
-
-/** Grapheme clusters: one cell per character the user sees, combining marks included. */
-const GRAPHEMES = new Intl.Segmenter();
-
-/** One grapheme of a row: what it draws, its source length in code units and its columns. */
-interface Cell {
-  text: string;
-  units: number;
-  width: number;
-}
-
 function cells(line: string): Cell[] {
   const out: Cell[] = [];
   for (const { segment } of GRAPHEMES.segment(line)) {
@@ -3141,8 +3280,6 @@ function cells(line: string): Cell[] {
   }
   return out;
 }
-
-type Kind = "plain" | "cursor" | "selection" | "match" | "matchCurrent";
 
 function within(
   range: Range | undefined,
@@ -3207,27 +3344,6 @@ function paintRow(row: SliceRow, width: number, style: PaintStyle): string {
   flush();
   return out + " ".repeat(Math.max(0, width - used));
 }
-
-/** ESC as a string, so the patterns below carry no control character in a literal. */
-const ESC = String.fromCharCode(27);
-
-/** Every attribute off; the chat's own colors are replayed after it. */
-const RESET = `${ESC}[0m`;
-
-/** CSI, OSC, APC/PM/SOS and the two-character escapes. */
-const ESCAPE = new RegExp(
-  `${ESC}(?:\\[[0-9;:?]*[ -/]*[@-~]|\\][^\\x07${ESC}]*(?:\\x07|${ESC}\\\\)|[PX^_][^${ESC}]*${ESC}\\\\|.)`,
-  "g",
-);
-
-const SGR = new RegExp(`^${ESC}\\[([0-9;:]*)m$`);
-
-const SGR_RESET = new RegExp(`^${ESC}\\[(0|)m$`);
-
-/** An escape sequence, or a grapheme of the plain text with its offset in it. */
-type Item =
-  | { esc: string }
-  | { text: string; units: number; offset: number; width: number };
 
 /** Split a rendered chat line into its escape sequences and its graphemes. */
 function items(line: string): Item[] {
@@ -3312,16 +3428,6 @@ function paintStyledRow(
   return out + " ".repeat(Math.max(0, width - used)) + RESET;
 }
 
-/** Rows the search box takes, the share of the width it wants, and its floor. */
-const SEARCH_BOX_ROWS = 3;
-
-const SEARCH_BOX_SHARE = 0.4;
-
-const SEARCH_BOX_MIN_WIDTH = 32;
-
-/** Columns and rows the box keeps clear of the chat's edges, as Pi's search does. */
-const SEARCH_BOX_MARGIN = 1;
-
 /**
  * Draw the search prompt in a box at the top-right corner, the way Pi's own
  * transcript search looks, rather than spending a row of the transcript on it.
@@ -3400,22 +3506,6 @@ export function paintRows(
   );
   while (rows.length < height) rows.push(" ".repeat(width));
   return rows;
-}
-
-interface Rect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-interface Region {
-  top: number;
-  left: number;
-  right: number;
-  bottom: number;
-  rows: number;
-  columns: number;
 }
 
 /** The whole terminal, when the chat's box cannot be read. */
@@ -3547,38 +3637,6 @@ export function applyMargin(
   options.maxHeight = region.rows;
   options.margin = margin;
   return true;
-}
-
-interface SurfDeps {
-  /** Rows and columns of the region the overlay covers. */
-  rows(): number;
-  columns(): number;
-  /** Runs at the start of every frame: the entry re-measures the chat region there. */
-  beforeRender?(): void;
-  /** Pi's chat container, or undefined when its layout is unknown. */
-  chat(): ChatLike | undefined;
-  /** Rows kept above and below the cursor; vim's `scrolloff`. */
-  scrolloff: number;
-  /**
-   * Scroll the chat's own view to the reader's viewport. The reader paints the
-   * transcript itself, so without this the chat -- and anything reading its
-   * scroll view, such as the footer's ruler -- would report where it was before
-   * the reader opened.
-   */
-  sync(top: number, following: boolean): void;
-  /** Columns Pi pads every transcript row with. */
-  pad: number;
-  keymap: Keymap;
-  normalize(data: string): string[];
-  copy(text: string): Promise<void>;
-  open(target: OpenTarget): Promise<void>;
-  /** Fold the chat block the cursor is on, or null when it folds nothing. */
-  fold(block: unknown, mode: FoldMode): FoldState | null;
-  notify(text: string, level: "info" | "warning" | "error"): void;
-  requestRender(): void;
-  /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
-  close(insert: boolean): void;
-  style?: PaintStyle;
 }
 
 /** The overlay component: the reader state, the chat it reads and the effects it runs. */
@@ -3828,12 +3886,6 @@ function runEditor(tui: TUI, command: string, args: string[]): void {
   }
 }
 
-interface OpenDeps {
-  cwd: string;
-  home: string;
-  tui: TUI;
-}
-
 /**
  * Open a URL or a file from a `gx` / `gf` key; throws with a message the reader shows.
  *
@@ -3859,41 +3911,6 @@ async function openTarget(target: OpenTarget, deps: OpenDeps): Promise<void> {
   const app = opener(process.platform);
   await launch(app.command, [...app.args, path]);
 }
-
-/** Where a decorated prompt editor publishes its vim status. */
-const VIM_EDITOR = Symbol.for("pi-vim-editor");
-
-/** Marks an editor factory as already wrapped by this extension. */
-const OURS = Symbol.for("vim-surf.editor");
-
-interface VimStatus {
-  mode: string;
-  pending: string;
-}
-
-interface EditorLike {
-  handleInput(data: string): void;
-  render?(width: number): string[];
-  /** Pi's own `Ctrl-]` character jump waits for a character while this is set. */
-  jumpMode?: unknown;
-}
-
-interface EditorUi {
-  getEditorComponent?(): unknown;
-  setEditorComponent?(factory: unknown): void;
-}
-
-/** The prompt editor the wrapper below last built, when it built one. */
-let promptEditor: EditorLike | undefined;
-
-/** True while the reader covers the chat: the prompt then draws no cursor. */
-let surfing = false;
-
-/** pi-tui's zero-width APC markers: the hardware cursor and the fake cursor. */
-const PI_MARKER = new RegExp(
-  `${ESC}_pi:[^${String.fromCharCode(7)}]*${String.fromCharCode(7)}`,
-  "g",
-);
 
 /**
  * Hide the prompt's cursor while the reader is open, so only the transcript
@@ -4002,25 +4019,8 @@ export function installPromptEntry(
   setEditorComponent.call(ui, factory);
 }
 
-const KEY_OPTIONS: KeyOptions = {
-  parseKey,
-  decodePrintable: decodeKittyPrintable,
-};
-
 const readIfExists = (path: string): string | undefined =>
   existsSync(path) ? readFileSync(path, "utf8") : undefined;
-
-/** One open of the reader: Pi's overlay slot, the TUI it draws on, and its end. */
-interface OverlayMount {
-  readonly ctx: ExtensionContext;
-  readonly tui: TUI;
-  readonly theme: Theme;
-  /** Pi's overlay options, shrunk to the chat region in place every frame. */
-  readonly options: Record<string, unknown>;
-  /** Unsubscribers to run when the reader closes. */
-  readonly stops: Array<() => void>;
-  readonly done: (result: undefined) => void;
-}
 
 /** The reader across sessions: Pi's API, the settings, and the session to reopen on. */
 class Surf {
@@ -4125,13 +4125,13 @@ export default function vimSurf(pi: ExtensionAPI): void {
 
   for (const key of surf.config.open) {
     pi.registerShortcut(key as KeyId, {
-      description: DESCRIPTION,
+      description: "Read the conversation with vim keys",
       handler: (ctx) => surf.open(ctx),
     });
   }
 
-  pi.registerCommand(COMMAND, {
-    description: DESCRIPTION,
+  pi.registerCommand("surf", {
+    description: "Read the conversation with vim keys",
     handler: (_args, ctx) => surf.open(ctx),
   });
 }

@@ -19,11 +19,10 @@ import vimSurf, {
   codeBlockAt,
   compileKeys,
   createState,
-  DEFAULT_FROM_PROMPT,
   DEFAULT_KEYS,
-  DEFAULT_OPEN,
   DEFAULT_SCROLLOFF,
   DEFAULT_STYLE,
+  ENTRY_KEYS,
   enterInsert,
   entersReader,
   fileAt,
@@ -440,7 +439,7 @@ describe("vim-surf", () => {
   describe("config", () => {
     test("without vimSurf settings the defaults apply", () => {
       const config = readConfig({});
-      assert.deepEqual(config.open, [DEFAULT_OPEN]);
+      assert.deepEqual(config.open, [...ENTRY_KEYS.open]);
       assert.deepEqual(resolveKeys(config.keys, [], "j"), {
         action: "down",
         pending: [],
@@ -459,7 +458,7 @@ describe("vim-surf", () => {
     });
 
     test("fromPrompt defaults to the escape key id, takes a key id, or null to turn it off", () => {
-      assert.equal(readConfig({}).fromPrompt, DEFAULT_FROM_PROMPT);
+      assert.equal(readConfig({}).fromPrompt, ENTRY_KEYS.fromPrompt[0]);
       assert.equal(readConfig({ vimSurf: {} }).fromPrompt, "escape");
       assert.equal(
         readConfig({ vimSurf: { fromPrompt: "ctrl+e" } }).fromPrompt,
@@ -559,7 +558,7 @@ describe("vim-surf", () => {
           ? JSON.stringify({ vimSurf: { open: "alt+s" } })
           : undefined;
       assert.deepEqual(loadConfig("/agent", read).open, ["alt+s"]);
-      assert.deepEqual(loadConfig("/other", read).open, [DEFAULT_OPEN]);
+      assert.deepEqual(loadConfig("/other", read).open, [...ENTRY_KEYS.open]);
       assert.throws(
         () => loadConfig("/agent", () => "{ nope"),
         /settings\.json is not valid JSON/,
@@ -3294,7 +3293,7 @@ describe("vim-surf", () => {
           registerCommand: (name, options) => commands.set(name, options),
           on,
         });
-        assert.deepEqual([...shortcuts.keys()], [DEFAULT_OPEN]);
+        assert.deepEqual([...shortcuts.keys()], [...ENTRY_KEYS.open]);
         assert.equal(
           (listeners.get("session_start") ?? []).length,
           1,
