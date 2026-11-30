@@ -100,6 +100,9 @@ export const DEFAULT_OPEN = "ctrl+q";
 /** Key that enters the reader from the prompt's vim NORMAL mode by default. */
 export const DEFAULT_FROM_PROMPT = "escape";
 
+/** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
+export const DEFAULT_SCROLLOFF = 0;
+
 interface Pos {
   row: number;
   col: number;
@@ -1169,6 +1172,8 @@ interface Config {
   readonly fromPrompt: string | null;
   /** Whether Pi's `hideThinkingBlock` starts thinking folded. */
   readonly thinkingHidden: boolean;
+  /** Rows kept above and below the cursor; vim's `scrolloff`. */
+  readonly scrolloff: number;
   readonly keys: Keymap;
 }
 
@@ -1187,14 +1192,20 @@ export function readConfig(settings: unknown): Config {
       open: [DEFAULT_OPEN],
       fromPrompt: DEFAULT_FROM_PROMPT,
       thinkingHidden,
+      scrolloff: DEFAULT_SCROLLOFF,
       keys: compileKeys(),
     };
   }
   if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
   for (const name of Object.keys(raw)) {
-    if (name !== "open" && name !== "fromPrompt" && name !== "keys") {
+    if (
+      name !== "open" &&
+      name !== "fromPrompt" &&
+      name !== "scrolloff" &&
+      name !== "keys"
+    ) {
       throw new Error(
-        `${SETTINGS_KEY}.${name}: not a setting (open, fromPrompt, keys)`,
+        `${SETTINGS_KEY}.${name}: not a setting (open, fromPrompt, scrolloff, keys)`,
       );
     }
   }
@@ -1205,6 +1216,7 @@ export function readConfig(settings: unknown): Config {
     open: openKeys(raw.open),
     fromPrompt: promptKey(raw.fromPrompt),
     thinkingHidden,
+    scrolloff: scrolloffSetting(raw.scrolloff),
     keys: compileKeys(keys),
   };
 }
@@ -1231,6 +1243,17 @@ export function loadConfig(
     throw new Error(`${SETTINGS_FILE} is not valid JSON: ${reason}`);
   }
   return readConfig(settings);
+}
+
+/** `vimSurf.scrolloff`: rows kept above and below the cursor. */
+function scrolloffSetting(value: unknown): number {
+  if (value === undefined) return DEFAULT_SCROLLOFF;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Error(
+      `${SETTINGS_KEY}.scrolloff: ${JSON.stringify(value)} is not a whole number of rows`,
+    );
+  }
+  return value;
 }
 
 /** `vimSurf.fromPrompt`: a key id, null to turn the prompt entry off. */
@@ -1317,6 +1340,8 @@ interface State {
   readonly wantCol: number | null;
   readonly top: number;
   readonly height: number;
+  /** Rows kept above and below the cursor; vim's `scrolloff`. */
+  readonly scrolloff: number;
   /** Digits typed before a key, or null when none are waiting. */
   readonly count: number | null;
   readonly mode: Mode;
@@ -1357,6 +1382,8 @@ interface CreateOptions {
   lineMeta?: readonly number[];
   userMessages?: readonly boolean[];
   height?: number;
+  /** Rows kept above and below the cursor; vim's `scrolloff`. */
+  scrolloff?: number;
   /** Open on the last row following live output (default true). */
   follow?: boolean;
 }
@@ -1379,6 +1406,7 @@ export function createState(
     wantCol: null,
     top: 0,
     height: Math.max(1, options.height ?? 20),
+    scrolloff: Math.max(0, Math.floor(options.scrolloff ?? DEFAULT_SCROLLOFF)),
     count: null,
     mode: "normal",
     anchor: null,
@@ -2311,9 +2339,10 @@ function viewportTop(state: State, offset: number): State {
 }
 
 /**
- * Mouse wheel: scroll the viewport by `delta` rows (negative scrolls up). The
- * cursor stays where it is while it is visible and moves to the nearest visible
- * row otherwise; scrolling past the last row follows live output again.
+ * Mouse wheel and `ctrl+e`/`ctrl+y`: scroll the viewport by `delta` rows
+ * (negative scrolls up). The cursor stays where it is while `scrolloff` rows
+ * remain around it and moves to the nearest row that keeps them otherwise;
+ * scrolling past the last row follows live output again.
  */
 export function scrollBy(state: State, delta: number): State {
   if (delta === 0) return state;
@@ -2321,8 +2350,11 @@ export function scrollBy(state: State, delta: number): State {
   // Nothing moved: the buffer fits or is already at an end, so leave the cursor alone.
   if (top === state.top) return state;
   const atEnd = delta > 0 && top === maxTop(state);
-  const bottom = Math.min(top + state.height - 1, lastRow(state));
-  const row = atEnd ? lastRow(state) : clamp(state.cursor.row, top, bottom);
+  const keep = scrollMargin(state);
+  const bottom = Math.min(top + state.height - 1 - keep, lastRow(state));
+  const row = atEnd
+    ? lastRow(state)
+    : clamp(state.cursor.row, Math.min(top + keep, bottom), bottom);
   if (row === state.cursor.row) {
     return { ...state, top, following: row === lastRow(state) };
   }
@@ -2671,12 +2703,20 @@ function clampTop(state: State): State {
   return { ...state, top: clamp(state.top, 0, maxTop(state)) };
 }
 
-/** Scroll the viewport just enough to keep the cursor visible. */
+/**
+ * The rows `scrolloff` can keep clear: vim halves a margin that does not fit, so
+ * a huge setting centres the cursor instead of fighting itself.
+ */
+const scrollMargin = (state: Pick<State, "scrolloff" | "height">): number =>
+  Math.min(state.scrolloff, Math.floor((state.height - 1) / 2));
+
+/** Scroll the viewport just enough to keep `scrolloff` rows around the cursor. */
 function scroll(state: State): State {
+  const keep = scrollMargin(state);
   let top = state.top;
-  if (state.cursor.row < top) top = state.cursor.row;
-  if (state.cursor.row >= top + state.height)
-    top = state.cursor.row - state.height + 1;
+  if (state.cursor.row - keep < top) top = state.cursor.row - keep;
+  if (state.cursor.row + keep >= top + state.height)
+    top = state.cursor.row + keep - state.height + 1;
   return clampTop({ ...state, top });
 }
 
@@ -3356,6 +3396,8 @@ interface SurfDeps {
   beforeRender?(): void;
   /** Pi's chat container, or undefined when its layout is unknown. */
   chat(): ChatLike | undefined;
+  /** Rows kept above and below the cursor; vim's `scrolloff`. */
+  scrolloff: number;
   keymap: Keymap;
   normalize(data: string): string[];
   copy(text: string): Promise<void>;
@@ -3473,6 +3515,7 @@ export class SurfView implements Component {
           lineMeta: transcript?.meta,
           userMessages: transcript?.user,
           height,
+          scrolloff: this.deps.scrolloff,
         });
     // A toggled block keeps the cursor on its first row, wherever it moved.
     if (this.keep !== null) {
@@ -3790,6 +3833,7 @@ export default function vimSurf(pi: ExtensionAPI): void {
               if (applyMargin(overlayOptions, region)) tui.requestRender();
             },
             chat: () => findChat(tui),
+            scrolloff: config.scrolloff,
             keymap: config.keys,
             normalize: (data) => normalizeKey(data, KEY_OPTIONS),
             copy: (text) => copyToClipboard(text),

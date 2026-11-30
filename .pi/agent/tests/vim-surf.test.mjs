@@ -22,6 +22,7 @@ import vimSurf, {
   DEFAULT_FROM_PROMPT,
   DEFAULT_KEYS,
   DEFAULT_OPEN,
+  DEFAULT_SCROLLOFF,
   DEFAULT_STYLE,
   enterInsert,
   entersReader,
@@ -477,6 +478,19 @@ describe("vim-surf", () => {
       );
     });
 
+    test("scrolloff is a whole number of rows, zero unless it is set", () => {
+      assert.equal(readConfig({}).scrolloff, DEFAULT_SCROLLOFF);
+      assert.equal(readConfig({ vimSurf: {} }).scrolloff, 0);
+      assert.equal(readConfig({ vimSurf: { scrolloff: 3 } }).scrolloff, 3);
+      for (const bad of [-1, 1.5, "3", null]) {
+        assert.throws(
+          () => readConfig({ vimSurf: { scrolloff: bad } }),
+          /vimSurf\.scrolloff/,
+          JSON.stringify(bad),
+        );
+      }
+    });
+
     test("thinking starts folded only when Pi's setting says so", () => {
       assert.equal(readConfig({}).thinkingHidden, false);
       assert.equal(
@@ -675,6 +689,61 @@ describe("vim-surf", () => {
       const bottom = run(top, "fileEnd");
       assert.deepEqual(bottom.cursor, { row: 4, col: 0 });
       assert.equal(bottom.following, true);
+    });
+
+    test("scrolloff keeps rows above and below the cursor", () => {
+      const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
+      const start = createState(buffer, {
+        height: 10,
+        follow: false,
+        scrolloff: 3,
+      });
+      assert.equal(start.scrolloff, 3);
+      assert.equal(
+        runAction(start, "down", 6).state.top,
+        0,
+        "six rows down still leaves three below",
+      );
+      const seventh = runAction(start, "down", 7).state;
+      assert.deepEqual([seventh.cursor.row, seventh.top], [7, 1]);
+      const far = runAction(start, "down", 27).state;
+      assert.deepEqual([far.cursor.row, far.top], [27, 21]);
+      const back = runAction(far, "up", 20).state;
+      assert.deepEqual([back.cursor.row, back.top], [7, 4]);
+      assert.equal(
+        runAction(back, "up", 6).state.top,
+        0,
+        "the margin gives way at the start",
+      );
+      const end = runAction(start, "fileEnd").state;
+      assert.deepEqual(
+        [end.cursor.row, end.top],
+        [39, 30],
+        "and at the end of the buffer",
+      );
+    });
+
+    test("a scrolloff larger than the viewport centres the cursor", () => {
+      const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
+      const tiny = createState(buffer, {
+        height: 5,
+        follow: false,
+        scrolloff: 999,
+      });
+      const state = runAction(tiny, "down", 8).state;
+      assert.deepEqual([state.cursor.row, state.top], [8, 6]);
+    });
+
+    test("a wheel scroll keeps scrolloff around the cursor", () => {
+      const state = createState(numbered(30), {
+        height: 10,
+        follow: false,
+        scrolloff: 2,
+      });
+      const scrolled = scrollBy(state, 1);
+      assert.deepEqual([scrolled.cursor.row, scrolled.top], [3, 1]);
+      const end = scrollBy(scrolled, 40);
+      assert.equal(end.cursor.row, 29, "the end of the buffer wins");
     });
 
     test("halfDown and halfUp move by half a page", () => {
@@ -2397,6 +2466,7 @@ describe("vim-surf", () => {
       const view = new SurfView({
         rows: () => 4,
         columns: () => 20,
+        scrolloff: 0,
         chat: () => chat,
         keymap,
         normalize: (data) => normalizeKey(data, KEY_OPTIONS),
@@ -2633,6 +2703,21 @@ describe("vim-surf", () => {
       assert.match(box(), /1\/3/, "stepping past the last match wraps");
       view.handleInput("\x14");
       assert.match(box(), /3\/3/, "ctrl+t steps it back");
+    });
+
+    test("the reader keeps the configured scrolloff", () => {
+      const buffer = Array.from({ length: 30 }, (_, index) => `row ${index}`);
+      const { view } = mount(buffer, { rows: () => 10, scrolloff: 3 });
+      view.perform("fileStart");
+      for (let step = 0; step < 7; step++) view.perform("down");
+      const rows = text(view.render(20));
+      assert.match(rows[0], /^row 1/, "the viewport started scrolling");
+      assert.match(
+        rows.join("\n"),
+        /\[r\]ow 7/,
+        "three rows stay below the cursor",
+      );
+      assert.equal(rows.length, 10, "the viewport is full");
     });
 
     test("the wheel scrolls the reader and the next frame shows the new top", () => {
