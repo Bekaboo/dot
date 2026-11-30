@@ -231,6 +231,8 @@ export const DEFAULT_KEYS = {
   searchBack: ["?"],
   searchNext: ["n"],
   searchPrev: ["N"],
+  searchPreviewNext: ["ctrl+g"],
+  searchPreviewPrev: ["ctrl+t"],
   searchWord: ["*"],
   searchWordBack: ["#"],
   clearSearch: ["ctrl+l"],
@@ -277,9 +279,18 @@ interface Keymap {
   readonly prefixes: ReadonlySet<string>;
   /** Single-key sequences: `y` starts its operator without waiting for `yy`. */
   readonly single: ReadonlyMap<string, Action>;
+  /** Keys the search prompt runs itself, before its editing keys see them. */
+  readonly promptControls: ReadonlyMap<string, PromptControl>;
   /** The search prompt's editing keys, from Pi's editor bindings rather than `vimSurf.keys`. */
   readonly promptEdits: ReadonlyMap<string, PromptEdit>;
 }
+
+/** What the prompt itself does with a key: vim's command-line keys. */
+type PromptControl =
+  | "abort"
+  | "finish"
+  | "searchPreviewNext"
+  | "searchPreviewPrev";
 
 /** A readline edit the search prompt performs, named by what it does, not by a key. */
 type PromptEdit =
@@ -317,21 +328,49 @@ const PROMPT_EDIT_ACTIONS: ReadonlyArray<readonly [PromptEdit, Keybinding]> = [
   ["wordRight", "tui.editor.cursorWordRight"],
 ];
 
-/**
- * The prompt's editing keys as tokens, so a remapped `tui.editor.*` binding
- * reaches the search bar the way it reaches Pi's own inputs.
- */
-function compilePromptEdits(
+/** The tokens Pi's keybindings give `action`, in the reader's spelling. */
+function piKeys(
   keybindings: KeybindingsManager,
-): ReadonlyMap<string, PromptEdit> {
-  const edits = new Map<string, PromptEdit>();
-  for (const [edit, action] of PROMPT_EDIT_ACTIONS) {
-    for (const key of keybindings.getKeys(action)) {
-      const token = canonicalKeyId(key);
-      if (token !== undefined && !edits.has(token)) edits.set(token, edit);
+  action: Keybinding,
+): readonly string[] {
+  const tokens: string[] = [];
+  for (const key of keybindings.getKeys(action)) {
+    const token = canonicalKeyId(key);
+    if (token !== undefined) tokens.push(token);
+  }
+  return tokens;
+}
+
+/**
+ * The prompt's keys: Pi's cancel and submit, then the reader's preview steps,
+ * then Pi's editing keys. They are claimed in that order, as Pi's own input
+ * tries them, so a key two of them name does the first. A preview step needs a
+ * single key: a sequence would be typed into the query one key at a time.
+ */
+function compilePromptKeys(
+  single: ReadonlyMap<string, Action>,
+  keybindings: KeybindingsManager,
+): Pick<Keymap, "promptControls" | "promptEdits"> {
+  const controls = new Map<string, PromptControl>();
+  const claim = (tokens: readonly string[], control: PromptControl): void => {
+    for (const token of tokens) {
+      if (!controls.has(token)) controls.set(token, control);
+    }
+  };
+  claim(piKeys(keybindings, "tui.select.cancel"), "abort");
+  claim(piKeys(keybindings, "tui.input.submit"), "finish");
+  for (const [token, action] of single) {
+    if (action === "searchPreviewNext" || action === "searchPreviewPrev") {
+      claim([token], action);
     }
   }
-  return edits;
+  const edits = new Map<string, PromptEdit>();
+  for (const [edit, action] of PROMPT_EDIT_ACTIONS) {
+    for (const token of piKeys(keybindings, action)) {
+      if (!controls.has(token) && !edits.has(token)) edits.set(token, edit);
+    }
+  }
+  return { promptControls: controls, promptEdits: edits };
 }
 
 interface Resolution {
@@ -1729,8 +1768,8 @@ export function parseKeySpec(spec: string): readonly string[] | undefined {
  * Compile `vimSurf.keys` over the defaults.
  *
  * @param overrides - The `vimSurf.keys` object; each entry replaces that action's keys.
- * @param keybindings - Pi's keybindings, which the search prompt edits by;
- *   defaults to the bindings Pi installed for this session.
+ * @param keybindings - Pi's keybindings, which the search prompt edits, submits
+ *   and aborts by; defaults to the bindings Pi installed for this session.
  * @throws Error naming the offending property: unknown action, invalid key, or
  *   two actions on one sequence.
  */
@@ -1779,7 +1818,7 @@ export function compileKeys(
     actions: sequences,
     prefixes,
     single,
-    promptEdits: compilePromptEdits(keybindings),
+    ...compilePromptKeys(single, keybindings),
   };
 }
 
@@ -3041,27 +3080,30 @@ function yankSelection(state: State, asLines?: boolean): HandleResult {
   return { state: move(done, cursor), effect: { type: "copy", text } };
 }
 
-/** A key the prompt runs itself, such as Escape; every other key edits or types. */
-type PromptControl = (state: State, prompt: SearchPrompt) => HandleResult;
-
-/**
- * Vim's own prompt keys, keyed by token: Escape aborts, Enter keeps the query,
- * ctrl+g and ctrl+t step the preview. They are prompt controls, not actions, so
- * `vimSurf.keys` does not reach them; the editing keys come from Pi instead.
- */
-const PROMPT_CONTROLS: ReadonlyMap<string, PromptControl> = new Map([
-  ["escape", (state, prompt) => ({ state: cancelPrompt(state, prompt) })],
-  ["enter", finishPrompt],
-  ["ctrl+g", (state) => stepMatch(state, true)],
-  ["ctrl+t", (state) => stepMatch(state, false)],
-]);
+/** Run one of vim's prompt keys: abort, finish, or step the preview a match. */
+function runPromptControl(
+  control: PromptControl,
+  state: State,
+  prompt: SearchPrompt,
+): HandleResult {
+  switch (control) {
+    case "abort":
+      return { state: cancelPrompt(state, prompt) };
+    case "finish":
+      return finishPrompt(state, prompt);
+    case "searchPreviewNext":
+      return stepMatch(state, true);
+    case "searchPreviewPrev":
+      return stepMatch(state, false);
+  }
+}
 
 /**
  * Type into the search prompt. The query applies as it is typed, the way vim's
  * `incsearch` does, so matches light up and the cursor moves to the first one;
- * Enter keeps what the cursor reached and Esc puts the cursor and the search it
- * replaced back. Every other key edits the query with Pi's own input keys, or
- * types its character.
+ * the key Pi submits input with keeps what the cursor reached, and Pi's cancel
+ * key puts the cursor and the search it replaced back. Every other key steps
+ * the preview, edits the query with Pi's input keys, or types its character.
  */
 function handleSearchKey(
   state: State,
@@ -3070,8 +3112,8 @@ function handleSearchKey(
 ): HandleResult {
   const prompt = state.prompt;
   if (prompt === null) return { state: closePrompt(state) };
-  const control = PROMPT_CONTROLS.get(token);
-  if (control !== undefined) return control(state, prompt);
+  const control = keymap.promptControls.get(token);
+  if (control !== undefined) return runPromptControl(control, state, prompt);
   const edit = keymap.promptEdits.get(token);
   // Vim aborts the prompt when backspace runs off its start.
   if (edit === "deleteCharBackward" && state.searchInput === "") {
@@ -4714,7 +4756,7 @@ class Surf {
       lastCursor: () => this.lastCursor(),
       keymap: {
         ...this.config.keys,
-        promptEdits: compilePromptEdits(keybindings),
+        ...compilePromptKeys(this.config.keys.single, keybindings),
       },
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: (text) => copyToClipboard(text),

@@ -945,6 +945,7 @@ describe("vim-surf", () => {
       const found = handleKey(
         find(run(open(5), "fileStart"), "nothing"),
         "enter",
+        keymap,
       );
       assert.deepEqual(found.effect, {
         type: "notice",
