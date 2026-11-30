@@ -2666,7 +2666,7 @@ describe("vim-surf", () => {
       assert.deepEqual(notices, [["No code block", "warning"]]);
     });
 
-    test("folding keeps the cursor on the folded block's first row", () => {
+    test("folding keeps the cursor where it was in the block", () => {
       const target = {
         expanded: false,
         setExpanded(next) {
@@ -2685,8 +2685,57 @@ describe("vim-surf", () => {
       assert.deepEqual(notices, [["Expanded block", "info"]]);
       assert.match(
         text(rows).join("\n"),
+        /\[b\]2/,
+        "the cursor keeps its row inside the block",
+      );
+      view.perform("toggleFold");
+      assert.match(
+        text(view.render(20)).join("\n"),
+        /\[b\]2/,
+        "and keeps it when the block folds back",
+      );
+    });
+
+    test("a collapse that swallows the cursor's row leaves it in the block", () => {
+      const target = {
+        expanded: true,
+        setExpanded(next) {
+          target.expanded = next;
+        },
+        render: () => (target.expanded ? ["b1", "b2", "b3", "b4"] : ["b1"]),
+      };
+      const { view } = mount([block(["a1"]), target], {
+        fold: (folded, mode) => foldBlock(folded, mode, false),
+      });
+      view.render(20);
+      view.perform("fileStart");
+      for (let step = 0; step < 3; step++) view.perform("down");
+      assert.match(text(view.render(20)).join("\n"), /\[b\]3/);
+      view.perform("closeFold");
+      assert.match(
+        text(view.render(20)).join("\n"),
         /\[b\]1/,
-        "the cursor sits on the block's first row",
+        "the cursor stops on the last row the block still draws",
+      );
+    });
+
+    test("folding keeps the cursor's column", () => {
+      const target = {
+        expanded: false,
+        setExpanded(next) {
+          target.expanded = next;
+        },
+        render: () => (target.expanded ? ["bbbb cccc", "dddd"] : ["bbbb cccc"]),
+      };
+      const { view } = mount([block(["aa"]), target], {
+        fold: (folded, mode) => foldBlock(folded, mode, false),
+      });
+      view.perform("lineEnd");
+      view.perform("toggleFold");
+      assert.match(
+        text(view.render(20)).join("\n"),
+        /bbbb ccc\[c\]/,
+        "the cursor keeps its column on the row it kept",
       );
     });
 
@@ -2728,8 +2777,8 @@ describe("vim-surf", () => {
           .render(20)
           .map((row) => plain(row))
           .join("\n"),
-        /\[b\]1/,
-        "the cursor sits on the folded block's first row",
+        /\[b\]2/,
+        "the cursor stays on the row it was on",
       );
     });
 

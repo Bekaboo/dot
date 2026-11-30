@@ -3468,8 +3468,12 @@ export class SurfView implements Component {
   private block: readonly unknown[] = [];
   /** The chat's own rendering per transcript row, from the last read. */
   private styled: readonly string[] = [];
-  /** Block whose first row the cursor returns to after the next read. */
-  private keep: { readonly block: unknown } | null = null;
+  /** Where in its block the cursor sits, to put it back after the next read. */
+  private keep: {
+    readonly block: unknown;
+    readonly offset: number;
+    readonly col: number;
+  } | null = null;
   private readonly deps: SurfDeps;
   private readonly style: PaintStyle;
 
@@ -3565,11 +3569,16 @@ export class SurfView implements Component {
           scrolloff: this.deps.scrolloff,
           pad: this.deps.pad,
         });
-    // A toggled block keeps the cursor on its first row, wherever it moved.
+    // A toggled block keeps the cursor where it was in that block, as far as the
+    // block still reaches: folding a row under the cursor does not move it.
     if (this.keep !== null) {
-      const row = this.block.indexOf(this.keep.block);
+      const { block, offset, col } = this.keep;
       this.keep = null;
-      if (row >= 0) next = jumpTo(next, row);
+      const start = this.block.indexOf(block);
+      if (start >= 0) {
+        const row = start + Math.min(offset, this.blockLength(start) - 1);
+        next = move(next, { row, col: clampCol(next, row, col) });
+      }
     }
     return setHeight(next, height);
   }
@@ -3608,12 +3617,26 @@ export class SurfView implements Component {
 
   /** `za`, `zo` and `zc`: fold the thinking or tool output the cursor is in. */
   private fold(mode: FoldMode): void {
-    const block = this.block[this.state.cursor.row];
+    const row = this.state.cursor.row;
+    const block = this.block[row];
     const result = this.deps.fold(block, mode);
     if (result === null) return;
-    this.keep = { block };
+    const start = this.block.indexOf(block);
+    this.keep = {
+      block,
+      offset: start >= 0 ? row - start : 0,
+      col: this.state.cursor.col,
+    };
     this.deps.notify(result, "info");
     this.deps.requestRender();
+  }
+
+  /** How many rows the block starting at `start` covers in the last read. */
+  private blockLength(start: number): number {
+    const block = this.block[start];
+    let end = start;
+    while (end + 1 < this.block.length && this.block[end + 1] === block) end++;
+    return end - start + 1;
   }
 
   private fail(prefix: string, error: unknown): void {
