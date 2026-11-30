@@ -230,8 +230,8 @@ export const DEFAULT_KEYS = {
   paragraphPrev: ["{"],
   matchBracket: ["%"],
   percentJump: [],
-  messageNext: ["]]"],
-  messagePrev: ["[["],
+  userMessageNext: ["]]"],
+  userMessagePrev: ["[["],
   searchForward: ["/"],
   searchBackward: ["?"],
   searchNext: ["n"],
@@ -613,8 +613,8 @@ const MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "matchBracket",
   "fileStart",
   "fileEnd",
-  "messageNext",
-  "messagePrev",
+  "userMessageNext",
+  "userMessagePrev",
   "charNext",
   "charPrev",
   "tillNext",
@@ -631,8 +631,8 @@ const LINEWISE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "fileEnd",
   "paragraphNext",
   "paragraphPrev",
-  "messageNext",
-  "messagePrev",
+  "userMessageNext",
+  "userMessagePrev",
 ]);
 
 /** Motions that leave the character they land on out of the operator's range. */
@@ -2467,7 +2467,7 @@ function linewiseRows(
       return [from, Math.max(from, isBlankRow(lines, to) ? to - 1 : to)];
     case "paragraphPrev":
       return [isBlankRow(lines, to) ? Math.min(to + 1, from) : to, from];
-    case "messageNext":
+    case "userMessageNext":
       return [from, Math.max(from, to - 1)];
     default:
       break;
@@ -2644,9 +2644,9 @@ function counted(
       return { state: scrollBy(state, count) };
     case "scrollUp":
       return { state: scrollBy(state, -count) };
-    case "messageNext":
-    case "messagePrev": {
-      const forward = action === "messageNext";
+    case "userMessageNext":
+    case "userMessagePrev": {
+      const forward = action === "userMessageNext";
       let next = state;
       for (let step = 0; step < count; step++) {
         next = move(next, messageStart(next, forward));
@@ -2778,9 +2778,9 @@ export function runAction(
       return { state: viewportTop(state, Math.floor(state.height / 2)) };
     case "bottomLine":
       return { state: viewportTop(state, state.height - 1) };
-    case "messageNext":
+    case "userMessageNext":
       return { state: move(state, messageStart(state, true)) };
-    case "messagePrev":
+    case "userMessagePrev":
       return { state: move(state, messageStart(state, false)) };
     case "searchForward":
     case "searchBackward":
@@ -2928,9 +2928,9 @@ function motion(
       const at = bracketAhead(lines, state.cursor);
       return at === null ? null : matchingBracket(lines, at);
     }
-    case "messageNext":
+    case "userMessageNext":
       return messageStart(state, true);
-    case "messagePrev":
+    case "userMessagePrev":
       return messageStart(state, false);
     case "fileEnd":
       return { row: lines.length - 1, col: 0 };

@@ -352,7 +352,7 @@ describe("vim-surf", () => {
       });
       assert.deepEqual(resolveKeys(keymap, [], "]"), { pending: ["]"] });
       assert.deepEqual(resolveKeys(keymap, ["]"], "]"), {
-        action: "messageNext",
+        action: "userMessageNext",
         pending: [],
       });
     });
@@ -842,20 +842,21 @@ describe("vim-surf", () => {
       assert.deepEqual(effects, [{ type: "copy", text: "row 0\nrow 1" }]);
     });
 
-    test("messageNext and messagePrev move between the messages the user sent", () => {
+    test("userMessageNext and userMessagePrev move between the messages the user sent", () => {
       const top = run(open(), "fileStart");
-      assert.deepEqual(run(top, "messageNext").cursor, { row: 3, col: 0 });
+      assert.deepEqual(run(top, "userMessageNext").cursor, { row: 3, col: 0 });
       assert.deepEqual(
-        run(top, "messageNext", "messageNext").cursor,
+        run(top, "userMessageNext", "userMessageNext").cursor,
         { row: 4, col: 0 },
         "past the last one: the end",
       );
       assert.deepEqual(
-        run(top, "messageNext", "messageNext", "messagePrev").cursor,
+        run(top, "userMessageNext", "userMessageNext", "userMessagePrev")
+          .cursor,
         { row: 3, col: 0 },
       );
       assert.deepEqual(
-        run(top, "messagePrev").cursor,
+        run(top, "userMessagePrev").cursor,
         { row: 0, col: 0 },
         "before the first one stays",
       );
@@ -2424,7 +2425,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("messageNext copies the rows up to the next message, messagePrev from the one before", () => {
+    test("userMessageNext copies the rows up to the next message, userMessagePrev from the one before", () => {
       const lines = ["msg one", "reply one", "msg two", "reply two"];
       const at = (row) =>
         reader(
