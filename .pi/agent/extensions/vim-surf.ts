@@ -2963,31 +2963,21 @@ function yankSelection(state: State, asLines?: boolean): HandleResult {
 }
 
 /**
- * Type into the search prompt. Enter runs the query, Esc leaves it and
- * backspace edits it; those three are prompt controls, not keymap actions.
- */
-/**
  * Type into the search prompt. The query applies as it is typed, the way vim's
  * `incsearch` does, so matches light up and the cursor moves to the first one;
  * Enter keeps what the cursor reached, Esc puts the cursor and the search it
- * replaced back.
+ * replaced back. Backspace on an empty query aborts the prompt the way vim does
+ * when its `backspace` option lets the cursor run off the start.
  */
 function handleSearchKey(state: State, token: string): HandleResult {
   const prompt = state.prompt;
   if (prompt === null) return { state: closePrompt(state) };
-  if (token === "escape") {
-    return {
-      state: move(
-        {
-          ...closePrompt(state),
-          searchQuery: prompt.previous.query,
-          searchWholeWord: prompt.previous.wholeWord,
-          searchHighlight: prompt.previous.highlight,
-          searchForward: prompt.previous.forward,
-        },
-        prompt.anchor,
-      ),
-    };
+  if (token === "escape") return { state: cancelPrompt(state, prompt) };
+  if (
+    (token === "backspace" || token === "ctrl+h") &&
+    state.searchInput === ""
+  ) {
+    return { state: cancelPrompt(state, prompt) };
   }
   if (token === "enter") return finishPrompt(state, prompt);
   // Vim's prompt steps the preview without touching the pattern: ctrl+g to the
@@ -3194,6 +3184,20 @@ function finishPrompt(state: State, prompt: SearchPrompt): HandleResult {
         effect: patternNotFound(state.searchInput),
       }
     : { state: closePrompt(state) };
+}
+
+/** Abort the prompt: close the box and put the cursor and the search it replaced back. */
+function cancelPrompt(state: State, prompt: SearchPrompt): State {
+  return move(
+    {
+      ...closePrompt(state),
+      searchQuery: prompt.previous.query,
+      searchWholeWord: prompt.previous.wholeWord,
+      searchHighlight: prompt.previous.highlight,
+      searchForward: prompt.previous.forward,
+    },
+    prompt.anchor,
+  );
 }
 
 /** Leave the prompt, keeping the query it applied and closing the box. */

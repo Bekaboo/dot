@@ -1407,6 +1407,28 @@ describe("vim-surf", () => {
       assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
     });
 
+    test("backspace on an empty prompt cancels it the way vim does", () => {
+      const starred = runAction(
+        createState(["cat concatenate cat"], { height: 2, follow: false }),
+        "searchWord",
+      ).state;
+      const opened = run(starred, "search");
+      assert.equal(opened.searchInput, "");
+      for (const key of ["backspace", "ctrl+h"]) {
+        const cancelled = handleKey(opened, key, keymap).state;
+        assert.equal(cancelled.mode, "normal");
+        assert.equal(cancelled.prompt, null);
+        assert.deepEqual(cancelled.cursor, starred.cursor);
+        assert.equal(cancelled.searchQuery, "cat");
+      }
+      const erased = handleKey(type(opened, "x"), "backspace", keymap).state;
+      const aborted = handleKey(erased, "backspace", keymap).state;
+      assert.equal(erased.searchInput, "", "one backspace only erases");
+      assert.equal(aborted.searchInput, "");
+      assert.equal(aborted.mode, "normal");
+      assert.deepEqual(aborted.cursor, starred.cursor);
+    });
+
     test("a query that matches nothing moves nothing and reports when finished", () => {
       const typed = type(
         run(
