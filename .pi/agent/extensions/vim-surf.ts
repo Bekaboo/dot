@@ -41,6 +41,8 @@
  *   - `yi"`/`ya"`, and the same with `'` and `` ` ``
  *   - `y` in visual mode copies the selected text
  *   - `Y` copies to the end of the row
+ *   - `y.` copies the code block under the cursor, else the chat block it is
+ *     in: a user message, a tool block, a thinking block or a response
  * - Search:
  *   - `/` and `?` with `n`/`N`
  *   - `alt+/`/`alt+?` the same, but only inside the selection
@@ -615,6 +617,8 @@ interface State {
    * another branch, where row numbers have moved.
    */
   readonly lineAnchors: readonly (string | null)[];
+  /** The visible part of its message each row came from; `y.` copies one as a block. */
+  readonly lineParts: readonly unknown[];
   readonly cursor: Pos;
   /** Column a vertical motion aims for; null means the cursor column. */
   readonly wantCol: number | null;
@@ -693,6 +697,8 @@ interface CreateOptions {
   userMessages?: readonly boolean[];
   /** Session entry id per row, which marks anchor to; empty without the chat. */
   lineAnchors?: readonly (string | null)[];
+  /** The visible part of its message each row came from, for `y.`. */
+  lineParts?: readonly unknown[];
   height?: number;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   scrolloff?: number;
@@ -842,6 +848,12 @@ interface ChatTranscript {
   user: boolean[];
   /** The block a fold key acts on for the row, when it belongs to one. */
   block: unknown[];
+  /**
+   * The visible part of its message each row came from, when the message stacks
+   * several: an assistant message draws its thinking apart from its answer, so
+   * `y.` copies one of them rather than both.
+   */
+  part: unknown[];
   /** Session entry id the row's message came from, per row; null when unnamed. */
   anchors: (string | null)[];
 }
@@ -863,6 +875,8 @@ interface BlockCache {
   readonly lines: readonly string[];
   /** Whether any row in the block has non-whitespace content. */
   readonly nonBlank: boolean;
+  /** The part of the block each row came from; empty when the block is one part. */
+  readonly parts: readonly unknown[];
 }
 
 /** Per-block plain-text cache, keyed by chat child identity so GC reclaims dropped messages. */
@@ -2248,6 +2262,7 @@ export function createState(
     lineMeta: [...(options.lineMeta ?? [])],
     userMessages: [...(options.userMessages ?? [])],
     lineAnchors: [...(options.lineAnchors ?? [])],
+    lineParts: [...(options.lineParts ?? [])],
     cursor: { row: 0, col: 0 },
     wantCol: null,
     top: 0,
@@ -2292,6 +2307,7 @@ export function setLines(
   lineMeta: readonly number[],
   userMessages: readonly boolean[],
   lineAnchors: readonly (string | null)[] = [],
+  lineParts: readonly unknown[] = [],
 ): State {
   const next: State = {
     ...state,
@@ -2299,6 +2315,7 @@ export function setLines(
     lineMeta: [...lineMeta],
     userMessages: [...userMessages],
     lineAnchors: [...lineAnchors],
+    lineParts: [...lineParts],
   };
   if (state.following) {
     return scroll({
@@ -2834,6 +2851,46 @@ function nothingToYank(state: State): HandleResult {
 }
 
 /**
+ * What `y.` copies: the fenced code block under the cursor, else the chat block
+ * it is in -- one user message, tool block, thinking block or response.
+ *
+ * @returns The block's text, or null when the block holds nothing at all.
+ */
+function blockText(state: State): string | null {
+  const code = codeBlockAt(state.lines, state.cursor.row);
+  if (code !== null) return code;
+  const range = blockRange(state);
+  return range === null
+    ? null
+    : state.lines.slice(range.start, range.end + 1).join("\n");
+}
+
+/**
+ * Rows of the chat block the cursor is in, blank rows at either end left out.
+ * Rows of one message are a block; an assistant message splits its thinking
+ * from its answer, which `lineParts` marks. Without chat metadata the block is
+ * the run of rows around the cursor, as `yip` takes a paragraph.
+ */
+function blockRange(state: State): Range | null {
+  const { lines, cursor, lineMeta, lineParts } = state;
+  const keyed = lineParts.length > 0 || lineMeta.length > 0;
+  const key = (row: number): unknown => lineParts[row] ?? lineMeta[row];
+  let start = cursor.row;
+  let end = cursor.row;
+  if (keyed) {
+    const own = key(cursor.row);
+    while (start > 0 && key(start - 1) === own) start--;
+    while (end + 1 < lines.length && key(end + 1) === own) end++;
+  } else if (!isBlankRow(lines, cursor.row)) {
+    while (start > 0 && !isBlankRow(lines, start - 1)) start--;
+    while (end + 1 < lines.length && !isBlankRow(lines, end + 1)) end++;
+  }
+  while (start <= end && isBlankRow(lines, start)) start++;
+  while (end >= start && isBlankRow(lines, end)) end--;
+  return start <= end ? { start, end } : null;
+}
+
+/**
  * Open the search prompt, remembering the mode to return to, the direction,
  * the rows it may match in, and the search it is about to replace.
  */
@@ -3062,10 +3119,10 @@ export function runAction(
     case "swapSides":
       return swapEnds(state, true);
     case "yankCode": {
-      const code = codeBlockAt(state.lines, state.cursor.row);
-      return code === null
-        ? { state, effect: { type: "notice", text: "No code block" } }
-        : { state, effect: { type: "copy", text: code } };
+      const text = blockText(state);
+      return text === null
+        ? nothingToYank(state)
+        : { state, effect: { type: "copy", text } };
     }
     case "openUrl": {
       const selection = selectedContent(state);
@@ -4284,6 +4341,42 @@ function sameRows(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
+ * The visible part of a message each rendered row came from, so `y.` can copy
+ * one of them. An assistant message stacks its thinking and its answer as
+ * separate children; every other block is one part of its own, so this is empty.
+ *
+ * @param rows - Rows the message itself rendered, which the parts must add up to.
+ * @returns One part per row, or an empty list when the parts do not line up.
+ */
+function readParts(child: object, width: number, rows: number): unknown[] {
+  if (foldKind(child) !== "thinking") return [];
+  const stack = (child as { children?: readonly unknown[] }).children;
+  const content = stack?.length === 1 ? stack[0] : undefined;
+  if (!isContainer(content)) return [];
+  const parts: Array<unknown | null> = [];
+  for (const part of content.children) {
+    if (!isComponent(part)) return [];
+    for (const row of part.render(width)) {
+      parts.push(plain(row).trim() === "" ? null : part);
+    }
+  }
+  if (parts.length !== rows) return [];
+  // A blank spacer belongs with the part before it, or with the first part
+  // after it when it opens the message, so `y.` on a blank row copies a block.
+  let before: unknown = null;
+  for (let at = 0; at < parts.length; at++) {
+    if (parts[at] === null) parts[at] = before;
+    else before = parts[at];
+  }
+  let after: unknown = null;
+  for (let at = parts.length - 1; at >= 0; at--) {
+    if (parts[at] === null) parts[at] = after;
+    else after = parts[at];
+  }
+  return parts;
+}
+
+/**
  * Plain, dedented lines for one rendered chat leaf, cached on the child object.
  *
  * `rows` is copied on miss so a component mutating its returned array in place
@@ -4317,6 +4410,7 @@ function readBlock(
     rows: [...rows],
     lines,
     nonBlank,
+    parts: readParts(child, width, rows.length),
   };
   blockCache.set(child, entry);
   return entry;
@@ -4339,6 +4433,7 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
   const styled = new Array<string>(total);
   const meta = new Array<number>(total);
   const block = new Array<unknown>(total);
+  const part = new Array<unknown>(total);
   const anchors = new Array<string | null>(total);
   const user: boolean[] = [];
   let message = -1;
@@ -4360,11 +4455,12 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
       lines[at] = cached.lines[index];
       meta[at] = message;
       block[at] = activeBlock;
+      part[at] = cached.parts[index] ?? message;
       anchors[at] = anchor;
       at++;
     }
   }
-  return { lines, styled, meta, user, block, anchors };
+  return { lines, styled, meta, user, block, part, anchors };
 }
 
 /**
@@ -4457,6 +4553,7 @@ export function readChat(
       meta: [],
       user: [],
       block: [],
+      part: [],
       anchors: [],
     }
   );
@@ -5160,6 +5257,7 @@ export class SurfView implements Component {
           transcript?.meta ?? [],
           transcript?.user ?? [],
           transcript?.anchors ?? [],
+          transcript?.part ?? [],
         )
       : this.open(lines, transcript, height);
     // A toggled block keeps the cursor where it was in that block, as far as the
@@ -5191,6 +5289,7 @@ export class SurfView implements Component {
       lineMeta: transcript?.meta,
       userMessages: transcript?.user,
       lineAnchors: transcript?.anchors,
+      lineParts: transcript?.part,
       height,
       scrolloff: this.deps.scrolloff,
       pad: this.deps.pad,

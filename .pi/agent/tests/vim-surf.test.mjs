@@ -2154,20 +2154,43 @@ describe("vim-surf", () => {
       );
     });
 
-    test("yankCode copies the code block under the cursor, or says there is none", () => {
+    test("yankCode copies the fenced code under the cursor, else the chat block it is in", () => {
       const buffer = ["```js", "let a = 1;", "```", "text"];
-      const state = createState(buffer, { height: 4, follow: false });
+      const state = createState(buffer, {
+        height: 4,
+        follow: false,
+        lineMeta: [0, 0, 0, 1],
+        userMessages: [true, false],
+      });
       assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
         type: "copy",
         text: "let a = 1;",
       });
       assert.deepEqual(
         runAction(run(state, "down", "down", "down"), "yankCode").effect,
-        {
-          type: "notice",
-          text: "No code block",
-        },
+        { type: "copy", text: "text" },
       );
+    });
+
+    test("yankCode leaves the blank rows around a block out", () => {
+      const state = createState(["", "answer", ""], {
+        height: 3,
+        follow: false,
+        lineMeta: [0, 0, 0],
+        userMessages: [false],
+      });
+      assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
+        type: "copy",
+        text: "answer",
+      });
+    });
+
+    test("yankCode says there is nothing to yank on a block of blank rows", () => {
+      const state = createState([""], { height: 1, follow: false });
+      assert.deepEqual(runAction(state, "yankCode").effect, {
+        type: "notice",
+        text: "Nothing to yank",
+      });
     });
 
     test("openUrl opens the URL under the cursor, and says when there is none", () => {
@@ -3765,6 +3788,36 @@ describe("vim-surf", () => {
       assert.deepEqual(copied, ["alp"]);
     });
 
+    test("yankCode copies one thinking block or one response of an assistant message", async () => {
+      const spacer = { render: () => [""] };
+      const assistant = {
+        setHideThinkingBlock() {},
+        children: [
+          {
+            render: () => [],
+            children: [
+              spacer,
+              { render: () => ["weighing it"] },
+              spacer,
+              { render: () => ["the answer", "and more"] },
+            ],
+          },
+        ],
+        render: () => ["", "weighing it", "", "the answer", "and more"],
+      };
+      const copied = [];
+      const { view } = mount([assistant], {
+        copy: async (text) => copied.push(text),
+      });
+      view.perform("yankCode");
+      view.perform("up");
+      view.perform("up");
+      view.perform("up");
+      view.perform("yankCode");
+      await tick();
+      assert.deepEqual(copied, ["the answer\nand more", "weighing it"]);
+    });
+
     test("a yank leaves Pi's left padding out of the copied text", async () => {
       const copied = [];
       const { view } = mount([" padded row"], {
@@ -3816,11 +3869,11 @@ describe("vim-surf", () => {
 
     test("an action with no target warns instead of doing nothing", () => {
       const notices = [];
-      const { view } = mount(["nothing here"], {
+      const { view } = mount([""], {
         notify: (text, level) => notices.push([text, level]),
       });
       view.perform("yankCode");
-      assert.deepEqual(notices, [["No code block", "warning"]]);
+      assert.deepEqual(notices, [["Nothing to yank", "warning"]]);
     });
 
     test("folding keeps the cursor where it was in the block", () => {
