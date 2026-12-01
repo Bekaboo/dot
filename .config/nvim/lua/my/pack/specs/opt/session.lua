@@ -14,6 +14,10 @@ return {
     },
     keys = {
       {
+        lhs = 'ZR',
+        opts = { desc = 'Restart nvim and restore current session' },
+      },
+      {
         lhs = '<Leader>w',
         opts = { desc = 'Load session (workspace) interactively' },
       },
@@ -39,6 +43,27 @@ return {
       vim.keymap.set('n', '<Leader>W', function()
         session.load()
       end, { desc = 'Load session (workspace) for cwd' })
+
+      -- Like the built-in `ZR`, but restart with `:Restart`, which saves the
+      -- session first so files opened after startup are kept. A `[count]`
+      -- still restarts without restoring the session, as `:Restart` has no
+      -- bang to express that.
+      vim.keymap.set('n', 'ZR', function()
+        local count = vim.v.count
+        if count >= 1 and count <= 8 then
+          vim.cmd.restart({
+            bang = true,
+            args = { '+qall' },
+          })
+        elseif count == 9 then
+          vim.cmd.restart({
+            bang = true,
+            args = { '+qall!' },
+          })
+        else
+          session.restart()
+        end
+      end, { desc = 'Restart nvim and restore current session' })
     end,
   },
 }
