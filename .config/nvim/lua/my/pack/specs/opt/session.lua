@@ -28,6 +28,7 @@ return {
     },
     postload = function()
       local session = require('my.plugin.session')
+
       session.setup({
         autoload = { enabled = false },
         autoremove = { enabled = false },
@@ -36,13 +37,19 @@ return {
         copy = { enabled = true },
       })
 
-      vim.keymap.set('n', '<Leader>w', function()
-        session.select()
-      end, { desc = 'Load session (workspace) interactively' })
+      vim.keymap.set(
+        'n',
+        '<Leader>w',
+        session.select,
+        { desc = 'Load session (workspace) interactively' }
+      )
 
-      vim.keymap.set('n', '<Leader>W', function()
-        session.load()
-      end, { desc = 'Load session (workspace) for cwd' })
+      vim.keymap.set(
+        'n',
+        '<Leader>W',
+        session.load,
+        { desc = 'Load session (workspace) for cwd' }
+      )
 
       -- Like the built-in `ZR`, but restart with `:Restart`, which saves the
       -- session first so files opened after startup are kept. A `[count]`
