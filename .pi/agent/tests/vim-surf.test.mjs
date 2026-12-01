@@ -3318,17 +3318,22 @@ describe("vim-surf", () => {
       );
     });
 
-    test("a missing or impossible box means the whole terminal", () => {
-      assert.equal(regionFromRect(undefined, terminal).rows, 24);
+    test("a missing or impossible box names no region", () => {
+      assert.equal(regionFromRect(undefined, terminal), undefined);
       assert.equal(
-        regionFromRect({ x: 70, y: 0, width: 40, height: 5 }, terminal).rows,
-        24,
+        regionFromRect({ x: 70, y: 0, width: 40, height: 5 }, terminal),
+        undefined,
         "a box that leaves the terminal",
       );
       assert.equal(
-        regionFromRect({ x: 0, y: 0, width: 0, height: 5 }, terminal).rows,
-        24,
+        regionFromRect({ x: 0, y: 0, width: 0, height: 5 }, terminal),
+        undefined,
         "an empty box",
+      );
+      assert.equal(
+        regionFromRect({ x: 0.5, y: 0, width: 4, height: 5 }, terminal),
+        undefined,
+        "a box that is not on the grid",
       );
     });
 
@@ -3397,10 +3402,44 @@ describe("vim-surf", () => {
         rows: 8,
         columns: 40,
       });
+    });
+
+    test("chatRegion names no region while Pi's layout does not place the chat", () => {
+      const scrollView = { id: "sv" };
+      const terminal = { rows: 20, columns: 60 };
       assert.equal(
-        chatRegion({ terminal: { rows: 20, columns: 60 } }).rows,
-        20,
-        "without a layout the whole terminal is used",
+        chatRegion({ terminal }),
+        undefined,
+        "no scroll view and no layout",
+      );
+      assert.equal(
+        chatRegion({ terminal, currentLayout: {} }),
+        undefined,
+        "a layout without the chat's box",
+      );
+      assert.equal(
+        chatRegion({
+          terminal,
+          getPrimaryScrollView: () => scrollView,
+          currentLayout: undefined,
+        }),
+        undefined,
+        "the scroll view, with no layout to place it in",
+      );
+      assert.equal(
+        chatRegion({
+          terminal,
+          getPrimaryScrollView: () => scrollView,
+          currentLayout: {
+            root: {
+              children: [
+                { rect: { x: 0, y: 0, width: 80, height: 8 }, scrollView },
+              ],
+            },
+          },
+        }),
+        undefined,
+        "a box from a layout the terminal has outgrown",
       );
     });
   });

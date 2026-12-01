@@ -4713,7 +4713,7 @@ export function paintRows(
   return rows;
 }
 
-/** The whole terminal, when the chat's box cannot be read. */
+/** The whole terminal. */
 function fullScreen(terminal: { rows: number; columns: number }): Region {
   return {
     top: 0,
@@ -4729,8 +4729,8 @@ const isInt = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value);
 
 /**
- * Margins and size of `rect` inside the terminal, or the full screen when the
- * rect is missing or implausible.
+ * Margins and size of `rect` inside the terminal; undefined when the rect is
+ * missing or implausible, so that its caller keeps the region it already had.
  *
  * @param rect - The chat's box in the terminal.
  * @param terminal - Terminal size.
@@ -4738,19 +4738,17 @@ const isInt = (value: unknown): value is number =>
 export function regionFromRect(
   rect: Rect | undefined,
   terminal: { rows: number; columns: number },
-): Region {
+): Region | undefined {
   if (
     rect === undefined ||
     ![rect.x, rect.y, rect.width, rect.height].every(isInt)
   ) {
-    return fullScreen(terminal);
+    return undefined;
   }
   const right = terminal.columns - rect.x - rect.width;
   const bottom = terminal.rows - rect.y - rect.height;
-  if (rect.x < 0 || rect.y < 0 || right < 0 || bottom < 0) {
-    return fullScreen(terminal);
-  }
-  if (rect.width < 1 || rect.height < 1) return fullScreen(terminal);
+  if (rect.x < 0 || rect.y < 0 || right < 0 || bottom < 0) return undefined;
+  if (rect.width < 1 || rect.height < 1) return undefined;
   return {
     top: rect.y,
     left: rect.x,
@@ -4792,27 +4790,22 @@ export function findScrollRect(
  *
  * Pi has no public API for this; the chat's ScrollView is reachable, and Pi's
  * last layout frame carries its rect.
+ *
+ * @returns The region the chat covers, or undefined while Pi's layout does not
+ *   place it, as for the frame after Pi restarts its TUI.
  */
-export function chatRegion(tui: unknown): Region {
+export function chatRegion(tui: unknown): Region | undefined {
+  const layout = (tui as { currentLayout?: { primaryScrollView?: unknown } })
+    .currentLayout;
+  const scrollView =
+    (tui as { getPrimaryScrollView?(): unknown }).getPrimaryScrollView?.() ??
+    layout?.primaryScrollView;
+  if (scrollView === undefined || scrollView === null) return undefined;
+  const rect = findScrollRect(layout, scrollView);
+  if (rect === undefined) return undefined;
   const terminal = (tui as { terminal: { rows: number; columns: number } })
     .terminal;
-  const full = (): Region => fullScreen(terminal);
-  try {
-    const scrollView =
-      (tui as { getPrimaryScrollView?(): unknown }).getPrimaryScrollView?.() ??
-      (tui as { currentLayout?: { primaryScrollView?: unknown } }).currentLayout
-        ?.primaryScrollView;
-    if (scrollView === undefined || scrollView === null) return full();
-    return regionFromRect(
-      findScrollRect(
-        (tui as { currentLayout?: unknown }).currentLayout,
-        scrollView,
-      ),
-      terminal,
-    );
-  } catch {
-    return full();
-  }
+  return regionFromRect(rect, terminal);
 }
 
 /** Write `region` into the overlay options in place; true when anything changed. */
@@ -4959,6 +4952,9 @@ export class SurfView implements Component {
   }
 
   render(width: number): string[] {
+    // Pi's region moves with the terminal and with its own layout, so it is
+    // re-measured before the frame reads the chat it frames.
+    this.deps.beforeRender?.();
     this.state = this.read(width, this.height(), this.state);
     const slice = visibleSlice(this.state);
     for (const row of slice.rows) row.styled = this.styled[row.row];
@@ -5041,8 +5037,9 @@ export class SurfView implements Component {
       const reused =
         snapshot !== null && snapshot === this.snapshot && this.keep === null;
       // Pi's TUI drops its layout while it restarts, as it does around an
-      // external editor: its chat is unknown for that one frame, so keep the
-      // transcript already read rather than replacing it with the placeholder.
+      // external editor: its chat is unknown until it draws again. Keep the
+      // transcript already read, and the snapshot behind it for the next read,
+      // rather than replacing both with the placeholder.
       const lost = snapshot === null && this.snapshot !== null;
       if (reused || lost)
         return current.height === height ? current : setHeight(current, height);
@@ -5713,13 +5710,17 @@ class Surf {
     stops.push(this.pi.on("message_end", () => tui.requestRender()));
     // Cover only the chat: the prompt, the status line and the side panels stay
     // on screen, exactly where Pi drew them.
-    let region = chatRegion(tui);
+    let region = chatRegion(tui) ?? fullScreen(tui.terminal);
     applyMargin(options, region);
     return new SurfView({
       rows: () => region.rows,
       columns: () => region.columns,
       beforeRender: () => {
-        region = chatRegion(tui);
+        // Pi's layout is unknown for the frame its TUI restarts in, as around
+        // an external editor; the chat's region is still the one measured last.
+        const measured = chatRegion(tui);
+        if (measured === undefined) return;
+        region = measured;
         if (applyMargin(options, region)) tui.requestRender();
       },
       chat: () => findChat(tui),
