@@ -188,6 +188,9 @@ const FENCE = /^\s*(```|~~~)/;
 
 const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/g;
 
+/** A URL that is a whole text, as a selection names one. */
+const WHOLE_URL = new RegExp(`^(?:${URL_PATTERN.source})$`);
+
 const TRAILING_PUNCTUATION = /[.,;:!?'"]$/;
 
 const CLOSING_BRACKETS: Record<string, string> = {
@@ -203,6 +206,16 @@ interface FileRef {
 }
 
 const FILE_PATH = /^[\w.\-~@+/]+$/;
+
+/** A path and the `:line` after it; a `:column` after that one is dropped, as editors ignore it. */
+const PATH_LINE = /^(.+?)(?::(\d+))?(?::\d+)?$/;
+const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
+
+/** `.`, `..` and the like, which name a directory rather than a file. */
+const DOT_PATH = /^\.+$/;
+const ANY_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
+const WORD_PREFIX = /^[`'"([<{]+/;
+const WORD_SUFFIX = /[`'"[\])>}.,;!?]+$/;
 
 /**
  * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
@@ -1871,6 +1884,21 @@ export function urlAt(line: string, col: number): string | null {
   return null;
 }
 
+/** `text` as a URL, the whole of it; null when it holds anything more. */
+function urlOf(text: string): string | null {
+  return WHOLE_URL.test(text) ? text : null;
+}
+
+/** A path with an optional `:line`; null for URLs and for text a path cannot hold. */
+function parseFileRef(text: string): FileRef | null {
+  if (ANY_URL.test(text)) return null;
+  const parts = PATH_LINE.exec(text);
+  if (parts === null) return null;
+  const path = parts[1];
+  if (!FILE_PATH.test(path) || DOT_PATH.test(path)) return null;
+  return parts[2] === undefined ? { path } : { path, line: Number(parts[2]) };
+}
+
 /** The file path (with an optional `:line`) under `col`; null for URLs, plain words and spaces. */
 export function fileAt(line: string, col: number): FileRef | null {
   if (col < 0 || col >= line.length || /\s/.test(line[col])) return null;
@@ -1878,17 +1906,14 @@ export function fileAt(line: string, col: number): FileRef | null {
   let end = col;
   while (start > 0 && !/\s/.test(line[start - 1])) start--;
   while (end < line.length && !/\s/.test(line[end])) end++;
-  const token = line
+  const word = line
     .slice(start, end)
-    .replace(/^[`'"([<{]+/, "")
-    .replace(/[`'"[\])>}.,;!?]+$/, "");
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token)) return null;
-  const parts = /^(.+?)(?::(\d+))?(?::\d+)?$/.exec(token);
-  if (parts === null) return null;
-  const path = parts[1];
-  const pathLike = path.includes("/") || /\.[A-Za-z0-9]+$/.test(path);
-  if (!FILE_PATH.test(path) || !pathLike || /^\.+$/.test(path)) return null;
-  return parts[2] === undefined ? { path } : { path, line: Number(parts[2]) };
+    .replace(WORD_PREFIX, "")
+    .replace(WORD_SUFFIX, "");
+  const ref = parseFileRef(word);
+  // A bare word is prose, not a path, unless it has a slash or a file extension.
+  if (ref === null) return null;
+  return ref.path.includes("/") || FILE_EXTENSION.test(ref.path) ? ref : null;
 }
 
 /** One character the user can see: a single grapheme that is not a control character. */
@@ -2984,10 +3009,20 @@ export function runAction(
         : { state, effect: { type: "copy", text: code } };
     }
     case "openUrl": {
-      const url = urlAt(state.lines[state.cursor.row] ?? "", state.cursor.col);
-      return url === null
-        ? { state, effect: { type: "notice", text: "No URL under cursor" } }
-        : { state, effect: { type: "open-url", url } };
+      const selection = selectedContent(state);
+      const url =
+        selection === null
+          ? urlAt(state.lines[state.cursor.row] ?? "", state.cursor.col)
+          : urlOf(selection);
+      if (url === null) {
+        const text =
+          selection === null ? "No URL under cursor" : "No URL in selection";
+        return { state, effect: { type: "notice", text } };
+      }
+      return {
+        state: selection === null ? state : leaveVisual(state),
+        effect: { type: "open-url", url },
+      };
     }
     case "openFold":
     case "toggleFold":
@@ -3002,14 +3037,20 @@ export function runAction(
         ? { state, effect: { type: "foldAll", mode: FOLD_ALL_MODES[action] } }
         : { state };
     case "openFile": {
-      const ref = fileAt(state.lines[state.cursor.row] ?? "", state.cursor.col);
+      const selection = selectedContent(state);
+      const ref =
+        selection === null
+          ? fileAt(state.lines[state.cursor.row] ?? "", state.cursor.col)
+          : parseFileRef(selection);
       if (ref === null) {
-        return {
-          state,
-          effect: { type: "notice", text: "No file under cursor" },
-        };
+        const text =
+          selection === null ? "No file under cursor" : "No file in selection";
+        return { state, effect: { type: "notice", text } };
       }
-      return { state, effect: { type: "open-file", ...ref } };
+      return {
+        state: selection === null ? state : leaveVisual(state),
+        effect: { type: "open-file", ...ref },
+      };
     }
     case "halfPageDown":
       return { state: scrollHalf(state, 1) };
@@ -3580,21 +3621,26 @@ function selectionBounds(state: State): Bounds | null {
   };
 }
 
+/** The selection's characters, joined by newlines, one run per row it covers. */
+function selectionText(state: State, bounds: Bounds): string {
+  return state.lines
+    .slice(bounds.start.row, bounds.end.row + 1)
+    .map((line, index) => {
+      const range = selectionOnRow(line, bounds.start.row + index, bounds);
+      return line.slice(range.start, range.end);
+    })
+    .join("\n");
+}
+
 /** `y`: copy the selection, drop it and put the cursor on its first character. */
 function yankSelection(state: State, asLines?: boolean): HandleResult {
   const bounds = selectionBounds(state);
   const done: State = leaveVisual(state);
   if (bounds === null) return { state: done };
   const wholeLines = asLines ?? bounds.linewise;
-  const rows = state.lines.slice(bounds.start.row, bounds.end.row + 1);
   const text = wholeLines
-    ? rows.join("\n")
-    : rows
-        .map((line, index) => {
-          const range = selectionOnRow(line, bounds.start.row + index, bounds);
-          return line.slice(range.start, range.end);
-        })
-        .join("\n");
+    ? state.lines.slice(bounds.start.row, bounds.end.row + 1).join("\n")
+    : selectionText(state, bounds);
   const cursor = wholeLines ? { row: bounds.start.row, col: 0 } : bounds.start;
   return { state: move(done, cursor), effect: { type: "copy", text } };
 }
@@ -3908,7 +3954,7 @@ function searchWithinSelection(state: State, forward: boolean): HandleResult {
   return openSearch(leaveVisual(state), forward, scope);
 }
 
-/** Text of a single-row selection, trimmed; undefined for no selection or a multi-row one. */
+/** Text of a single-row selection, trimmed; null for no selection or a multi-row one. */
 function selectedText(state: State): string | null {
   const bounds = selectionBounds(state);
   if (bounds === null || bounds.start.row !== bounds.end.row) return null;
@@ -3917,6 +3963,12 @@ function selectedText(state: State): string | null {
   const range = selectionOnRow(line, row, bounds);
   const text = line.slice(range.start, range.end).trim();
   return text === "" ? null : text;
+}
+
+/** The whole selection as one target, trimmed; null outside a visual mode. */
+function selectedContent(state: State): string | null {
+  const bounds = selectionBounds(state);
+  return bounds === null ? null : selectionText(state, bounds).trim();
 }
 
 function repeatSearch(state: State, same: boolean): HandleResult {

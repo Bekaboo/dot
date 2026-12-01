@@ -2134,6 +2134,50 @@ describe("vim-surf", () => {
       });
     });
 
+    test("openUrl opens the selection itself as the URL", () => {
+      const state = run(
+        createState(["https://example.com/x"], { height: 2 }),
+        "selectLine",
+      );
+      const result = runAction(state, "openUrl");
+      assert.deepEqual(result.effect, {
+        type: "open-url",
+        url: "https://example.com/x",
+      });
+      assert.equal(result.state.mode, "normal", "the selection is consumed");
+    });
+
+    test("openUrl and openFile take the whole selection, and keep it when it is no target", () => {
+      const state = run(
+        createState(["see https://example.com/x now"], { height: 2 }),
+        "selectLine",
+      );
+      const url = runAction(state, "openUrl");
+      assert.deepEqual(url.effect, {
+        type: "notice",
+        text: "No URL in selection",
+      });
+      assert.equal(url.state.mode, "visual-line", "the selection stays");
+      assert.deepEqual(runAction(state, "openFile").effect, {
+        type: "notice",
+        text: "No file in selection",
+      });
+    });
+
+    test("openFile opens the selection itself as a path and line", () => {
+      const state = run(
+        createState(["src/core.ts:42"], { height: 2 }),
+        "selectLine",
+      );
+      const result = runAction(state, "openFile");
+      assert.deepEqual(result.effect, {
+        type: "open-file",
+        path: "src/core.ts",
+        line: 42,
+      });
+      assert.equal(result.state.mode, "normal", "the selection is consumed");
+    });
+
     test("openFold, toggleFold and closeFold ask for open, toggle and close, outside a selection", () => {
       const state = open();
       assert.deepEqual(runAction(state, "toggleFold").effect, {
