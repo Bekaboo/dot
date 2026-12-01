@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
   decodeKittyPrintable,
@@ -36,6 +37,7 @@ import vimSurf, {
   handleKey,
   installPromptEntry,
   loadConfig,
+  MarksFinder,
   matchingBracket,
   normalizeKey,
   paintRows,
@@ -62,6 +64,10 @@ import vimSurf, {
   wordEnd,
   wordForward,
 } from "../extensions/vim-surf.ts";
+
+// The hint helpers in Pi's finders paint with Pi's global theme, so a test that
+// renders one needs the theme the app would have initialized.
+initTheme("dark");
 
 const keymap = compileKeys();
 
@@ -619,6 +625,9 @@ describe("vim-surf", () => {
 
     /** Enter in the search prompt runs the query. */
     const enter = (state) => handleKey(state, "enter", keymap).state;
+
+    /** The character a mark action waits for, after `run` started it. */
+    const afterMark = (state, char) => handleKey(state, char, keymap).state;
 
     test("opens on the last row and follows live output", () => {
       const state = open();
@@ -2158,6 +2167,136 @@ describe("vim-surf", () => {
         "folding every block would move the selection",
       );
     });
+
+    test("jumpBackward and jumpForward walk the jump list a jump motion left behind", () => {
+      const top = run(open(5), "fileStart");
+      assert.deepEqual(top.cursor, { row: 0, col: 0 });
+      const jumped = run(top, "fileEnd");
+      assert.deepEqual(jumped.cursor, { row: 4, col: 0 });
+      const back = run(jumped, "jumpBackward");
+      assert.deepEqual(
+        back.cursor,
+        { row: 0, col: 0 },
+        "back to where fileEnd left",
+      );
+      const forward = run(back, "jumpForward");
+      assert.deepEqual(forward.cursor, { row: 4, col: 0 }, "forward again");
+      const start = run(forward, "jumpBackward", "jumpBackward");
+      assert.deepEqual(
+        start.cursor,
+        { row: 4, col: 0 },
+        "the first place it ever left is the oldest entry",
+      );
+      const past = run(start, "jumpBackward");
+      assert.equal(past.jumpIndex, 0, "there is no entry before the oldest");
+      assert.deepEqual(past.cursor, start.cursor);
+    });
+
+    test("a search the prompt walked through is one jump, from where it opened", () => {
+      const found = enter(find(open(5), "tail"));
+      assert.deepEqual(found.cursor, { row: 4, col: 0 });
+      assert.deepEqual(
+        run(found, "jumpBackward").cursor,
+        { row: 4, col: 0 },
+        "the cursor opened on the last row, so there is nowhere older",
+      );
+      const fromStart = enter(find(run(open(5), "fileStart"), "question"));
+      assert.deepEqual(fromStart.cursor, { row: 3, col: 0 });
+      assert.deepEqual(
+        run(fromStart, "jumpBackward").cursor,
+        { row: 0, col: 0 },
+        "back to where `/` opened, not to a preview step",
+      );
+    });
+
+    test("setMark remembers a cell, jumpMark reaches it and jumpMarkLine its first non-blank", () => {
+      const at = run(open(5), "fileStart", "right", "right");
+      assert.deepEqual(at.cursor, { row: 0, col: 2 });
+      const marked = afterMark(run(at, "setMark"), "a");
+      assert.deepEqual(marked.marks.get("a"), {
+        pos: { row: 0, col: 2 },
+        text: "hello there",
+        entry: null,
+        offset: 0,
+      });
+      assert.equal(marked.markWaiting, null, "the mark key is consumed");
+
+      const bottom = run(marked, "fileEnd");
+      assert.deepEqual(afterMark(run(bottom, "jumpMark"), "a").cursor, {
+        row: 0,
+        col: 2,
+      });
+      // jumpMarkLine keeps the row and goes to its first non-blank, as vim's does.
+      const indented = createState(["  indented", "tail"], {
+        height: 2,
+        follow: false,
+      });
+      const onTail = run(afterMark(run(indented, "setMark"), "b"), "fileEnd");
+      assert.deepEqual(afterMark(run(onTail, "jumpMarkLine"), "b").cursor, {
+        row: 0,
+        col: 2,
+      });
+    });
+
+    test("a mark jump joins the jump list, and an unset mark reports instead", () => {
+      const top = run(open(5), "fileStart");
+      const marked = run(afterMark(run(top, "setMark"), "a"), "fileEnd");
+      const jumped = afterMark(run(marked, "jumpMark"), "a");
+      assert.deepEqual(jumped.cursor, { row: 0, col: 0 });
+      assert.deepEqual(run(jumped, "jumpBackward").cursor, {
+        row: 4,
+        col: 0,
+      });
+
+      const missing = handleKey(run(open(5), "jumpMark"), "z", keymap);
+      assert.deepEqual(missing.effect, {
+        type: "notice",
+        text: "Mark not set: z",
+      });
+      assert.deepEqual(
+        missing.state.cursor,
+        { row: 4, col: 0 },
+        "nothing moves",
+      );
+    });
+
+    test("a mark anchors to its message, so rows arriving above it move it along", () => {
+      const at = createState(["intro", "one", "two", "tail"], {
+        height: 4,
+        follow: false,
+        lineAnchors: [null, "entry-1", "entry-1", null],
+      });
+      const marked = afterMark(run(at, "down", "down", "setMark"), "b");
+      const mark = marked.marks.get("b");
+      assert.equal(mark.entry, "entry-1");
+      assert.equal(mark.offset, 1, "one row into the message it belongs to");
+
+      // The same message, two rows lower because new output came before it.
+      const moved = setLines(
+        marked,
+        ["new", "rows", "intro", "one", "two", "tail"],
+        [],
+        [],
+        [null, null, null, "entry-1", "entry-1", null],
+      );
+      assert.deepEqual(afterMark(run(moved, "jumpMark"), "b").cursor, {
+        row: 4,
+        col: 0,
+      });
+      assert.deepEqual(
+        afterMark(run(moved, "jumpMarkLine"), "b").cursor,
+        { row: 4, col: 0 },
+        "the line jump starts from the row the mark now names",
+      );
+    });
+
+    test("cancel drops a pending mark key instead of closing", () => {
+      const waiting = runAction(open(5), "setMark");
+      assert.equal(waiting.state.markWaiting, "set");
+      const dropped = handleKey(waiting.state, "escape", keymap);
+      assert.equal(dropped.state.markWaiting, null);
+      assert.equal(dropped.effect, undefined);
+    });
   });
 
   describe("motions and the yank operator", () => {
@@ -2624,6 +2763,27 @@ describe("vim-surf", () => {
         undefined,
         undefined,
       ]);
+    });
+
+    test("rows keep the session entry their message came from, so marks can return", () => {
+      const named = (rendered, messageId) => ({
+        ...text(rendered),
+        messageId,
+      });
+      const transcript = readChat(
+        container([
+          named(["you said"], "entry-a"),
+          text([""]),
+          named(["answer"], "entry-b"),
+          text(["tool output"]),
+        ]),
+        80,
+      );
+      assert.deepEqual(
+        transcript.anchors,
+        ["entry-a", "entry-a", "entry-b", "entry-b"],
+        "tool output stays with the message before it",
+      );
     });
 
     test("a container Pi wraps the chat in is walked through", () => {
@@ -3815,6 +3975,118 @@ describe("vim-surf", () => {
     });
   });
 
+  describe("marks finder", () => {
+    /** A theme that paints nothing, so rendered columns read as plain text. */
+    const PLAIN_THEME = {
+      fg: (_color, text) => text,
+      bg: (_color, text) => text,
+      bold: (text) => text,
+      inverse: (text) => text,
+    };
+
+    /** A finder over `marks`, with the mark it finishes on. */
+    function finder(marks) {
+      const chosen = [];
+      const view = new MarksFinder(
+        PLAIN_THEME,
+        new KeybindingsManager(TUI_KEYBINDINGS),
+        marks,
+        (mark) => chosen.push(mark),
+      );
+      return { view, chosen };
+    }
+
+    const marks = new Map([
+      [
+        "a",
+        {
+          pos: { row: 0, col: 0 },
+          text: "hello there",
+          entry: null,
+          offset: 0,
+        },
+      ],
+      [
+        "b",
+        {
+          pos: { row: 11, col: 3 },
+          text: "another line",
+          entry: null,
+          offset: 0,
+        },
+      ],
+    ]);
+
+    /** The mark rows a finder draws, as a reader sees them. */
+    const bodyOf = (view) =>
+      view
+        .render(40)
+        .map(plain)
+        .filter((row) => /\d+:\d+/.test(row));
+
+    test("lists mark, line:col and text in aligned columns", () => {
+      const { view } = finder(marks);
+      const body = bodyOf(view);
+      assert.equal(body.length, 2, "one row per mark and no other line");
+      // The place column is right-aligned to the widest one, so the row text
+      // starts in the same column on every row.
+      assert.equal(
+        body[0].indexOf("hello there"),
+        body[1].indexOf("another line"),
+      );
+      assert.equal(
+        body[0].indexOf("1:1") + "1:1".length,
+        body[1].indexOf("12:4") + "12:4".length,
+      );
+      assert.match(body[0], /^\s*(›| ) a\s+1:1 hello there$/);
+      assert.match(body[1], /^\s*(›| ) b\s+12:4 another line$/);
+    });
+
+    test("typing narrows the marks with fuzzy matching", () => {
+      const { view } = finder(marks);
+      for (const char of "ano") view.handleInput(char);
+      const body = bodyOf(view);
+      assert.equal(body.length, 1);
+      assert.match(body[0], /another line/);
+    });
+
+    test("the query line has the readline keys of every other Pi finder", () => {
+      const { view } = finder(marks);
+      const type = (text) => {
+        for (const char of text) view.handleInput(char);
+      };
+      type("another");
+      assert.equal(bodyOf(view).length, 1, "typing narrows to one mark");
+      view.handleInput("\x17"); // ctrl+w: delete the word before the cursor
+      assert.equal(bodyOf(view).length, 2, "ctrl+w empties the query again");
+      type("another");
+      view.handleInput("\x01"); // ctrl+a: to the line start
+      type("x");
+      assert.equal(
+        bodyOf(view).length,
+        0,
+        "the character went in at the start",
+      );
+      assert.match(view.render(40).map(plain).join("\n"), /> xanother/);
+      view.handleInput("\x0b"); // ctrl+k: delete to the line end
+      assert.equal(bodyOf(view).length, 0, "only the typed x is left");
+      assert.match(view.render(40).map(plain).join("\n"), /^\s*> x$/m);
+      view.handleInput("\x15"); // ctrl+u: delete to the line start
+      assert.equal(bodyOf(view).length, 2);
+    });
+
+    test("confirm finishes with the selected mark and cancel reports none", () => {
+      const first = finder(marks);
+      first.view.render(40);
+      first.view.handleInput("\r");
+      assert.deepEqual(first.chosen, ["a"]);
+
+      const cancelled = finder(marks);
+      cancelled.view.handleInput("\x1b");
+      assert.deepEqual(cancelled.chosen, [undefined]);
+    });
+  });
+
   describe("prompt entry", () => {
     const VIM_EDITOR = Symbol.for("pi-vim-editor");
 
@@ -4125,6 +4397,164 @@ describe("vim-surf", () => {
         component.perform("close");
         await opening;
         assert.equal(watching(), 0, "closing releases the listener");
+      } finally {
+        if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = previous;
+        rmSync(agentDir, { recursive: true, force: true });
+      }
+    });
+
+    test("marks and jumps survive a reload, and a branch switch keeps its own", async () => {
+      const agentDir = mkdtempSync(join(tmpdir(), "vim-surf-"));
+      const previous = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      try {
+        const commands = new Map();
+        const listeners = new Map();
+        const appended = [];
+        const on = (event, handler) => {
+          const list = listeners.get(event) ?? [];
+          list.push(handler);
+          listeners.set(event, list);
+          return () => {
+            list.splice(list.indexOf(handler), 1);
+          };
+        };
+        vimSurf({
+          registerShortcut: () => {},
+          registerCommand: (name, options) => commands.set(name, options),
+          on,
+          appendEntry: (customType, data) =>
+            appended.push({ type: "custom", customType, data }),
+        });
+        assert.equal(
+          (listeners.get("session_tree") ?? []).length,
+          1,
+          "a branch switch re-reads the session",
+        );
+
+        const chat = {
+          render: () => [],
+          children: [{ render: () => ["hello", "world"] }],
+        };
+        const scrollView = { child: chat, scrollTo: () => {} };
+        const tui = {
+          terminal: { rows: 6, columns: 30 },
+          requestRender: () => {},
+          getPrimaryScrollView: () => scrollView,
+          currentLayout: {
+            root: {
+              children: [
+                { rect: { x: 0, y: 1, width: 30, height: 4 }, scrollView },
+              ],
+            },
+          },
+        };
+        const theme = {
+          inverse: (text) => `<${text}>`,
+          fg: (_color, text) => text,
+          bg: (_color, text) => text,
+          bold: (text) => text,
+          underline: (text) => text,
+        };
+        const mounts = [];
+        const notices = [];
+        const context = (branch) => ({
+          mode: "tui",
+          cwd: agentDir,
+          sessionManager: { getBranch: () => branch },
+          ui: {
+            notify: (text, level) => notices.push([text, level]),
+            custom: (factory) =>
+              new Promise((resolve) => {
+                mounts.push(
+                  factory(
+                    tui,
+                    theme,
+                    new KeybindingsManager(TUI_KEYBINDINGS),
+                    resolve,
+                  ),
+                );
+              }),
+          },
+        });
+        const sessionStart = (branch, reason) =>
+          listeners.get("session_start")[0](
+            { type: "session_start", reason },
+            context(branch),
+          );
+
+        // Jump to the top, mark it, then leave the reader.
+        await sessionStart([], "startup");
+        const surfing = commands.get("surf").handler("", context([]));
+        mounts[0].handleInput("gg");
+        mounts[0].handleInput("ma");
+        const record = appended.at(-1);
+        assert.equal(record.customType, "vim-surf-reader");
+        assert.deepEqual(
+          record.data.marks.map(({ char, row, col, text }) => ({
+            char,
+            row,
+            col,
+            text,
+          })),
+          [{ char: "a", row: 0, col: 0, text: "hello" }],
+        );
+        assert.deepEqual(
+          record.data.jumps,
+          [
+            { row: 1, col: 0 },
+            { row: 0, col: 0 },
+          ],
+          "the jump list went to the session too",
+        );
+        mounts[0].handleInput("q");
+        await surfing;
+
+        // A reload reads the record back from its branch: the jump list walks
+        // back to the row it kept, and `/marks` lists the mark.
+        await sessionStart(appended, "reload");
+        const resuming = commands.get("surf").handler("", context(appended));
+        mounts[1].perform("jumpBackward");
+        assert.equal(
+          mounts[1].render(30).findIndex((row) => row.includes("<")),
+          1,
+          "the jump list is back on the row it kept",
+        );
+        mounts[1].handleInput("q");
+        await resuming;
+
+        const choosing = commands.get("marks").handler("", context(appended));
+        const rows = mounts[2].render(40).map((row) => row.trimEnd());
+        assert.ok(
+          rows.some((row) => row.includes("hello")),
+          "the finder lists the mark the reload kept",
+        );
+        assert.ok(
+          rows.some((row) => row.includes("1:1")),
+          "the place is 1-based, as vim lists marks",
+        );
+        mounts[2].handleInput("\r");
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const reopened = mounts[3].render(30);
+        assert.equal(
+          reopened.findIndex((row) => row.includes("<")),
+          0,
+          "the reader opens with the cursor on the marked row",
+        );
+        mounts[3].handleInput("q");
+        await choosing;
+
+        // Another branch has no record of that mark.
+        listeners.get("session_tree")[0](
+          { type: "session_tree", newLeafId: null, oldLeafId: null },
+          context([]),
+        );
+        await commands.get("marks").handler("", context([]));
+        assert.deepEqual(notices.at(-1), [
+          "No marks: press m<char> while surfing",
+          "warning",
+        ]);
       } finally {
         if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = previous;

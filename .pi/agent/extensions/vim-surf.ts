@@ -35,6 +35,10 @@
  *   - `ctrl+d`/`ctrl+u` half of one, `ctrl+f`/`ctrl+b` a whole one
  *   - `ctrl+e`/`ctrl+y` a single one
  *   - `zt`, `zz` and `zb` put the cursor row at the top/middle/bottom
+ * - Jumps and marks:
+ *   - `ctrl+o`/`ctrl+i` walk the jump list back and forward
+ *   - `m<char>` sets a mark, `` ` `` jumps to it, `'` to start of its line
+ *   - `/marks` picks a mark in a fuzzy finder
  * - Search:
  *   - `/` and `?` with `n`/`N`
  *   - `alt+/`/`alt+?` the same, but only inside the selection
@@ -68,13 +72,18 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   getAgentDir,
+  keyHint,
+  rawKeyHint,
+  type SessionEntry,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   compositeTuiLine,
   decodeKittyPrintable,
+  fuzzyFilter,
   getKeybindings,
+  Input,
   type Keybinding,
   type KeybindingsManager,
   type KeyId,
@@ -84,8 +93,12 @@ import {
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
+  truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+
+import { listRow, padLeft } from "./utils/overlay.ts";
+import { PAGE_PADDING_X, windowStart } from "./utils/page.ts";
 
 /** Starting overlay box; the chat's own region replaces it once the TUI is known. */
 const OVERLAY: Record<string, unknown> = {
@@ -241,6 +254,11 @@ export const DEFAULT_KEYS = {
   searchPreviewPrev: ["ctrl+t"],
   searchWordForward: ["*"],
   searchWordBackward: ["#"],
+  jumpBackward: ["ctrl+o"],
+  jumpForward: ["ctrl+i", "tab"],
+  setMark: ["m"],
+  jumpMark: ["`"],
+  jumpMarkLine: ["'"],
   searchForwardWithinSelection: ["alt+/"],
   searchBackwardWithinSelection: ["alt+?"],
   clearSearch: ["ctrl+l"],
@@ -476,6 +494,54 @@ interface CharWaiting {
   readonly count: number;
 }
 
+/** A place remembered with `m<char>`: the cell it named and the message it is in. */
+interface Mark {
+  readonly pos: Pos;
+  /** The marked row's text when the mark was set, as a stand-in when the row is gone. */
+  readonly text: string;
+  /**
+   * Session entry whose rows held the mark, when the chat named one: the mark
+   * lives that many rows into the entry, so it survives a reload or a branch
+   * switch that moved every row.
+   */
+  readonly entry: string | null;
+  readonly offset: number;
+}
+
+/** A mark as the session stores it. */
+interface MarkRecord {
+  readonly char: string;
+  readonly entry: string | null;
+  readonly offset: number;
+  readonly row: number;
+  readonly col: number;
+  readonly text: string;
+}
+
+/**
+ * What the reader keeps in the session: its marks and its jump list. Custom
+ * entries are branch-scoped, so a branch switch brings back the marks and
+ * jumps of the branch it lands on, not the ones left behind.
+ */
+interface ReaderRecord {
+  readonly marks: readonly MarkRecord[];
+  readonly jumps: readonly Pos[];
+  readonly jumpIndex: number;
+}
+
+/** Session entry type that holds the reader's marks and jump list. */
+const READER_ENTRY = "vim-surf-reader";
+
+/**
+ * Characters of a marked row the reader keeps. A mark is rewritten whenever the
+ * jump list moves, so a whole row of minified output would be paid for again
+ * on every jump; the start of the row is enough to name it in `/marks`.
+ */
+const MARK_TEXT_LIMIT = 200;
+
+/** What a key after `m`, `` ` `` or `'` is for. */
+type MarkWaiting = "set" | "exact" | "line";
+
 /** A visual selection that was left, so `gv` can put it back. */
 interface VisualSelection {
   readonly mode: Mode;
@@ -504,6 +570,12 @@ interface State {
   readonly lineMeta: readonly number[];
   /** Per message index: true when the user sent it. */
   readonly userMessages: readonly boolean[];
+  /**
+   * Session entry id the row's message came from, per row; null before the
+   * chat named one. Marks use it to find their row again after a reload or on
+   * another branch, where row numbers have moved.
+   */
+  readonly lineAnchors: readonly (string | null)[];
   readonly cursor: Pos;
   /** Column a vertical motion aims for; null means the cursor column. */
   readonly wantCol: number | null;
@@ -558,6 +630,16 @@ interface State {
   /** Mode `/` and `?` return to when they finish. */
   readonly searchReturn: Mode;
   readonly following: boolean;
+  /** Marks set with `m<char>`, by the character that names them. */
+  readonly marks: ReadonlyMap<string, Mark>;
+  /** `m`, `` ` `` or `'` typed, waiting for the mark's character. */
+  readonly markWaiting: MarkWaiting | null;
+  /**
+   * Jump list, oldest first, with `jumpIndex` on the entry the last jump
+   * landed on; `ctrl+o` steps back from it and `ctrl+i` forward.
+   */
+  readonly jumps: readonly Pos[];
+  readonly jumpIndex: number;
 }
 
 interface HandleResult {
@@ -568,6 +650,8 @@ interface HandleResult {
 interface CreateOptions {
   lineMeta?: readonly number[];
   userMessages?: readonly boolean[];
+  /** Session entry id per row, which marks anchor to; empty without the chat. */
+  lineAnchors?: readonly (string | null)[];
   height?: number;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   scrolloff?: number;
@@ -575,6 +659,8 @@ interface CreateOptions {
   pad?: number;
   /** Open on the last row following live output (default true). */
   follow?: boolean;
+  /** Marks and jumps an earlier open recorded; empty on a first visit. */
+  record?: ReaderRecord;
 }
 
 interface SliceRow {
@@ -715,6 +801,8 @@ interface ChatTranscript {
   user: boolean[];
   /** The block a fold key acts on for the row, when it belongs to one. */
   block: unknown[];
+  /** Session entry id the row's message came from, per row; null when unnamed. */
+  anchors: (string | null)[];
 }
 
 interface ChatLike {
@@ -915,6 +1003,16 @@ interface SurfDeps {
   position(): { readonly top: number; readonly following: boolean };
   /** Where the cursor was when the reader last closed, if it was opened before. */
   lastCursor(): Pos | undefined;
+  /** The mark `/marks` chose, to open on; undefined opens where the reader left. */
+  startMark?: string;
+  /** Marks and jumps from the session, which `/marks` and `ctrl+o` carry on with. */
+  readonly record?: ReaderRecord;
+  /**
+   * Keep the marks and the jump list in the session.
+   * The next `session_start` or `session_tree` reads them back, so they
+   * outlive a reload and follow the branch the reader was on.
+   */
+  keep?(record: ReaderRecord): void;
   /** Columns Pi pads every transcript row with. */
   pad: number;
   keymap: Keymap;
@@ -997,6 +1095,8 @@ interface OverlayMount {
   /** Unsubscribers to run when the reader closes. */
   readonly stops: Array<() => void>;
   readonly done: (result: undefined) => void;
+  /** Where to open, when `/marks` chose a mark; undefined opens where the reader left. */
+  readonly startMark?: string;
 }
 
 /** 0 = whitespace or end of row, 1 = punctuation, 2 = word character ([A-Za-z0-9_]). */
@@ -2089,6 +2189,7 @@ export function createState(
     lines: [...lines],
     lineMeta: [...(options.lineMeta ?? [])],
     userMessages: [...(options.userMessages ?? [])],
+    lineAnchors: [...(options.lineAnchors ?? [])],
     cursor: { row: 0, col: 0 },
     wantCol: null,
     top: 0,
@@ -2116,6 +2217,10 @@ export function createState(
     searchForward: true,
     searchReturn: "normal",
     following: false,
+    marks: marksOf(options.record),
+    markWaiting: null,
+    jumps: [...(options.record?.jumps ?? [])],
+    jumpIndex: options.record?.jumpIndex ?? -1,
   };
   return (options.follow ?? true)
     ? move(state, { row: lastRow(state), col: 0 })
@@ -2128,12 +2233,14 @@ export function setLines(
   lines: readonly string[],
   lineMeta: readonly number[],
   userMessages: readonly boolean[],
+  lineAnchors: readonly (string | null)[] = [],
 ): State {
   const next: State = {
     ...state,
     lines: [...lines],
     lineMeta: [...lineMeta],
     userMessages: [...userMessages],
+    lineAnchors: [...lineAnchors],
   };
   if (state.following) {
     return scroll({
@@ -2149,9 +2256,9 @@ export function setLines(
   });
 }
 
-/** Put the cursor on the start of `row`, clamped to the buffer. */
+/** Put the cursor on the start of `row`, clamped to the buffer, as a jump. */
 function jumpTo(state: State, row: number): State {
-  return move(state, {
+  return jumped(state, {
     row: clamp(Math.floor(row), 0, lastRow(state)),
     col: 0,
   });
@@ -2249,6 +2356,7 @@ export function handleKey(
 ): HandleResult {
   if (state.mode === "search") return handleSearchKey(state, token, keymap);
   if (state.charWaiting !== null) return takeCharArgument(state, token);
+  if (state.markWaiting !== null) return takeMarkKey(state, token);
   if (state.operator !== null) {
     return handleOperatorKey(state, state.operator, token, keymap);
   }
@@ -2412,6 +2520,95 @@ function takeCharArgument(state: State, token: string): HandleResult {
   if (operator === null) return { state: move(run.state, run.hit.pos) };
   const forward = FORWARD_CHAR_MOTIONS.has(waiting.kind);
   return copyTo(run.state, run.hit.pos, forward, forward);
+}
+
+/**
+ * The character after `m`, `` ` `` or `'`: set the mark it names, or jump to
+ * the one already set.
+ */
+function takeMarkKey(state: State, token: string): HandleResult {
+  const waiting = state.markWaiting;
+  // Esc drops the pending key, as it drops a count or a held sequence.
+  const bare: State = { ...state, markWaiting: null, count: null };
+  if (token === "escape") return { state: bare };
+  const mark = markChar(token);
+  if (mark === null) return { state: bare };
+  if (waiting === "set") return setMark(bare, mark);
+  const found = bare.marks.get(mark);
+  if (found === undefined) {
+    return {
+      state: bare,
+      effect: { type: "notice", text: `Mark not set: ${mark}` },
+    };
+  }
+  const at = markPos(bare, found);
+  return {
+    state: jumped(bare, waiting === "exact" ? at : firstNonBlank(bare, at.row)),
+  };
+}
+
+/** The character a mark key names, or null for a key that names none. */
+function markChar(token: string): string | null {
+  const char = typedChar(token);
+  return char === null || char === " " ? null : char;
+}
+
+/** `m<char>`: remember the cursor's cell, the text of its row and the message it is in. */
+function setMark(state: State, mark: string): HandleResult {
+  const row = state.cursor.row;
+  const entry = state.lineAnchors[row] ?? null;
+  const range = entry === null ? null : anchorRange(state, entry);
+  const marks = new Map(state.marks);
+  marks.set(mark, {
+    pos: state.cursor,
+    text: (state.lines[row] ?? "").slice(0, MARK_TEXT_LIMIT),
+    entry,
+    offset: range === null ? 0 : row - range.start,
+  });
+  return { state: { ...state, marks } };
+}
+
+/**
+ * The cell a mark names in the transcript as it stands now: its message's own
+ * rows when the chat still draws them, and the row it had when it was set
+ * otherwise, clipped to the buffer.
+ */
+function markPos(state: State, mark: Mark): Pos {
+  const range = mark.entry === null ? null : anchorRange(state, mark.entry);
+  const row =
+    range === null
+      ? clamp(mark.pos.row, 0, lastRow(state))
+      : range.start + Math.min(mark.offset, range.end - range.start);
+  return { row, col: clampCol(state, row, mark.pos.col) };
+}
+
+/** First and last row the session entry `entry` shows, or null when it shows none. */
+function anchorRange(
+  state: Pick<State, "lineAnchors">,
+  entry: string,
+): { start: number; end: number } | null {
+  let start = -1;
+  let end = -1;
+  for (let row = 0; row < state.lineAnchors.length; row++) {
+    if (state.lineAnchors[row] !== entry) continue;
+    if (start < 0) start = row;
+    end = row;
+  }
+  return start < 0 ? null : { start, end };
+}
+
+/** The marks a session record holds, by the character that names them. */
+function marksOf(record: ReaderRecord | undefined): ReadonlyMap<string, Mark> {
+  const marks = new Map<string, Mark>();
+  for (const mark of record?.marks ?? []) {
+    marks.set(mark.char, {
+      pos: { row: mark.row, col: mark.col },
+      text: mark.text,
+      entry: mark.entry,
+      offset: mark.offset,
+    });
+  }
+  return marks;
 }
 
 /**
@@ -2674,9 +2871,14 @@ function counted(
     case "bigWordEndBack":
     case "lineStart":
     case "lineEnd":
-    case "paragraphNext":
-    case "paragraphPrev":
       return { state: repeatMotion(state, action, count) };
+    case "paragraphNext":
+    case "paragraphPrev": {
+      // A counted paragraph motion still lands once, so it is one entry in the
+      // jump list rather than one per paragraph crossed.
+      const target = motionTarget(state, action, count);
+      return { state: target === null ? state : jumped(state, target.pos) };
+    }
     case "fileStart":
     case "fileEnd":
       // `3gg` and `5G` go to line 3 and line 5, as in vim.
@@ -2696,11 +2898,11 @@ function counted(
     case "userMessageNext":
     case "userMessagePrev": {
       const forward = action === "userMessageNext";
-      let next = state;
+      let at = state;
       for (let step = 0; step < count; step++) {
-        next = move(next, messageStart(next, forward));
+        at = { ...at, cursor: messageStart(at, forward) };
       }
-      return { state: next };
+      return { state: jumped(state, at.cursor) };
     }
     case "searchNext":
     case "searchPrev": {
@@ -2828,9 +3030,9 @@ export function runAction(
     case "bottomLine":
       return { state: viewportTop(state, state.height - 1) };
     case "userMessageNext":
-      return { state: move(state, messageStart(state, true)) };
+      return { state: jumped(state, messageStart(state, true)) };
     case "userMessagePrev":
-      return { state: move(state, messageStart(state, false)) };
+      return { state: jumped(state, messageStart(state, false)) };
     case "searchForward":
     case "searchBackward":
       return openSearch(state, action === "searchForward");
@@ -2853,6 +3055,25 @@ export function runAction(
     case "clearSearch":
       // The pattern stays, as with `:nohlsearch`; the next search lights it up.
       return { state: { ...state, searchHighlight: false } };
+    case "jumpBackward":
+      return { state: walkJumps(state, -1) };
+    case "jumpForward":
+      return { state: walkJumps(state, 1) };
+    case "setMark":
+      return { state: { ...state, markWaiting: "set" } };
+    case "jumpMark":
+      return { state: { ...state, markWaiting: "exact" } };
+    case "jumpMarkLine":
+      return { state: { ...state, markWaiting: "line" } };
+    case "fileStart":
+    case "fileEnd":
+    case "paragraphNext":
+    case "paragraphPrev":
+    case "matchBracket": {
+      // Vim's jump motions: each one is a place `ctrl+o` comes back to.
+      const pos = motion(state, action);
+      return pos === null ? { state } : { state: jumped(state, pos) };
+    }
     case "charNext":
       return waitForChar(state, "f", count);
     case "charPrev":
@@ -2929,11 +3150,7 @@ function percentRow(state: Pick<State, "lines">, count: number): number {
 /** Vim's `{count}%`: the first non-blank of the row `count` percent down. */
 function percentJump(state: State, count: number): State {
   const row = percentRow(state, count);
-  const line = state.lines[row] ?? "";
-  return move(state, {
-    row,
-    col: clampCol(state, row, line.length - line.trimStart().length),
-  });
+  return jumped(state, firstNonBlank(state, row));
 }
 
 function motion(
@@ -3136,6 +3353,73 @@ function move(state: State, pos: Pos & { want?: number }): State {
   };
   const tail = next.cursor.row === lastRow(next) && next.cursor.col === 0;
   return scroll({ ...next, following: tail });
+}
+
+/** Jump list entries kept, as vim keeps the last 100 jumps. */
+const MAX_JUMP_LIST = 100;
+
+const samePos = (a: Pos, b: Pos): boolean => a.row === b.row && a.col === b.col;
+
+/**
+ * Put the cursor on `pos` as a jump motion does, so the cell left behind joins
+ * the jump list that `ctrl+o` walks back and `ctrl+i` forward.
+ */
+function jumped(state: State, pos: Pos & { want?: number }): State {
+  return jumpedFrom(state, state.cursor, pos);
+}
+
+/**
+ * `jumped` for a move that already happened, such as the preview a `/` prompt
+ * walked to: `from` is where the jump started, which is what `ctrl+o` returns
+ * to, and `pos` is where it ends.
+ */
+function jumpedFrom(
+  state: State,
+  from: Pos,
+  pos: Pos & { want?: number },
+): State {
+  if (samePos(from, pos)) return move(state, pos);
+  return move({ ...state, ...withJump(state, from, pos) }, pos);
+}
+
+/**
+ * The jump list after a jump from `from` to `to`. Entries past the current one
+ * go, as vim drops what `ctrl+i` had left to redo; the cell left behind and the
+ * cell landed on then follow, each only when it is not already the last entry.
+ */
+function withJump(
+  state: State,
+  from: Pos,
+  to: Pos,
+): Pick<State, "jumps" | "jumpIndex"> {
+  const jumps = state.jumps.slice(0, state.jumpIndex + 1);
+  const last = jumps[jumps.length - 1];
+  if (last === undefined || !samePos(last, from)) jumps.push(from);
+  const tail = jumps[jumps.length - 1];
+  if (tail === undefined || !samePos(tail, to)) jumps.push(to);
+  const kept = jumps.slice(Math.max(0, jumps.length - MAX_JUMP_LIST));
+  return { jumps: kept, jumpIndex: kept.length - 1 };
+}
+
+/** `ctrl+o` and `ctrl+i`: step the jump list one entry back or forward. */
+function walkJumps(state: State, step: 1 | -1): State {
+  const index = state.jumpIndex + step;
+  const target = state.jumps[index];
+  if (target === undefined) return state;
+  const row = clamp(target.row, 0, lastRow(state));
+  return move(
+    { ...state, jumpIndex: index },
+    { row, col: clampCol(state, row, target.col) },
+  );
+}
+
+/** First non-blank column of `row`, where `'` puts the cursor. */
+function firstNonBlank(state: State, row: number): Pos {
+  const line = state.lines[row] ?? "";
+  return {
+    row,
+    col: clampCol(state, row, line.length - line.trimStart().length),
+  };
 }
 
 /**
@@ -3551,12 +3835,15 @@ function finishPrompt(state: State, prompt: SearchPrompt): HandleResult {
     false,
     state.searchScope,
   );
-  return hit === null
-    ? {
-        state: closePrompt(state),
-        effect: patternNotFound(state.searchInput),
-      }
-    : { state: closePrompt(state) };
+  if (hit === null) {
+    return {
+      state: closePrompt(state),
+      effect: patternNotFound(state.searchInput),
+    };
+  }
+  // The preview already moved the cursor; the place the prompt opened is what
+  // `ctrl+o` comes back to.
+  return { state: closePrompt(jumpedFrom(state, prompt.anchor, state.cursor)) };
 }
 
 /** Abort the prompt: close the box and put the cursor and the search it replaced back. */
@@ -3659,7 +3946,7 @@ function runSearch(
         )
       : null;
   if (hit === null) return { state, effect: patternNotFound(query) };
-  return { state: move({ ...state, searchHighlight: true }, hit) };
+  return { state: jumped({ ...state, searchHighlight: true }, hit) };
 }
 
 const clamp = (n: number, low: number, high: number): number =>
@@ -3881,6 +4168,15 @@ function readBlock(
   return entry;
 }
 
+/**
+ * The session entry id a rendered message came from, when Pi's component keeps
+ * one; tool output and spacers carry none and stay with the message before them.
+ */
+function messageEntry(owner: unknown): string | null {
+  const id = (owner as { messageId?: unknown }).messageId;
+  return typeof id === "string" ? id : null;
+}
+
 /** Flatten cached leaf blocks into the row-indexed transcript arrays. */
 function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
   let total = 0;
@@ -3889,8 +4185,10 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
   const styled = new Array<string>(total);
   const meta = new Array<number>(total);
   const block = new Array<unknown>(total);
+  const anchors = new Array<string | null>(total);
   const user: boolean[] = [];
   let message = -1;
+  let anchor: string | null = null;
   let activeBlock: unknown;
   let at = 0;
   for (const leaf of leaves) {
@@ -3899,6 +4197,7 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
     if (message < 0 || cached.nonBlank) {
       message++;
       user[message] = isUserMessage(owner);
+      anchor = messageEntry(owner) ?? anchor;
       if (foldKind(owner) !== null) activeBlock = owner;
     }
     const count = cached.lines.length;
@@ -3907,10 +4206,11 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
       lines[at] = cached.lines[index];
       meta[at] = message;
       block[at] = activeBlock;
+      anchors[at] = anchor;
       at++;
     }
   }
-  return { lines, styled, meta, user, block };
+  return { lines, styled, meta, user, block, anchors };
 }
 
 /**
@@ -4003,6 +4303,7 @@ export function readChat(
       meta: [],
       user: [],
       block: [],
+      anchors: [],
     }
   );
 }
@@ -4547,9 +4848,39 @@ export class SurfView implements Component {
   }
 
   private dispatch(result: HandleResult): void {
+    const previous = this.state;
     this.state = result.state;
     if (result.effect) this.apply(result.effect);
     this.sync();
+    // Marks and the jump list are what the session keeps; nothing else is
+    // recorded, so plain motions cost no session entry.
+    if (
+      this.state.marks !== previous.marks ||
+      this.state.jumps !== previous.jumps ||
+      this.state.jumpIndex !== previous.jumpIndex
+    ) {
+      this.deps.keep?.(this.record());
+    }
+  }
+
+  /**
+   * The marks and jump list as the session stores them: marks keep their
+   * message and offset as well as the cell they had, so a later read of the
+   * transcript can put them back.
+   */
+  private record(): ReaderRecord {
+    return {
+      marks: [...this.state.marks].map(([char, mark]) => ({
+        char,
+        entry: mark.entry,
+        offset: mark.offset,
+        row: mark.pos.row,
+        col: mark.pos.col,
+        text: mark.text,
+      })),
+      jumps: this.state.jumps,
+      jumpIndex: this.state.jumpIndex,
+    };
   }
 
   /** Tell the chat where the reader is, once per actual move. */
@@ -4670,7 +5001,13 @@ export class SurfView implements Component {
       "(Pi's chat layout is unknown to vim-surf)",
     ];
     let next = current
-      ? setLines(current, lines, transcript?.meta ?? [], transcript?.user ?? [])
+      ? setLines(
+          current,
+          lines,
+          transcript?.meta ?? [],
+          transcript?.user ?? [],
+          transcript?.anchors ?? [],
+        )
       : this.open(lines, transcript, height);
     // A toggled block keeps the cursor where it was in that block, as far as the
     // block still reaches: folding a row under the cursor does not move it.
@@ -4700,11 +5037,21 @@ export class SurfView implements Component {
     const state = createState(lines, {
       lineMeta: transcript?.meta,
       userMessages: transcript?.user,
+      lineAnchors: transcript?.anchors,
       height,
       scrolloff: this.deps.scrolloff,
       pad: this.deps.pad,
       follow: at.following,
+      record: this.deps.record,
     });
+    const target =
+      this.deps.startMark === undefined
+        ? undefined
+        : state.marks.get(this.deps.startMark);
+    if (target !== undefined) {
+      // `/marks` named the mark: put the cursor on it and scroll to it.
+      return move(state, markPos(state, target));
+    }
     if (at.following) return state;
     // The chat keeps its viewport; only the cursor moves, as vim does when you
     // come back to a window: where it was if that is on screen, the first or the
@@ -4803,6 +5150,166 @@ export class SurfView implements Component {
   private fail(prefix: string, error: unknown): void {
     const reason = error instanceof Error ? error.message : String(error);
     this.deps.notify(`${prefix}: ${reason}`, "error");
+  }
+}
+
+/**
+ * One row of the `/marks` finder: the mark, its 1-based place and the marked
+ * row's text, all computed once from the mark it names.
+ */
+interface MarkRow {
+  readonly mark: string;
+  /** `line:col`, 1-based as vim's own `:marks` lists them. */
+  readonly place: string;
+  readonly text: string;
+}
+
+/** Rows the `/marks` finder shows at once, the window `SelectList` and `/resume` use. */
+const MARKS_MAX_VISIBLE = 10;
+
+/**
+ * Fuzzy finder the `/marks` command opens.
+ *
+ * The query is pi-tui's `Input`, so the readline keys, the kill ring, undo and
+ * IME are the ones every other Pi finder has; typing narrows the marks with
+ * pi-tui's `fuzzyFilter`. Pi's list keys move the selection, Enter returns the
+ * chosen mark's character and Escape cancels. A row is nothing but its columns
+ * -- the mark, its `line:col` and the marked row's text -- with no title and no
+ * column header, the three starting in the same columns for every row.
+ */
+export class MarksFinder implements Component {
+  /** Wheel events scroll the list instead of the chat behind it. */
+  readonly capturesViewportInput = true;
+  private readonly entries: MarkRow[];
+  private readonly theme: Theme;
+  private readonly keybindings: KeybindingsManager;
+  private readonly finish: (mark: string | undefined) => void;
+  /** The query line, with Pi's own editing keys and cursor. */
+  private readonly query: Input;
+  private rows: readonly MarkRow[];
+  private selected = 0;
+
+  /**
+   * @param theme - Active theme.
+   * @param keybindings - Pi's list keys, for moving and choosing.
+   * @param marks - Marks the reader holds, by the character that names them.
+   * @param finish - Called with the chosen mark, or undefined when cancelled.
+   */
+  constructor(
+    theme: Theme,
+    keybindings: KeybindingsManager,
+    marks: ReadonlyMap<string, Mark>,
+    finish: (mark: string | undefined) => void,
+  ) {
+    this.theme = theme;
+    this.keybindings = keybindings;
+    this.finish = finish;
+    this.query = new Input({ prompt: theme.fg("accent", "> ") });
+    this.query.focused = true;
+    this.entries = [...marks]
+      .sort(([left], [right]) => (left < right ? -1 : 1))
+      .map(([mark, markValue]) => ({
+        mark,
+        place: `${markValue.pos.row + 1}:${markValue.pos.col + 1}`,
+        text: markValue.text.trim(),
+      }));
+    this.rows = this.entries;
+  }
+
+  render(width: number): string[] {
+    const { theme } = this;
+    const inner = Math.max(1, width - PAGE_PADDING_X * 2);
+    const pad = " ".repeat(PAGE_PADDING_X);
+    const row = (line: string): string => `${pad}${line}${pad}`;
+    const frame = theme.fg("borderMuted", "─".repeat(width));
+    const placeWidth = this.rows.reduce(
+      (widest, entry) => Math.max(widest, entry.place.length),
+      0,
+    );
+    const start = this.start();
+    const body =
+      this.rows.length === 0
+        ? [theme.fg("dim", "(no matches)")]
+        : this.rows
+            .slice(start, start + MARKS_MAX_VISIBLE)
+            .map((entry, offset) =>
+              listRow(
+                theme,
+                entry.mark,
+                [
+                  theme.fg("muted", padLeft(entry.place, placeWidth)),
+                  theme.fg("dim", entry.text),
+                ],
+                inner,
+                start + offset === this.selected,
+              ),
+            );
+    const hint =
+      rawKeyHint("↑↓", "move") +
+      "  " +
+      keyHint("tui.select.confirm", "jump") +
+      "  " +
+      keyHint("tui.select.cancel", "cancel");
+    return [
+      frame,
+      ...this.query.render(inner).map(row),
+      ...body.map(row),
+      "",
+      row(truncateToWidth(hint, inner, "...", true)),
+      frame,
+    ];
+  }
+
+  invalidate(): void {}
+
+  handleInput(data: string): void {
+    if (this.keybindings.matches(data, "tui.select.up")) {
+      this.moveSelection(-1);
+      return;
+    }
+    if (this.keybindings.matches(data, "tui.select.down")) {
+      this.moveSelection(1);
+      return;
+    }
+    if (this.keybindings.matches(data, "tui.select.confirm")) {
+      this.choose();
+      return;
+    }
+    if (this.keybindings.matches(data, "tui.select.cancel")) {
+      this.finish(undefined);
+      return;
+    }
+    const before = this.query.getValue();
+    this.query.handleInput(data);
+    const query = this.query.getValue();
+    if (query !== before) this.filter(query);
+  }
+
+  /** Index of the first row the window shows. */
+  private start(): number {
+    return windowStart(this.selected, this.rows.length, MARKS_MAX_VISIBLE);
+  }
+
+  /** Move the selection, wrapping to the other end as a finder does. */
+  private moveSelection(step: number): void {
+    const total = this.rows.length;
+    if (total === 0) return;
+    this.selected = (this.selected + step + total) % total;
+  }
+
+  /** Filter to `query`, starting the selection over at the best match. */
+  private filter(query: string): void {
+    this.rows = fuzzyFilter(
+      this.entries,
+      query,
+      (entry) => `${entry.mark} ${entry.text}`,
+    );
+    this.selected = 0;
+  }
+
+  private choose(): void {
+    const row = this.rows[this.selected];
+    if (row !== undefined) this.finish(row.mark);
   }
 }
 
@@ -4986,6 +5493,58 @@ export function installPromptEntry(
 const readIfExists = (path: string): string | undefined =>
   existsSync(path) ? readFileSync(path, "utf8") : undefined;
 
+/** Whether a session entry's data holds a row and a column. */
+const isPos = (value: unknown): value is Pos =>
+  isRecord(value) && Number.isInteger(value.row) && Number.isInteger(value.col);
+
+/**
+ * The marks and jumps the last record on `branch` holds, or an empty reader
+ * when the branch has none. Custom entries belong to a branch, so the record
+ * read here is the one the reader left on this branch, not another's.
+ *
+ * @param branch - Entries of the session path the reader is on.
+ */
+function readReaderRecord(branch: readonly SessionEntry[]): ReaderRecord {
+  let record: ReaderRecord = { marks: [], jumps: [], jumpIndex: -1 };
+  for (const entry of branch) {
+    if (entry.type !== "custom" || entry.customType !== READER_ENTRY) continue;
+    const parsed = parseReaderRecord(entry.data);
+    if (parsed !== null) record = parsed;
+  }
+  return record;
+}
+
+/** One session entry's record, or null when it does not hold a readable one. */
+function parseReaderRecord(data: unknown): ReaderRecord | null {
+  if (!isRecord(data) || !Array.isArray(data.marks)) return null;
+  const marks: MarkRecord[] = [];
+  for (const mark of data.marks) {
+    if (!isRecord(mark)) continue;
+    const { char, entry, offset, row, col, text } = mark;
+    if (
+      typeof char !== "string" ||
+      typeof offset !== "number" ||
+      typeof row !== "number" ||
+      typeof col !== "number" ||
+      typeof text !== "string" ||
+      (entry !== null && typeof entry !== "string")
+    ) {
+      continue;
+    }
+    marks.push({ char, entry, offset, row, col, text });
+  }
+  const jumps = Array.isArray(data.jumps) ? data.jumps.filter(isPos) : [];
+  const index = data.jumpIndex;
+  return {
+    marks,
+    jumps,
+    jumpIndex:
+      typeof index === "number" && Number.isInteger(index)
+        ? clamp(index, -1, jumps.length - 1)
+        : -1,
+  };
+}
+
 /** The reader across sessions: Pi's API, the settings, and the session to reopen on. */
 class Surf {
   private readonly pi: ExtensionAPI;
@@ -4993,6 +5552,12 @@ class Surf {
   private session: ExtensionContext | undefined;
   /** Where the cursor was when the reader last closed, so reopening returns there. */
   private cursor: Pos | undefined;
+  /**
+   * Marks and jump list of this branch, as the last record in the session
+   * states them. Every change appends a record, so a reload -- which tears the
+   * reader down without closing it -- keeps what the reader held.
+   */
+  private record: ReaderRecord = { marks: [], jumps: [], jumpIndex: -1 };
 
   constructor(pi: ExtensionAPI, config: Config) {
     this.pi = pi;
@@ -5002,6 +5567,7 @@ class Surf {
   /** Keep the session the prompt entry needs, and take over the prompt's Esc key. */
   remember(ctx: ExtensionContext): void {
     this.session = ctx;
+    this.record = readReaderRecord(ctx.sessionManager.getBranch());
     if (ctx.mode !== "tui") return;
     // Other extensions decorate the editor in their own handler; take the
     // installed one, after them, and leave the slot as they left it.
@@ -5012,13 +5578,27 @@ class Surf {
     }, 0);
   }
 
+  /** Follow a branch switch: the reader keeps the marks and jumps of where it lands. */
+  followBranch(ctx: ExtensionContext): void {
+    this.record = readReaderRecord(ctx.sessionManager.getBranch());
+  }
+
+  /**
+   * Store the reader's marks and jump list: kept here for the next open, and
+   * appended to the session so a later start reads them from its branch.
+   */
+  private keep(record: ReaderRecord): void {
+    this.record = record;
+    this.pi.appendEntry(READER_ENTRY, record);
+  }
+
   /** Where the reader last left the cursor; the next opening puts it back there. */
   lastCursor(): Pos | undefined {
     return this.cursor;
   }
 
   /** Open the reader over the chat: the shortcut, the command and the prompt all land here. */
-  async open(ctx: ExtensionContext): Promise<void> {
+  async open(ctx: ExtensionContext, startMark?: string): Promise<void> {
     if (ctx.mode !== "tui") return;
     const stops: Array<() => void> = [];
     // pi-tui keeps this object by reference and re-resolves it every frame, so
@@ -5028,13 +5608,41 @@ class Surf {
     try {
       await ctx.ui.custom<void>(
         (tui, theme, keybindings, done) =>
-          this.view({ ctx, tui, theme, keybindings, options, stops, done }),
+          this.view({
+            ctx,
+            tui,
+            theme,
+            keybindings,
+            options,
+            stops,
+            done,
+            startMark,
+          }),
         { overlay: true, overlayOptions: options },
       );
     } finally {
       setPromptCursor(false);
       for (const stop of stops.splice(0)) stop();
     }
+  }
+
+  /**
+   * `/marks`: pick one of the reader's marks in a fuzzy finder and open the
+   * reader on it, or say there are none yet.
+   */
+  async showMarks(ctx: ExtensionContext): Promise<void> {
+    if (this.record.marks.length === 0) {
+      ctx.ui.notify("No marks: press m<char> while surfing", "warning");
+      return;
+    }
+    if (ctx.mode !== "tui") return;
+    const marks = marksOf(this.record);
+    const chosen = await ctx.ui.custom<string | undefined>(
+      (_tui, theme, keybindings, done) =>
+        new MarksFinder(theme, keybindings, marks, done),
+    );
+    if (chosen === undefined) return;
+    await this.open(ctx, chosen);
   }
 
   /** The overlay component: the chat it reads, the keys it takes and the effects it runs. */
@@ -5046,6 +5654,7 @@ class Surf {
     options,
     stops,
     done,
+    startMark,
   }: OverlayMount): SurfView {
     stops.push(this.pi.on("message_end", () => tui.requestRender()));
     // Cover only the chat: the prompt, the status line and the side panels stay
@@ -5072,6 +5681,8 @@ class Surf {
         };
       },
       lastCursor: () => this.lastCursor(),
+      startMark,
+      record: this.record,
       keymap: {
         ...this.config.keys,
         ...compilePromptKeys(this.config.keys.single, keybindings),
@@ -5086,6 +5697,7 @@ class Surf {
       notify: (text, level) => ctx.ui.notify(text, level),
       style: themed(theme),
       requestRender: () => tui.requestRender(),
+      keep: (record) => this.keep(record),
       close: (insert, cursor) => {
         this.cursor = cursor;
         // The prompt's own cursor comes back before the frame is painted.
@@ -5108,6 +5720,7 @@ export default function vimSurf(pi: ExtensionAPI): void {
   const surf = new Surf(pi, loadConfig(getAgentDir(), readIfExists));
 
   pi.on("session_start", (_event, ctx) => surf.remember(ctx));
+  pi.on("session_tree", (_event, ctx) => surf.followBranch(ctx));
 
   for (const key of surf.config.open) {
     pi.registerShortcut(key as KeyId, {
@@ -5119,5 +5732,10 @@ export default function vimSurf(pi: ExtensionAPI): void {
   pi.registerCommand("surf", {
     description: "Read the conversation with vim keys",
     handler: (_args, ctx) => surf.open(ctx),
+  });
+
+  pi.registerCommand("marks", {
+    description: "Pick a mark set while surfing and jump to it",
+    handler: (_args, ctx) => surf.showMarks(ctx),
   });
 }
