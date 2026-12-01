@@ -648,8 +648,10 @@ interface State {
   /** `m`, `` ` `` or `'` typed, waiting for the mark's character. */
   readonly markWaiting: MarkWaiting | null;
   /**
-   * Jump list, oldest first, with `jumpIndex` on the entry the last jump
-   * landed on; `ctrl+o` steps back from it and `ctrl+i` forward.
+   * Jump list, oldest first and holding one entry per row, with `jumpIndex` on
+   * the entry the cursor stands on; `ctrl+o` steps back from it and `ctrl+i`
+   * forward. The cursor can be off the list, on a row it reached without a
+   * jump, and `ctrl+o` then records it before stepping back.
    */
   readonly jumps: readonly Pos[];
   readonly jumpIndex: number;
@@ -3401,6 +3403,23 @@ const MAX_JUMP_LIST = 100;
 
 const samePos = (a: Pos, b: Pos): boolean => a.row === b.row && a.col === b.col;
 
+/** Jump list entries are keyed by row, as vim's list keeps one entry per line. */
+const sameRow = (a: Pos, b: Pos): boolean => a.row === b.row;
+
+/**
+ * `jumps` with `pos` appended, after the entry on its row if there is one: vim
+ * adds the position it leaves at the end of the list and drops the older entry
+ * for the same line, so `ctrl+o` reaches a line only once.
+ *
+ * @param jumps - Jump list to extend; not modified.
+ * @param pos - Position to record as the newest entry.
+ * @returns The new list, at most `MAX_JUMP_LIST` entries long.
+ */
+function addJump(jumps: readonly Pos[], pos: Pos): Pos[] {
+  const kept = jumps.filter((entry) => !sameRow(entry, pos));
+  return [...kept, pos].slice(-MAX_JUMP_LIST);
+}
+
 /**
  * Put the cursor on `pos` as a jump motion does, so the cell left behind joins
  * the jump list that `ctrl+o` walks back and `ctrl+i` forward.
@@ -3426,31 +3445,48 @@ function jumpedFrom(
 /**
  * The jump list after a jump from `from` to `to`. Entries past the current one
  * go, as vim drops what `ctrl+i` had left to redo; the cell left behind and the
- * cell landed on then follow, each only when it is not already the last entry.
+ * cell landed on then follow, each taking the place of the row's older entry -
+ * a jump that stays on one row leaves that row once, as vim leaves its line.
  */
 function withJump(
   state: State,
   from: Pos,
   to: Pos,
 ): Pick<State, "jumps" | "jumpIndex"> {
-  const jumps = state.jumps.slice(0, state.jumpIndex + 1);
-  const last = jumps[jumps.length - 1];
-  if (last === undefined || !samePos(last, from)) jumps.push(from);
-  const tail = jumps[jumps.length - 1];
-  if (tail === undefined || !samePos(tail, to)) jumps.push(to);
-  const kept = jumps.slice(Math.max(0, jumps.length - MAX_JUMP_LIST));
-  return { jumps: kept, jumpIndex: kept.length - 1 };
+  const kept = state.jumps.slice(0, state.jumpIndex + 1);
+  const jumps = addJump(addJump(kept, from), to);
+  return { jumps, jumpIndex: jumps.length - 1 };
+}
+
+/**
+ * `state` with the cursor on the jump list as its newest entry, which is what
+ * vim does when `ctrl+o` finds the cursor off the list: "the cursor position [is]
+ * added to the jump list, so you can get back to the position before the
+ * CTRL-O". A cursor the list already points at, or one off a list that still
+ * has entries `ctrl+i` can reach, is left alone: walking from an older entry
+ * goes on from that entry, as vim's pointer does.
+ */
+function recordCursor(state: State): State {
+  const newest = state.jumps.length - 1;
+  if (state.jumpIndex !== newest) return state;
+  const at = state.jumps[newest];
+  if (at !== undefined && samePos(at, state.cursor)) return state;
+  const jumps = addJump(state.jumps, state.cursor);
+  return { ...state, jumps, jumpIndex: jumps.length - 1 };
 }
 
 /** `ctrl+o` and `ctrl+i`: step the jump list one entry back or forward. */
 function walkJumps(state: State, step: 1 | -1): State {
-  const index = state.jumpIndex + step;
-  const target = state.jumps[index];
-  if (target === undefined) return state;
-  const row = clamp(target.row, 0, lastRow(state));
+  // Going back is what records a cursor no jump put on the list; `ctrl+i` has
+  // nothing newer to leave behind.
+  const from = step === -1 ? recordCursor(state) : state;
+  const index = from.jumpIndex + step;
+  const target = from.jumps[index];
+  if (target === undefined) return from;
+  const row = clamp(target.row, 0, lastRow(from));
   return move(
-    { ...state, jumpIndex: index },
-    { row, col: clampCol(state, row, target.col) },
+    { ...from, jumpIndex: index },
+    { row, col: clampCol(from, row, target.col) },
   );
 }
 

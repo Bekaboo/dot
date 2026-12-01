@@ -2225,15 +2225,90 @@ describe("vim-surf", () => {
       );
       const forward = run(back, "jumpForward");
       assert.deepEqual(forward.cursor, { row: 4, col: 0 }, "forward again");
-      const start = run(forward, "jumpBackward", "jumpBackward");
+      const oldest = run(forward, "jumpBackward", "jumpBackward");
       assert.deepEqual(
-        start.cursor,
-        { row: 4, col: 0 },
-        "the first place it ever left is the oldest entry",
+        oldest.cursor,
+        { row: 0, col: 0 },
+        "the oldest entry is the place the walk came back to",
       );
-      const past = run(start, "jumpBackward");
+      const past = run(oldest, "jumpBackward");
       assert.equal(past.jumpIndex, 0, "there is no entry before the oldest");
-      assert.deepEqual(past.cursor, start.cursor);
+      assert.deepEqual(past.cursor, oldest.cursor);
+    });
+
+    test("the list holds a row once, so walking it never stops on a row twice", () => {
+      // vim inserts the position a jump leaves at the end of the list and drops
+      // the older entry for the same line: old positions are reached only once.
+      const there = run(open(5), "fileStart", "fileEnd", "fileStart");
+      assert.deepEqual(
+        there.jumps.map(({ row }) => row),
+        [4, 0],
+        "three jumps between two rows leave two entries",
+      );
+      const back = run(there, "jumpBackward");
+      assert.deepEqual(back.cursor, { row: 4, col: 0 });
+      const oldest = run(back, "jumpBackward");
+      assert.equal(oldest.jumpIndex, 0, "the row 4 entry is the oldest");
+      assert.deepEqual(oldest.cursor, back.cursor, "nothing older to reach");
+    });
+
+    test("jumpBackward records a cursor no jump put on the list, so jumpForward returns to it", () => {
+      // vim adds the cursor to the list when a walk finds it off the newest
+      // entry, so the place before the walk can be reached again.
+      const scrolled = run(open(5), "fileStart", "down", "down");
+      assert.deepEqual(scrolled.cursor, { row: 2, col: 0 });
+      const back = run(scrolled, "jumpBackward");
+      assert.deepEqual(
+        back.cursor,
+        { row: 0, col: 0 },
+        "to the newest entry before the row it left",
+      );
+      assert.deepEqual(
+        back.jumps.map(({ row }) => row),
+        [4, 0, 2],
+        "the row it left is the newest entry",
+      );
+      assert.deepEqual(
+        run(back, "jumpForward").cursor,
+        { row: 2, col: 0 },
+        "forward puts the cursor back on the row the walk left",
+      );
+      assert.deepEqual(
+        run(scrolled, "jumpForward").jumps,
+        scrolled.jumps,
+        "forward has nothing newer, so it records nothing",
+      );
+    });
+
+    test("a walk from an older entry goes on from it, as vim's pointer does", () => {
+      const walked = run(open(5), "fileStart", "fileEnd", "jumpBackward");
+      assert.equal(walked.jumpIndex, 0, "walking back twice leaves the oldest");
+      const moved = run(walked, "down", "down");
+      const back = run(moved, "jumpBackward");
+      assert.deepEqual(back.cursor, moved.cursor, "there is nothing older");
+      assert.deepEqual(
+        back.jumps,
+        walked.jumps,
+        "a walk from an older entry records nothing",
+      );
+    });
+
+    test("a jump inside one row leaves that row with one entry", () => {
+      const oneRow = createState(["a (b) c"], { height: 1, follow: false });
+      const onParen = run(oneRow, "right", "right");
+      assert.deepEqual(onParen.cursor, { row: 0, col: 2 });
+      const matched = run(onParen, "matchBracket");
+      assert.deepEqual(matched.cursor, { row: 0, col: 4 });
+      assert.deepEqual(
+        matched.jumps.map(({ row }) => row),
+        [0],
+        "the row is in the list once, as vim keeps one entry per line",
+      );
+      assert.deepEqual(
+        run(matched, "jumpBackward").cursor,
+        matched.cursor,
+        "one entry, so nothing older to reach",
+      );
     });
 
     test("a search the prompt walked through is one jump, from where it opened", () => {
@@ -4570,8 +4645,9 @@ describe("vim-surf", () => {
         // Jump to the top, mark it, then leave the reader.
         await sessionStart([], "startup");
         const surfing = commands.get("surf").handler("", context([]));
-        mounts[0].handleInput("gg");
-        mounts[0].handleInput("ma");
+        mounts[0].perform("fileStart");
+        mounts[0].perform("setMark");
+        mounts[0].handleInput("a");
         const record = appended.at(-1);
         assert.equal(record.customType, "vim-surf-reader");
         assert.deepEqual(
@@ -4591,20 +4667,26 @@ describe("vim-surf", () => {
           ],
           "the jump list went to the session too",
         );
-        mounts[0].handleInput("q");
+        mounts[0].perform("close");
         await surfing;
 
-        // A reload reads the record back from its branch: the jump list walks
-        // back to the row it kept, and `/marks` lists the mark.
+        // A reload reads the record back from its branch. The reader opens at
+        // the end of the chat, off the jump list, so `jumpBackward` records that
+        // cell and walks to the row the record kept, and `jumpForward` brings
+        // the cursor back to where the reader opened.
         await sessionStart(appended, "reload");
         const resuming = commands.get("surf").handler("", context(appended));
+        const cursorRow = (mounted) =>
+          mounted.render(30).findIndex((row) => row.includes("<"));
         mounts[1].perform("jumpBackward");
+        assert.equal(cursorRow(mounts[1]), 0, "back to the row it kept");
+        mounts[1].perform("jumpForward");
         assert.equal(
-          mounts[1].render(30).findIndex((row) => row.includes("<")),
+          cursorRow(mounts[1]),
           1,
-          "the jump list is back on the row it kept",
+          "forward to the row the reader opened on",
         );
-        mounts[1].handleInput("q");
+        mounts[1].perform("close");
         await resuming;
 
         const choosing = commands.get("marks").handler("", context(appended));
@@ -4625,7 +4707,7 @@ describe("vim-surf", () => {
           0,
           "the reader opens with the cursor on the marked row",
         );
-        mounts[3].handleInput("q");
+        mounts[3].perform("close");
         await choosing;
 
         // Another branch has no record of that mark.
