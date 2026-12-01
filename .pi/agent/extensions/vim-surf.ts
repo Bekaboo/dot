@@ -5831,7 +5831,9 @@ class Surf {
 
   /** Dispatch the restart command, which Pi runs with the context it needs. */
   private requestRestart(fresh: boolean): void {
-    const command = fresh ? `${RESTART_COMMAND} new` : RESTART_COMMAND;
+    // Pi dispatches a command only when the text starts with a slash; without
+    // it the text would reach the model as an ordinary user message.
+    const command = `/${RESTART_COMMAND}${fresh ? " new" : ""}`;
     this.pi.sendUserMessage(command, { expandPromptTemplates: true });
   }
 

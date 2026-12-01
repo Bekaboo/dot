@@ -4613,6 +4613,7 @@ describe("vim-surf", () => {
       try {
         const shortcuts = new Map();
         const commands = new Map();
+        const sent = [];
         const listeners = new Map();
         const on = (event, handler) => {
           const list = listeners.get(event) ?? [];
@@ -4628,6 +4629,7 @@ describe("vim-surf", () => {
         vimSurf({
           registerShortcut: (key, options) => shortcuts.set(key, options),
           registerCommand: (name, options) => commands.set(name, options),
+          sendUserMessage: (content, options) => sent.push([content, options]),
           on,
         });
         assert.deepEqual([...shortcuts.keys()], [...ENTRY_KEYS.open]);
@@ -4718,6 +4720,47 @@ describe("vim-surf", () => {
         component.perform("close");
         await opening;
         assert.equal(watching(), 0, "closing releases the listener");
+
+        // `ZR` dispatches Pi's reload command. Without the leading slash Pi
+        // would send the text to the model as an ordinary user message.
+        const openAgain = () =>
+          command.handler("", {
+            mode: "tui",
+            cwd: agentDir,
+            isIdle: () => true,
+            abort: () => {},
+            shutdown: () => {},
+            ui: {
+              custom: (factory) => {
+                const mounted = new Promise((resolve) => {
+                  finish = resolve;
+                });
+                component = factory(
+                  tui,
+                  theme,
+                  new KeybindingsManager(TUI_KEYBINDINGS),
+                  finish,
+                );
+                return mounted;
+              },
+              notify: () => {},
+            },
+          });
+        const reloading = openAgain();
+        component.perform("restart");
+        assert.deepEqual(sent.at(-1), [
+          "/surf-reload",
+          { expandPromptTemplates: true },
+        ]);
+        await reloading;
+
+        const reloadingFresh = openAgain();
+        component.perform("restart", 8);
+        assert.deepEqual(sent.at(-1), [
+          "/surf-reload new",
+          { expandPromptTemplates: true },
+        ]);
+        await reloadingFresh;
       } finally {
         if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = previous;
