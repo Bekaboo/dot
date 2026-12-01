@@ -9,8 +9,14 @@
  * Esc in the prompt's vim NORMAL mode enters the reader too (`vimSurf.fromPrompt`);
  * overlays keep their own Esc, because the prompt editor never sees their keys.
  *
- * Default keys, all replaceable in `vimSurf.keys`:
+ * Default keys, all replaceable in `vimSurf.keys`, count are supported, e.g.
+ * `5j`, `3gg`, `2ctrl+d`, `5yy`:
  *
+ * - Entering and exit the transcript zone:
+ *   - `vimSurf.open` (`ctrl+q`) to enter transcript and start surfing
+ *   - `q` returns to the prompt
+ *   - `i` returns and keeps typing (INSERT)
+ *   - `esc` or `ctrl+c` closes or leaves a selection
  * - Move:
  *   - `w`, `b`, `e`, the WORDS `W`, `B`, `E`, and `ge`/`gE` back
  *   - `0` and `$` within one, `gg`/`G` to the ends of the buffer or, given a
@@ -20,6 +26,10 @@
  *   - `%` to the matching bracket
  *   - `[count]%` that far down the transcript, the `percentJump` action
  *   - `[[`/`]]` to go to the previous/next user message
+ * - Scrolling:
+ *   - `ctrl+d`/`ctrl+u` half of one, `ctrl+f`/`ctrl+b` a whole one
+ *   - `ctrl+e`/`ctrl+y` a single one
+ *   - `zt`, `zz` and `zb` put the cursor row at the top/middle/bottom
  * - Text selection and copying:
  *   - `v`/`V`/`ctrl+v` enters visual mode
  *   - `gv` reselects the last selection, its mode and ends kept
@@ -31,41 +41,30 @@
  *   - `yi"`/`ya"`, and the same with `'` and `` ` ``
  *   - `y` in visual mode copies the selected text
  *   - `Y` copies to the end of the row
- * - Scrolling:
- *   - `ctrl+d`/`ctrl+u` half of one, `ctrl+f`/`ctrl+b` a whole one
- *   - `ctrl+e`/`ctrl+y` a single one
- *   - `zt`, `zz` and `zb` put the cursor row at the top/middle/bottom
- * - Jumps and marks:
- *   - `ctrl+o`/`ctrl+i` walk the jump list back and forward
- *   - `m<char>` sets a mark, `` ` `` jumps to it, `'` to start of its line
- *   - `` g` `` and `g'` go to the same two places without changing the jump list
- *   - `/marks` picks a mark in a fuzzy finder
  * - Search:
  *   - `/` and `?` with `n`/`N`
  *   - `alt+/`/`alt+?` the same, but only inside the selection
  *   - `ctrl+g`/`ctrl+t` step the preview to the next and previous match
  *   - `*`/`#` for the word or selection under the cursor
  *   - `ctrl+l` clears the highlights but keeps the pattern for `n`/`N`
- * - Links and files:
- *   - `gx` opens a URL
- *   - `gf`/`]f` open a file at its line in `$VISUAL`/`$EDITOR`
+ * - Jumps and marks:
+ *   - `ctrl+o`/`ctrl+i` walk the jump list back and forward
+ *   - `m<char>` sets a mark, `` ` `` jumps to it, `'` to start of its line
+ *   - `` g` `` and `g'` go to the same two places without changing the jump list
+ *   - `/marks` picks a mark in a fuzzy finder
  * - Folds:
  *   - `za`, `zo` and `zc` toggle, open and close the tool output or the
  *     thinking of the block under the cursor
  *   - `zR` and `zM` open or close every block of the kind the cursor's own
  *     block folds
+ * - Links and files:
+ *   - `gx` opens a URL
+ *   - `gf`/`]f` open a file at its line in `$VISUAL`/`$EDITOR`
  * - Leaving Pi:
  *   - `ZZ` quits Pi, refusing while the model is still answering
  *   - `ZQ` quits Pi at once, aborting the response
  *   - `ZR` reloads Pi; `[count]ZR` starts an empty session instead, and a
  *     count of 9 does so even while the model is still answering
- * - Entering and exit the transcript zone:
- *   - `vimSurf.open` (`ctrl+q`) to enter transcript and start surfing
- *   - `q` returns to the prompt
- *   - `i` returns and keeps typing (INSERT)
- *   - `esc` or `ctrl+c` closes or leaves a selection
- *
- * A count repeats the next motion: `5j`, `3gg`, `2ctrl+d`, `5yy`.
  */
 
 import { spawn, spawnSync } from "node:child_process";
