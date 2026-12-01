@@ -44,7 +44,9 @@ import vimSurf, {
   paragraphBackward,
   paragraphForward,
   parseKeySpec,
+  pasteIntoPrompt,
   plain,
+  putInPrompt,
   readChat,
   readConfig,
   regionFromRect,
@@ -886,6 +888,62 @@ describe("vim-surf", () => {
       );
     });
 
+    test("a yank fills the register and p or P puts it into the prompt", () => {
+      const yanked = runAction(open(), "yankLine").state;
+      assert.deepEqual(
+        yanked.register,
+        { text: "tail", linewise: true },
+        "`yy` leaves its row in the register as rows",
+      );
+      assert.deepEqual(runAction(yanked, "putBefore").effect, {
+        type: "paste",
+        register: { text: "tail", linewise: true },
+        after: false,
+      });
+      assert.deepEqual(handleKey(yanked, "p", keymap).effect, {
+        type: "paste",
+        register: { text: "tail", linewise: true },
+        after: true,
+      });
+      assert.deepEqual(handleKey(yanked, "P", keymap).effect, {
+        type: "paste",
+        register: { text: "tail", linewise: true },
+        after: false,
+      });
+    });
+
+    test("a visual yank leaves exactly the selection in the register", () => {
+      const selected = press(keymap, open(), "v", "l", "l", "y");
+      assert.deepEqual(selected.register, { text: "tai", linewise: false });
+      assert.deepEqual(runAction(selected, "putAfter").effect, {
+        type: "paste",
+        register: { text: "tai", linewise: false },
+        after: true,
+      });
+    });
+
+    test("y. and a linewise motion leave rows in the register", () => {
+      assert.deepEqual(runAction(open(), "yankCode").state.register, {
+        text: "question two\ntail",
+        linewise: true,
+      });
+      const lines = press(keymap, run(open(), "fileStart"), "y", "j");
+      assert.deepEqual(lines.register, {
+        text: "hello there\nanswer one here",
+        linewise: true,
+      });
+    });
+
+    test("p and P before any yank say there is nothing to paste and keep the reader open", () => {
+      for (const token of ["p", "P"]) {
+        const result = handleKey(open(), token, keymap);
+        assert.deepEqual(result.effect, {
+          type: "notice",
+          text: "Nothing to paste",
+        });
+      }
+    });
+
     test("close leaves the reader, closeInsert leaves it into INSERT; cancel clears a selection first", () => {
       const closed = { type: "close", insert: false };
       assert.deepEqual(runAction(open(), "close").effect, closed);
@@ -1119,6 +1177,7 @@ describe("vim-surf", () => {
 
     test("topLine, centerLine and bottomLine put the cursor row at the top, middle and bottom", () => {
       const keys = compileKeys({
+        putBefore: [],
         topLine: ["P"],
         centerLine: ["M"],
         bottomLine: ["X"],
@@ -3716,6 +3775,7 @@ describe("vim-surf", () => {
         style: MARK_STYLE,
         requestRender: () => {},
         close: () => closed.push(true),
+        paste: () => {},
         leave: () => true,
         ...overrides,
       });
@@ -3750,6 +3810,21 @@ describe("vim-surf", () => {
       view.perform("close");
       view.perform("closeInsert");
       assert.deepEqual(closed, [false, true]);
+    });
+
+    test("putAfter and putBefore hand the last yank to the prompt", () => {
+      const pasted = [];
+      const { view } = mount(["alpha"], {
+        paste: (register, after, cursor) =>
+          pasted.push([register, after, cursor]),
+      });
+      view.perform("yankLine");
+      view.perform("putAfter");
+      view.perform("putBefore");
+      assert.deepEqual(pasted, [
+        [{ text: "alpha", linewise: true }, true, { row: 0, col: 0 }],
+        [{ text: "alpha", linewise: true }, false, { row: 0, col: 0 }],
+      ]);
     });
 
     test("quit and restart record what Pi should do, then close the reader", () => {
@@ -4464,12 +4539,40 @@ describe("vim-surf", () => {
      * @param status - What `pi-vim-editor` reports, or undefined for a plain editor.
      * @param jumpMode - Pi's pending character jump.
      */
-    function editor(status, jumpMode = null) {
+    /**
+     * A prompt editor: a modal one reports `status` and moves itself on the keys
+     * that leave a mode, as `pi-vim-editor` does; a plain one has no status.
+     *
+     * @param status - What `pi-vim-editor` reports, or undefined for a plain editor.
+     * @param jumpMode - Pi's pending character jump.
+     * @param prompt - The text it holds and where its caret stands in it.
+     */
+    function editor(status, jumpMode = null, prompt = {}) {
       const keys = [];
+      const pasted = [];
+      const text = prompt.text ?? "";
+      const cursor = prompt.cursor ?? { line: 0, col: 0 };
       const result = {
         keys,
+        pasted,
         jumpMode,
-        handleInput: (data) => keys.push(data),
+        status,
+        autocomplete: false,
+        handleInput: (data) => {
+          keys.push(data);
+          if (status === undefined) return;
+          // Esc closes an autocomplete first, then leaves INSERT, REPLACE or a
+          // selection, or drops a pending command.
+          if (data === "\x1b") {
+            if (result.autocomplete) result.autocomplete = false;
+            else if (status.pending !== "") status.pending = "";
+            else if (status.mode !== "normal") status.mode = "normal";
+          }
+          if (data === "i" || data === "A") status.mode = "insert";
+        },
+        getText: () => text,
+        getCursor: () => cursor,
+        insertTextAtCursor: (value) => pasted.push(value),
         render: () => [`${CURSOR_MARKER}a${renderFakeCursor("b")}c`],
       };
       if (status !== undefined) {
@@ -4631,6 +4734,175 @@ describe("vim-surf", () => {
       plainSlot.build();
       enterInsert();
       assert.deepEqual(plain.keys, [], "a plain editor is always typing");
+    });
+
+    test("putInPrompt puts rows below or above the caret's line, and characters after or before its own", () => {
+      const rows = { text: "one\ntwo", linewise: true };
+      const chars = { text: "one", linewise: false };
+      const at = (text, col, line = 0) => ({ text, cursor: { line, col } });
+
+      assert.deepEqual(putInPrompt(at("ask: ", 2), rows, true), {
+        keys: ["A"],
+        text: "\none\ntwo",
+      });
+      assert.deepEqual(putInPrompt(at("ask: ", 2), rows, false), {
+        keys: ["0"],
+        text: "one\ntwo\n",
+      });
+      assert.deepEqual(putInPrompt(at("abc", 1), chars, true), {
+        keys: ["l"],
+        text: "one",
+      });
+      assert.deepEqual(putInPrompt(at("abc", 1), chars, false), {
+        keys: [],
+        text: "one",
+      });
+      assert.deepEqual(
+        putInPrompt(at("abc", 2), chars, true),
+        { keys: ["A"], text: "one" },
+        "the last character is where l no longer moves",
+      );
+      assert.deepEqual(
+        putInPrompt(at("abc", 3), chars, true),
+        { keys: [], text: "one" },
+        "a caret past the last character is already after it",
+      );
+      assert.deepEqual(
+        putInPrompt(at("abc\nd", 0, 1), chars, true),
+        { keys: ["A"], text: "one" },
+        "the caret's own line is the one that counts",
+      );
+      assert.deepEqual(
+        putInPrompt(at("", 0), rows, true),
+        { keys: [], text: "one\ntwo" },
+        "an empty prompt has no cell to put around",
+      );
+      assert.deepEqual(putInPrompt(at("", 0), rows, false), {
+        keys: [],
+        text: "one\ntwo",
+      });
+    });
+
+    test("pasteIntoPrompt moves a modal prompt as vim's p and P do, then puts the text", () => {
+      const put = (text, cursor, register, after) => {
+        const at = editor({ mode: "normal", pending: "" }, null, {
+          text,
+          cursor,
+        });
+        const { ui, build } = slot(at);
+        installPromptEntry(ui, "escape", () => {});
+        build();
+        pasteIntoPrompt(register, after);
+        return at;
+      };
+      const rows = { text: "one\ntwo", linewise: true };
+
+      const below = put("ask: ", { line: 0, col: 2 }, rows, true);
+      assert.deepEqual(
+        below.keys,
+        ["A", "\x1b"],
+        "A ends the line in INSERT, so one Esc goes back to NORMAL",
+      );
+      assert.equal(below.status.mode, "normal", "the prompt keeps NORMAL");
+      assert.deepEqual(below.pasted, ["\none\ntwo"]);
+
+      const above = put("ask: ", { line: 0, col: 2 }, rows, false);
+      assert.deepEqual(above.keys, ["0"], "NORMAL needs no key to stay");
+      assert.equal(above.status.mode, "normal");
+      assert.deepEqual(above.pasted, ["one\ntwo\n"]);
+
+      const chars = put(
+        "abc",
+        { line: 0, col: 0 },
+        { text: "one", linewise: false },
+        true,
+      );
+      assert.deepEqual(chars.keys, ["l"]);
+      assert.equal(chars.status.mode, "normal");
+      assert.deepEqual(chars.pasted, ["one"], "characters are put as they are");
+    });
+
+    test("a put after INSERT leaves the prompt typing", () => {
+      const status = { mode: "insert", pending: "" };
+      const typing = editor(status, null, {
+        text: "ask: ",
+        cursor: { line: 0, col: 5 },
+      });
+      const typingSlot = slot(typing);
+      installPromptEntry(typingSlot.ui, "escape", () => {});
+      typingSlot.build();
+      pasteIntoPrompt({ text: "one\ntwo", linewise: true }, false);
+      assert.deepEqual(typing.keys, ["\x1b", "0", "i"]);
+      assert.equal(status.mode, "insert", "typing stays typing");
+    });
+
+    test("a put after REPLACE ends in NORMAL, since i would overtype a character", () => {
+      const status = { mode: "replace", pending: "" };
+      const replacing = editor(status, null, {
+        text: "abc",
+        cursor: { line: 0, col: 1 },
+      });
+      const replacingSlot = slot(replacing);
+      installPromptEntry(replacingSlot.ui, "escape", () => {});
+      replacingSlot.build();
+      pasteIntoPrompt({ text: "one", linewise: false }, false);
+      assert.deepEqual(replacing.keys, ["\x1b"]);
+      assert.equal(status.mode, "normal");
+    });
+
+    test("pasteIntoPrompt reaches NORMAL before moving the caret, but never sends the key that reopens the reader", () => {
+      const typing = editor({ mode: "insert", pending: "" }, null, {
+        text: "abc",
+        cursor: { line: 0, col: 0 },
+      });
+      const typingSlot = slot(typing);
+      installPromptEntry(typingSlot.ui, "escape", () => {});
+      typingSlot.build();
+      pasteIntoPrompt({ text: "one", linewise: false }, true);
+      assert.deepEqual(typing.keys, ["\x1b", "l", "i"]);
+
+      const pending = editor({ mode: "normal", pending: "d" }, null, {
+        text: "abc",
+        cursor: { line: 0, col: 0 },
+      });
+      const pendingSlot = slot(pending);
+      installPromptEntry(pendingSlot.ui, "escape", () => {});
+      pendingSlot.build();
+      pasteIntoPrompt({ text: "one", linewise: false }, false);
+      assert.deepEqual(
+        pending.keys,
+        ["\x1b"],
+        "the half-typed command goes with no put key after it",
+      );
+
+      const searching = editor({ mode: "insert", pending: "" }, null, {
+        text: "abc",
+        cursor: { line: 0, col: 0 },
+      });
+      searching.autocomplete = true;
+      const searchingSlot = slot(searching);
+      installPromptEntry(searchingSlot.ui, "escape", () => {});
+      searchingSlot.build();
+      pasteIntoPrompt({ text: "one", linewise: false }, false);
+      assert.deepEqual(
+        searching.keys,
+        ["\x1b", "\x1b", "i"],
+        "one Esc closes the autocomplete, the next leaves INSERT",
+      );
+    });
+
+    test("a plain prompt takes either key's text at its caret", () => {
+      const plain = editor(undefined);
+      const plainSlot = slot(plain);
+      installPromptEntry(plainSlot.ui, "escape", () => {});
+      plainSlot.build();
+      pasteIntoPrompt({ text: "one\ntwo", linewise: true }, true);
+      assert.deepEqual(
+        plain.keys,
+        [],
+        "there is no NORMAL mode to move it with",
+      );
+      assert.deepEqual(plain.pasted, ["one\ntwo"]);
     });
 
     test("a slot without editor support, or a plain editor, is left alone", () => {

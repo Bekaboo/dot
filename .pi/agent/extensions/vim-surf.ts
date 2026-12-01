@@ -4,7 +4,7 @@
  * Pi has no read-only way to move through the whole conversation with vim keys,
  * so this extension opens an overlay over the chat's own rendered content,
  * colors included, and leaves the prompt and the status line in place. Nothing
- * is ever edited.
+ * in the transcript is ever edited.
  *
  * Esc in the prompt's vim NORMAL mode enters the reader too (`vimSurf.fromPrompt`);
  * overlays keep their own Esc, because the prompt editor never sees their keys.
@@ -43,6 +43,7 @@
  *   - `Y` copies to the end of the row
  *   - `y.` copies the code block under the cursor, else the chat block it is
  *     in: a user message, a tool block, a thinking block or a response
+ *   - `p` puts the last yank in the prompt after the cursor, and `P` before it
  * - Search:
  *   - `/` and `?` with `n`/`N`
  *   - `alt+/`/`alt+?` the same, but only inside the selection
@@ -295,6 +296,8 @@ export const DEFAULT_KEYS = {
   swapEnds: ["o"],
   swapSides: ["O"],
   yankCode: ["y."],
+  putAfter: ["p"],
+  putBefore: ["P"],
   openUrl: ["gx"],
   openFile: ["gf", "]f"],
   openFold: ["zo"],
@@ -579,8 +582,18 @@ interface VisualSelection {
   /** Both ends the selection had; `cursor` is where the cursor was left. */
   readonly anchor: Pos;
   readonly cursor: Pos;
-  /** A blockwise `$` widens every row to its end; this is the column that asks for it. */
+  /** Last selection of a blockwise `$`; this is the column it asked for. */
   readonly wantCol: number | null;
+}
+
+/**
+ * The reader's last yank: the text `p` and `P` put in the prompt, and how vim
+ * lays it out there.
+ */
+interface Register {
+  readonly text: string;
+  /** Whole rows, which go below the prompt's line with `p` and above it with `P`. */
+  readonly linewise: boolean;
 }
 
 type OpenTarget =
@@ -600,6 +613,7 @@ type Effect =
   | { type: "close"; insert: boolean }
   | Leave
   | { type: "copy"; text: string }
+  | { type: "paste"; register: Register; after: boolean }
   | { type: "notice"; text: string }
   | { type: "fold"; mode: FoldMode }
   | { type: "foldAll"; mode: FoldAllMode }
@@ -637,6 +651,8 @@ interface State {
   readonly lastVisual: VisualSelection | null;
   /** `i` or `a` typed in a selection, waiting for the object's key. */
   readonly visualObject: "i" | "a" | null;
+  /** The last yank, which `p` and `P` put into the prompt; null before one. */
+  readonly register: Register | null;
   /** Keys held back while a longer key sequence is still possible. */
   readonly pending: readonly string[];
   /** `y` waiting for the motion or the object it copies; null outside one. */
@@ -1089,6 +1105,8 @@ interface SurfDeps {
   requestRender(): void;
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
   close(insert: boolean, cursor: Pos): void;
+  /** Leave the reader and put `register` in the prompt, as `p` or `P` would. */
+  paste(register: Register, after: boolean, cursor: Pos): void;
   /**
    * `ZZ`, `ZQ` and `ZR`: record what Pi should do once the reader has closed.
    * False when a running response blocks it and the request is not forced.
@@ -1114,8 +1132,24 @@ interface VimStatus {
   pending: string;
 }
 
+/** Where a caret sits in a prompt: the row, and the cell within that row. */
+interface PromptCursor {
+  readonly line: number;
+  readonly col: number;
+}
+
+/** What a put does to a prompt: the keys to move its caret, and the text to put. */
+interface Put {
+  readonly keys: readonly string[];
+  readonly text: string;
+}
+
 interface EditorLike {
   handleInput(data: string): void;
+  /** Put `text` in at the cursor, as one undo step, as a paste would. */
+  insertTextAtCursor(text: string): void;
+  getText(): string;
+  getCursor(): PromptCursor;
   render?(width: number): string[];
   /** Pi's own `Ctrl-]` character jump waits for a character while this is set. */
   jumpMode?: unknown;
@@ -2274,6 +2308,7 @@ export function createState(
     anchor: null,
     lastVisual: null,
     visualObject: null,
+    register: null,
     pending: [],
     operator: null,
     operatorKeys: [],
@@ -2824,22 +2859,35 @@ function copyTo(
     : copyRange(state, range.start, range.end);
 }
 
+/**
+ * A yank: `next` is the state it leaves, and the text it copied becomes the
+ * register that `p` and `P` put in the prompt.
+ */
+function yanked(next: State, text: string, linewise: boolean): HandleResult {
+  return {
+    state: { ...next, register: { text, linewise } },
+    effect: { type: "copy", text },
+  };
+}
+
 /** Copy a character range and put the cursor on its first character. */
 function copyRange(state: State, start: Pos, end: Pos): HandleResult {
-  return {
-    state: move(clearOperator(state), start),
-    effect: { type: "copy", text: rangeText(state.lines, start, end) },
-  };
+  return yanked(
+    move(clearOperator(state), start),
+    rangeText(state.lines, start, end),
+    false,
+  );
 }
 
 /** Copy whole rows and put the cursor on the first one. */
 function copyRows(state: State, start: number, end: number): HandleResult {
   const low = clamp(Math.min(start, end), 0, lastRow(state));
   const high = clamp(Math.max(start, end), 0, lastRow(state));
-  return {
-    state: move(clearOperator(state), { row: low, col: 0 }),
-    effect: { type: "copy", text: state.lines.slice(low, high + 1).join("\n") },
-  };
+  return yanked(
+    move(clearOperator(state), { row: low, col: 0 }),
+    state.lines.slice(low, high + 1).join("\n"),
+    true,
+  );
 }
 
 /** An operator that found nothing says so instead of copying an empty string. */
@@ -3042,8 +3090,11 @@ function counted(
     }
     case "yankLine": {
       const row = state.cursor.row;
-      const text = state.lines.slice(row, row + count).join("\n");
-      return { state, effect: { type: "copy", text } };
+      return yanked(
+        state,
+        state.lines.slice(row, row + count).join("\n"),
+        true,
+      );
     }
   }
   return undefined;
@@ -3099,30 +3150,35 @@ export function runAction(
     case "yank":
       return yankSelection(state);
     case "yankLine":
+      return yanked(state, state.lines[state.cursor.row] ?? "", true);
+    case "putAfter":
+    case "putBefore": {
+      const register = state.register;
+      if (register === null || register.text === "") {
+        return { state, effect: { type: "notice", text: "Nothing to paste" } };
+      }
       return {
         state,
-        effect: { type: "copy", text: state.lines[state.cursor.row] ?? "" },
+        effect: { type: "paste", register, after: action === "putAfter" },
       };
+    }
     case "yankToEnd":
       // `Y` copies to the end of the row, except in a selection, where vim
       // copies the lines it covers.
       if (state.mode !== "normal") return yankSelection(state, true);
-      return {
+      return yanked(
         state,
-        effect: {
-          type: "copy",
-          text: (state.lines[state.cursor.row] ?? "").slice(state.cursor.col),
-        },
-      };
+        (state.lines[state.cursor.row] ?? "").slice(state.cursor.col),
+        false,
+      );
     case "swapEnds":
       return swapEnds(state);
     case "swapSides":
       return swapEnds(state, true);
     case "yankCode": {
       const text = blockText(state);
-      return text === null
-        ? nothingToYank(state)
-        : { state, effect: { type: "copy", text } };
+      // `y.` copies a whole chat block or code block, which puts as rows.
+      return text === null ? nothingToYank(state) : yanked(state, text, true);
     }
     case "openUrl": {
       const selection = selectedContent(state);
@@ -3801,7 +3857,7 @@ function yankSelection(state: State, asLines?: boolean): HandleResult {
     ? state.lines.slice(bounds.start.row, bounds.end.row + 1).join("\n")
     : selectionText(state, bounds);
   const cursor = wholeLines ? { row: bounds.start.row, col: 0 } : bounds.start;
-  return { state: move(done, cursor), effect: { type: "copy", text } };
+  return yanked(move(done, cursor), text, wholeLines);
 }
 
 /** Run one of vim's prompt keys: abort, finish, or step the preview a match. */
@@ -5355,6 +5411,9 @@ export class SurfView implements Component {
           .copy(effect.text)
           .catch((error: unknown) => this.fail("Copy failed", error));
         return;
+      case "paste":
+        this.deps.paste(effect.register, effect.after, this.state.cursor);
+        return;
       case "open-url":
       case "open-file":
         void this.deps
@@ -5661,6 +5720,99 @@ export function enterInsert(): void {
   if (editor === undefined) return;
   const status = vimStatus(editor);
   if (status !== undefined && status.mode !== "insert") editor.handleInput("i");
+}
+
+/**
+ * Where vim's `p` or `P` puts a yank in a prompt: the NORMAL-mode keys that
+ * move its caret there, and the text to put once they have.
+ *
+ * A vim caret stands on a character while Pi's editor keeps it between two, so
+ * `after` names the gap just past the caret's character: `l` steps onto the next
+ * character, and a line's last character is where `l` stops moving, so `A`
+ * finishes the line instead. An empty prompt has no cell to put around, so both
+ * keys simply fill it.
+ *
+ * @param prompt - The prompt's text and where its caret stands in it.
+ * @param register - The yank to put.
+ * @param after - True for `p`, which puts below the rows or after the character.
+ */
+export function putInPrompt(
+  prompt: { readonly text: string; readonly cursor: PromptCursor },
+  register: Register,
+  after: boolean,
+): Put {
+  const { text } = prompt;
+  if (text === "") return { keys: [], text: register.text };
+  if (register.linewise) {
+    return after
+      ? { keys: ["A"], text: `\n${register.text}` }
+      : { keys: ["0"], text: `${register.text}\n` };
+  }
+  if (!after) return { keys: [], text: register.text };
+  const line = text.split("\n")[prompt.cursor.line] ?? "";
+  const col = prompt.cursor.col;
+  // The caret is already past the last character when there is none to step onto.
+  if (col >= line.length) return { keys: [], text: register.text };
+  return {
+    keys: col === line.length - 1 ? ["A"] : ["l"],
+    text: register.text,
+  };
+}
+
+/**
+ * Leave a modal prompt in NORMAL with nothing half-typed, as its motion keys
+ * want it and as a put leaves it when it did not start out typing.
+ *
+ * Esc does one job per press -- close an open autocomplete, leave INSERT,
+ * REPLACE or a selection, or drop a pending command -- so INSERT with an
+ * autocomplete open takes two. NORMAL with nothing pending is the one state
+ * that must not get one: the prompt would take it back and reopen the reader.
+ *
+ * @returns False for a plain prompt, which has no modes to move it with.
+ */
+function toNormal(editor: EditorLike): boolean {
+  const ready = (): boolean => {
+    const status = vimStatus(editor);
+    return (
+      status !== undefined && status.mode === "normal" && status.pending === ""
+    );
+  };
+  if (vimStatus(editor) === undefined) return false;
+  while (!ready()) editor.handleInput(ESC);
+  return true;
+}
+
+/**
+ * Put the reader's last yank into the prompt where vim's `p` or `P` would, and
+ * leave the prompt in the mode it had while the reader had the keyboard: a put
+ * after INSERT leaves it typing, as `i` does, and any other mode leaves it in
+ * NORMAL, as `q` does.
+ *
+ * A plain prompt has no NORMAL mode to move its caret with, so both keys put the
+ * text at the caret, where `P` puts it, and it is always typing.
+ *
+ * @param register - The yank: its text, and whether it covers whole rows.
+ * @param after - True for `p`, which puts below the rows or after the character.
+ */
+export function pasteIntoPrompt(register: Register, after: boolean): void {
+  const editor = promptEditor;
+  if (editor === undefined) return;
+  // The prompt's mode does not change while the reader reads, so the one read
+  // here is the one to go back to.
+  const typing = vimStatus(editor)?.mode === "insert";
+  if (!toNormal(editor)) {
+    editor.insertTextAtCursor(register.text);
+    return;
+  }
+  const put = putInPrompt(
+    { text: editor.getText(), cursor: editor.getCursor() },
+    register,
+    after,
+  );
+  for (const key of put.keys) editor.handleInput(key);
+  editor.insertTextAtCursor(put.text);
+  if (typing) enterInsert();
+  else toNormal(editor);
 }
 
 /** The vim status of a decorated editor, or undefined when it is not one. */
@@ -6012,15 +6164,35 @@ class Surf {
       keep: (record) => this.keep(record),
       leave: (request) => this.leave(ctx, request),
       close: (insert, cursor) => {
-        this.cursor = cursor;
-        // The prompt's own cursor comes back before the frame is painted.
-        setPromptCursor(false);
-        done(undefined);
-        // Force a full repaint so the overlay's last frame leaves no stale cells.
-        tui.requestRender(true);
+        this.returnToPrompt(tui, done, cursor);
         if (insert) enterInsert();
       },
+      paste: (register, after, cursor) => {
+        this.returnToPrompt(tui, done, cursor);
+        pasteIntoPrompt(register, after);
+      },
     });
+  }
+
+  /**
+   * Take the overlay down and give the keyboard back to the prompt, on the cell
+   * the reader last stood on.
+   *
+   * @param tui - The TUI the overlay drew on.
+   * @param done - Ends the overlay.
+   * @param cursor - Where the reader left the cursor.
+   */
+  private returnToPrompt(
+    tui: TUI,
+    done: (result: undefined) => void,
+    cursor: Pos,
+  ): void {
+    this.cursor = cursor;
+    // The prompt's own cursor comes back before the frame is painted.
+    setPromptCursor(false);
+    done(undefined);
+    // Force a full repaint so the overlay's last frame leaves no stale cells.
+    tui.requestRender(true);
   }
 }
 
