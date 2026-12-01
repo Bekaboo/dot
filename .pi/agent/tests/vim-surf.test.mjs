@@ -3752,6 +3752,37 @@ describe("vim-surf", () => {
       assert.match(view.render(20)[0], /^a/, "two rows up");
     });
 
+    test("a click puts the cursor on the cell under it", () => {
+      const { view } = mount(["alpha", "bravo", "charlie"]);
+      view.render(20);
+      const click = { type: "click", button: "left" };
+      view.handleMouse({ ...click, x: 2, y: 0 });
+      assert.match(text(view.render(20))[0], /^al\[p\]ha/);
+      view.handleMouse({ ...click, x: 12, y: 1 });
+      assert.match(
+        text(view.render(20))[1],
+        /^brav\[o\]/,
+        "past the row's end",
+      );
+    });
+
+    test("a click drops Pi's left padding before counting columns", () => {
+      const { view } = mount([" padded row"], { pad: 1 });
+      view.render(20);
+      view.handleMouse({ type: "click", button: "left", x: 2, y: 0 });
+      assert.match(text(view.render(20))[0].trimEnd(), /^ p\[a\]dded row$/);
+    });
+
+    test("clicks other than the left button are left alone", () => {
+      const { view } = mount(["alpha", "bravo"]);
+      view.render(20);
+      assert.equal(
+        view.handleMouse({ type: "click", button: "right", x: 0, y: 0 }),
+        undefined,
+      );
+      assert.match(text(view.render(20))[1], /^\[b\]ravo/, "cursor stays");
+    });
+
     test("live appends, removals and width changes invalidate the cached transcript", () => {
       const dynamic = {
         render: (width) => (width < 10 ? ["narrow", "wrap"] : ["wide"]),

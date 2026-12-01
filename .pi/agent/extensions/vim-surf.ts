@@ -3064,6 +3064,46 @@ export function scrollBy(state: State, delta: number): State {
   };
 }
 
+/**
+ * The offset in `text` of the cell drawn at display column `column`. A tab
+ * fills `TAB` spaces and a wide character two, so columns do not count units;
+ * a column past the end lands on the last cell, as a click beyond it does.
+ */
+function offsetAtColumn(text: string, column: number): number {
+  let offset = 0;
+  let last = 0;
+  let used = 0;
+  for (const cell of cells(text)) {
+    if (column < used + cell.width) return offset;
+    last = offset;
+    used += cell.width;
+    offset += cell.units;
+  }
+  return last;
+}
+
+/**
+ * Put the cursor on the cell a click hit: the row drawn at `y` and the cell at
+ * column `x` of it. A row the chat drew (`styled`) starts `pad` columns in,
+ * which the reader's text leaves out, so a click there drops them first.
+ *
+ * @param state - Reader state, as the clicked frame was rendered from.
+ * @param x - Column of the click, from the left of the reader's rows.
+ * @param y - Row of the click, from the top of the viewport.
+ * @param styled - The chat's rendering per transcript row.
+ */
+function clickAt(
+  state: State,
+  x: number,
+  y: number,
+  styled: readonly string[],
+): State {
+  const row = clamp(state.top + y, 0, lastRow(state));
+  const pad = styled[row] === undefined ? 0 : state.pad;
+  const col = offsetAtColumn(state.lines[row] ?? "", x - pad);
+  return move(state, { row, col: clampCol(state, row, col) });
+}
+
 /** Start of the next (or previous) message the user sent; forward past the last one goes to the end. */
 function messageStart(state: State, forward: boolean): Pos {
   const isUserStart = (row: number): boolean =>
@@ -4521,9 +4561,15 @@ export class SurfView implements Component {
     this.deps.sync(top, following);
   }
 
+  /** The wheel scrolls; a left click puts the cursor under the pointer. */
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.type !== "wheel") return undefined;
-    this.state = scrollBy(this.state, event.wheelDelta ?? 0);
+    if (event.type === "wheel") {
+      this.state = scrollBy(this.state, event.wheelDelta ?? 0);
+    } else if (event.type === "click" && event.button === "left") {
+      this.state = clickAt(this.state, event.x, event.y, this.styled);
+    } else {
+      return undefined;
+    }
     this.sync();
     this.deps.requestRender();
     return { handled: true };
