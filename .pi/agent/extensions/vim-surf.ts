@@ -54,6 +54,11 @@
  *     thinking of the block under the cursor
  *   - `zR` and `zM` open or close every block of the kind the cursor's own
  *     block folds
+ * - Leaving Pi:
+ *   - `ZZ` quits Pi, refusing while the model is still answering
+ *   - `ZQ` quits Pi at once, aborting the response
+ *   - `ZR` reloads Pi; `[count]ZR` starts an empty session instead, and a
+ *     count of 9 does so even while the model is still answering
  * - Entering and exit the transcript zone:
  *   - `vimSurf.open` (`ctrl+q`) to enter transcript and start surfing
  *   - `q` returns to the prompt
@@ -297,6 +302,9 @@ export const DEFAULT_KEYS = {
   closeAllFolds: ["zM"],
   close: ["q"],
   closeInsert: ["i"],
+  quit: ["ZZ"],
+  quitForce: ["ZQ"],
+  restart: ["ZR"],
   cancel: ["escape", "ctrl+c"],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -549,6 +557,13 @@ interface ReaderRecord {
 const READER_ENTRY = "vim-surf-reader";
 
 /**
+ * Pi command that performs the `ZR` restart, with `new` for vim's `:restart!`.
+ * Only a command handler gets a context with `reload()` and `newSession()`, and
+ * the reader's shortcut and prompt entries are handed a plain context.
+ */
+const RESTART_COMMAND = "surf-reload";
+
+/**
  * Characters of a marked row the reader keeps. A mark is rewritten whenever the
  * jump list moves, so a whole row of minified output would be paid for again
  * on every jump; the start of the row is enough to name it in `/marks`.
@@ -579,6 +594,8 @@ type OpenTarget =
 
 type Effect =
   | { type: "close"; insert: boolean }
+  | { type: "quit"; force: boolean }
+  | { type: "restart"; fresh: boolean; force: boolean }
   | { type: "copy"; text: string }
   | { type: "notice"; text: string }
   | { type: "fold"; mode: FoldMode }
@@ -1057,6 +1074,17 @@ interface SurfDeps {
   requestRender(): void;
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
   close(insert: boolean, cursor: Pos): void;
+  /**
+   * `ZZ`/`ZQ`: quit Pi. The returned quit runs after the reader closes; null
+   * when a running response blocks it and `force` is unset.
+   */
+  quit(force: boolean): (() => void) | null;
+  /**
+   * `ZR`: reload Pi, or into an empty session with `fresh`. The returned
+   * restart runs after the reader closes, since the reload tears it down; null
+   * when a running response blocks it and `force` is unset.
+   */
+  restart(fresh: boolean, force: boolean): (() => void) | null;
   style?: PaintStyle;
 }
 
@@ -2992,6 +3020,20 @@ export function runAction(
       return { state, effect: { type: "close", insert: false } };
     case "closeInsert":
       return { state, effect: { type: "close", insert: true } };
+    case "quit":
+    case "quitForce":
+      return { state, effect: { type: "quit", force: action === "quitForce" } };
+    case "restart":
+      // A count is vim's `:restart!`, which restores no session; 9 is
+      // `:restart! +qall!`, which leaves a running response unfinished.
+      return {
+        state,
+        effect: {
+          type: "restart",
+          fresh: count !== undefined,
+          force: count === 9,
+        },
+      };
     case "cancel":
       // The cancel keys leave a visual selection; outside one they close the reader.
       if (state.mode !== "normal") return { state: leaveVisual(state) };
@@ -5200,6 +5242,20 @@ export class SurfView implements Component {
       case "close":
         this.deps.close(effect.insert, this.state.cursor);
         return;
+      case "quit": {
+        const run = this.deps.quit(effect.force);
+        if (run === null) return;
+        this.deps.close(false, this.state.cursor);
+        run();
+        return;
+      }
+      case "restart": {
+        const run = this.deps.restart(effect.fresh, effect.force);
+        if (run === null) return;
+        this.deps.close(false, this.state.cursor);
+        run();
+        return;
+      }
       case "notice":
         this.deps.notify(effect.text, "warning");
         return;
@@ -5669,6 +5725,11 @@ class Surf {
   /** Where the cursor was when the reader last closed, so reopening returns there. */
   private cursor: Pos | undefined;
   /**
+   * `9ZR` restarts into an empty session after aborting the response; held
+   * until `agent_settled`, where a command can run while Pi is idle.
+   */
+  private pendingRestart: boolean | null = null;
+  /**
    * Marks and jump list of this branch, as the last record in the session
    * states them. Every change appends a record, so a reload -- which tears the
    * reader down without closing it -- keeps what the reader held.
@@ -5711,6 +5772,68 @@ class Surf {
   /** Where the reader last left the cursor; the next opening puts it back there. */
   lastCursor(): Pos | undefined {
     return this.cursor;
+  }
+
+  /**
+   * `ZZ` and `ZQ`: quit Pi.
+   *
+   * The quit is returned rather than run here so the reader has already
+   * closed. `ZZ` refuses while a response runs: vim's checked quit fails on
+   * pending changes instead of waiting for them.
+   *
+   * @param force - Quit even while a response runs, as `ZQ` does.
+   * @returns The quit to run, or null when a running response blocks it.
+   */
+  quit(ctx: ExtensionContext, force: boolean): (() => void) | null {
+    if (!force && !ctx.isIdle()) {
+      ctx.ui.notify("Wait for Pi to finish before quitting", "warning");
+      return null;
+    }
+    return () => {
+      if (force) ctx.abort();
+      ctx.shutdown();
+    };
+  }
+
+  /**
+   * `ZR`: reload Pi, or into an empty session when `fresh`.
+   *
+   * The restart is returned rather than run here: a reload tears the reader
+   * down, so it has to happen after its overlay has closed.
+   *
+   * @param force - Restart even while a response runs, as a count of 9 does.
+   * @returns The restart to run, or null when a running response blocks it.
+   */
+  restart(
+    ctx: ExtensionContext,
+    fresh: boolean,
+    force: boolean,
+  ): (() => void) | null {
+    if (ctx.isIdle()) return () => this.requestRestart(fresh);
+    if (!force) {
+      // Vim's checked restart fails rather than waiting when there is work in
+      // flight; Pi's own reload refuses the same way.
+      ctx.ui.notify("Wait for Pi to finish before restarting", "warning");
+      return null;
+    }
+    return () => {
+      this.pendingRestart = fresh;
+      ctx.abort();
+    };
+  }
+
+  /** A `9ZR` aborted a response: restart once the run has settled. */
+  settled(): void {
+    const fresh = this.pendingRestart;
+    if (fresh === null) return;
+    this.pendingRestart = null;
+    this.requestRestart(fresh);
+  }
+
+  /** Dispatch the restart command, which Pi runs with the context it needs. */
+  private requestRestart(fresh: boolean): void {
+    const command = fresh ? `${RESTART_COMMAND} new` : RESTART_COMMAND;
+    this.pi.sendUserMessage(command, { expandPromptTemplates: true });
   }
 
   /** Open the reader over the chat: the shortcut, the command and the prompt all land here. */
@@ -5818,6 +5941,8 @@ class Surf {
       style: themed(theme),
       requestRender: () => tui.requestRender(),
       keep: (record) => this.keep(record),
+      quit: (force) => this.quit(ctx, force),
+      restart: (fresh, force) => this.restart(ctx, fresh, force),
       close: (insert, cursor) => {
         this.cursor = cursor;
         // The prompt's own cursor comes back before the frame is painted.
@@ -5841,6 +5966,7 @@ export default function vimSurf(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => surf.remember(ctx));
   pi.on("session_tree", (_event, ctx) => surf.followBranch(ctx));
+  pi.on("agent_settled", () => surf.settled());
 
   for (const key of surf.config.open) {
     pi.registerShortcut(key as KeyId, {
@@ -5857,5 +5983,13 @@ export default function vimSurf(pi: ExtensionAPI): void {
   pi.registerCommand("marks", {
     description: "Pick a mark set while surfing and jump to it",
     handler: (_args, ctx) => surf.showMarks(ctx),
+  });
+
+  pi.registerCommand(RESTART_COMMAND, {
+    description: "Reload Pi, or start an empty session when given `new`",
+    handler: async (args, ctx) => {
+      if (args.trim() === "new") await ctx.newSession();
+      else await ctx.reload();
+    },
   });
 }

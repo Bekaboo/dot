@@ -361,6 +361,19 @@ describe("vim-surf", () => {
         action: "userMessageNext",
         pending: [],
       });
+      assert.deepEqual(resolveKeys(keymap, [], "Z"), { pending: ["Z"] });
+      assert.deepEqual(resolveKeys(keymap, ["Z"], "Z"), {
+        action: "quit",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(keymap, ["Z"], "Q"), {
+        action: "quitForce",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(keymap, ["Z"], "R"), {
+        action: "restart",
+        pending: [],
+      });
     });
 
     test("a false start drops the held keys and the new key starts over", () => {
@@ -388,14 +401,14 @@ describe("vim-surf", () => {
       const custom = compileKeys({
         down: [],
         up: "ctrl+p",
-        fileStart: ["gg", "Z"],
+        fileStart: ["gg", "Q"],
       });
       assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
       assert.deepEqual(resolveKeys(custom, [], "ctrl+p"), {
         action: "up",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(custom, [], "Z"), {
+      assert.deepEqual(resolveKeys(custom, [], "Q"), {
         action: "fileStart",
         pending: [],
       });
@@ -522,14 +535,14 @@ describe("vim-surf", () => {
 
     test("vimSurf.keys replaces the default keys of the actions it names", () => {
       const config = readConfig({
-        vimSurf: { keys: { down: ["ctrl+n"], up: [], fileStart: "Z" } },
+        vimSurf: { keys: { down: ["ctrl+n"], up: [], fileStart: "Q" } },
       });
       assert.deepEqual(resolveKeys(config.keys, [], "ctrl+n"), {
         action: "down",
         pending: [],
       });
       assert.deepEqual(resolveKeys(config.keys, [], "k"), { pending: [] });
-      assert.deepEqual(resolveKeys(config.keys, [], "Z"), {
+      assert.deepEqual(resolveKeys(config.keys, [], "Q"), {
         action: "fileStart",
         pending: [],
       });
@@ -889,6 +902,37 @@ describe("vim-surf", () => {
       assert.deepEqual(runAction(selected, "close").effect, closed);
     });
 
+    test("quit leaves Pi, forcing it or reloading an empty session as the counts say", () => {
+      assert.deepEqual(runAction(open(), "quit").effect, {
+        type: "quit",
+        force: false,
+      });
+      assert.deepEqual(runAction(open(), "quitForce").effect, {
+        type: "quit",
+        force: true,
+      });
+      assert.deepEqual(runAction(open(), "restart").effect, {
+        type: "restart",
+        fresh: false,
+        force: false,
+      });
+      assert.deepEqual(runAction(open(), "restart", 1).effect, {
+        type: "restart",
+        fresh: true,
+        force: false,
+      });
+      assert.deepEqual(runAction(open(), "restart", 8).effect, {
+        type: "restart",
+        fresh: true,
+        force: false,
+      });
+      assert.deepEqual(runAction(open(), "restart", 9).effect, {
+        type: "restart",
+        fresh: true,
+        force: true,
+      });
+    });
+
     test("a held sequence is dropped when the next key starts over", () => {
       const custom = compileKeys({ fileStart: ["qq"], up: ["u"] });
       const held = handleKey(open(), "q", custom).state;
@@ -1037,14 +1081,14 @@ describe("vim-surf", () => {
       const keys = compileKeys({
         halfPageDown: ["D"],
         scrollDown: ["R"],
-        yankLine: ["Z"],
+        yankLine: ["Q"],
         yankToEnd: [],
       });
       const start = createState(numbered(40), { height: 10, follow: false });
       const halved = press(keys, start, "2", "D");
       assert.deepEqual([halved.cursor.row, halved.top], [10, 10]);
       assert.equal(press(keys, start, "3", "R").top, 3);
-      const copied = handleKey(press(keys, start, "3"), "Z", keys);
+      const copied = handleKey(press(keys, start, "3"), "Q", keys);
       assert.deepEqual(copied.effect, {
         type: "copy",
         text: "row 0\nrow 1\nrow 2",
@@ -3649,6 +3693,8 @@ describe("vim-surf", () => {
         style: MARK_STYLE,
         requestRender: () => {},
         close: () => closed.push(true),
+        quit: () => () => {},
+        restart: () => () => {},
         ...overrides,
       });
       return { view, chat, closed };
@@ -3682,6 +3728,34 @@ describe("vim-surf", () => {
       view.perform("close");
       view.perform("closeInsert");
       assert.deepEqual(closed, [false, true]);
+    });
+
+    test("quit and restart close the reader before Pi acts", () => {
+      const order = [];
+      const { view } = mount(["one"], {
+        close: () => order.push("close"),
+        quit: (force) => () => order.push(`quit:${force}`),
+        restart: (fresh, force) => () =>
+          order.push(`restart:${fresh}:${force}`),
+      });
+      view.perform("quitForce");
+      view.perform("restart", 9);
+      assert.deepEqual(order, [
+        "close",
+        "quit:true",
+        "close",
+        "restart:true:true",
+      ]);
+    });
+
+    test("a quit or restart a running response blocks keeps the reader open", () => {
+      const { view, closed } = mount(["one"], {
+        quit: () => null,
+        restart: () => null,
+      });
+      view.perform("quit");
+      view.perform("restart");
+      assert.deepEqual(closed, []);
     });
 
     test("yank copies the selection through the clipboard", async () => {
