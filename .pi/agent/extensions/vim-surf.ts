@@ -19,6 +19,7 @@
  *     the second one the other way
  *   - `%` to the matching bracket
  *   - `[count]%` that far down the transcript, the `percentJump` action
+ *   - `[[`/`]]` to go to the previous/next user message
  * - Text selection and copying:
  *   - `v`/`V`/`ctrl+v` enters visual mode
  *   - `gv` reselects the last selection, its mode and ends kept
@@ -34,7 +35,6 @@
  *   - `ctrl+d`/`ctrl+u` half of one, `ctrl+f`/`ctrl+b` a whole one
  *   - `ctrl+e`/`ctrl+y` a single one
  *   - `zt`, `zz` and `zb` put the cursor row at the top/middle/bottom
- * - Messages: `[[`/`]]` to go to the previous/next user message
  * - Search:
  *   - `/` and `?` with `n`/`N`
  *   - `alt+/`/`alt+?` the same, but only inside the selection
