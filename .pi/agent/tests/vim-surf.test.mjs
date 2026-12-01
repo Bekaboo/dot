@@ -2357,6 +2357,70 @@ describe("vim-surf", () => {
       });
     });
 
+    test("jumpMarkKeepJumps takes the mark's cell and leaves the jump list alone", () => {
+      // vim's `` g` ``: like `` ` ``, "but don't change the jump list".
+      const indented = createState(["  indented", "second", "third"], {
+        height: 3,
+        follow: false,
+      });
+      // The mark sits off the row's first non-blank, so the cell it names and
+      // the cell the line variant names are told apart.
+      const marked = afterMark(
+        run(indented, "right", "right", "right", "right", "setMark"),
+        "a",
+      );
+      const walked = run(marked, "fileEnd", "jumpBackward");
+      const ahead = run(walked, "down");
+      assert.equal(ahead.cursor.row, 1);
+      const reached = afterMark(run(ahead, "jumpMarkKeepJumps"), "a");
+      assert.deepEqual(
+        reached.cursor,
+        { row: 0, col: 4 },
+        "the mark's own cell",
+      );
+      assert.equal(reached.jumpIndex, 0, "the walk's position is kept");
+      assert.deepEqual(
+        reached.jumps.map(({ row }) => row),
+        [0, 2],
+        "the list is untouched, its forward entry included",
+      );
+      assert.deepEqual(
+        run(reached, "jumpForward").cursor,
+        { row: 2, col: 0 },
+        "forward still reaches what the walk left to redo",
+      );
+    });
+
+    test("jumpMarkLineKeepJumps takes the mark's line and leaves the jump list alone", () => {
+      // vim's `g'`: like `'`, "but don't change the jump list".
+      const indented = createState(["  indented", "second", "third"], {
+        height: 3,
+        follow: false,
+      });
+      const marked = afterMark(run(indented, "setMark"), "a");
+      // Leave a forward entry to redo: the end of the buffer, walked back from.
+      const walked = run(marked, "fileEnd", "jumpBackward");
+      const ahead = run(walked, "down");
+      assert.equal(ahead.cursor.row, 1);
+      const reached = afterMark(run(ahead, "jumpMarkLineKeepJumps"), "a");
+      assert.deepEqual(
+        reached.cursor,
+        { row: 0, col: 2 },
+        "the mark's row, on its first non-blank",
+      );
+      assert.equal(reached.jumpIndex, 0, "the walk's position is kept");
+      assert.deepEqual(
+        reached.jumps.map(({ row }) => row),
+        [0, 2],
+        "the list is untouched, its forward entry included",
+      );
+      assert.deepEqual(
+        run(reached, "jumpForward").cursor,
+        { row: 2, col: 0 },
+        "forward still reaches what the walk left to redo",
+      );
+    });
+
     test("a mark jump joins the jump list, and an unset mark reports instead", () => {
       const top = run(open(5), "fileStart");
       const marked = run(afterMark(run(top, "setMark"), "a"), "fileEnd");

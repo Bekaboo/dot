@@ -38,6 +38,7 @@
  * - Jumps and marks:
  *   - `ctrl+o`/`ctrl+i` walk the jump list back and forward
  *   - `m<char>` sets a mark, `` ` `` jumps to it, `'` to start of its line
+ *   - `` g` `` and `g'` go to the same two places without changing the jump list
  *   - `/marks` picks a mark in a fuzzy finder
  * - Search:
  *   - `/` and `?` with `n`/`N`
@@ -271,7 +272,9 @@ export const DEFAULT_KEYS = {
   jumpForward: ["ctrl+i", "tab"],
   setMark: ["m"],
   jumpMark: ["`"],
+  jumpMarkKeepJumps: ["g`"],
   jumpMarkLine: ["'"],
+  jumpMarkLineKeepJumps: ["g'"],
   searchForwardWithinSelection: ["alt+/"],
   searchBackwardWithinSelection: ["alt+?"],
   clearSearch: ["ctrl+l"],
@@ -552,8 +555,13 @@ const READER_ENTRY = "vim-surf-reader";
  */
 const MARK_TEXT_LIMIT = 200;
 
-/** What a key after `m`, `` ` `` or `'` is for. */
-type MarkWaiting = "set" | "exact" | "line";
+/** What a key after `m`, `` ` ``, `` g` ``, `'` or `g'` is for. */
+type MarkWaiting =
+  | "set"
+  | "exact"
+  | "exactKeepJumps"
+  | "line"
+  | "lineKeepJumps";
 
 /** A visual selection that was left, so `gv` can put it back. */
 interface VisualSelection {
@@ -2383,7 +2391,9 @@ export function handleKey(
 ): HandleResult {
   if (state.mode === "search") return handleSearchKey(state, token, keymap);
   if (state.charWaiting !== null) return takeCharArgument(state, token);
-  if (state.markWaiting !== null) return takeMarkKey(state, token);
+  if (state.markWaiting !== null) {
+    return takeMarkKey(state, token, state.markWaiting);
+  }
   if (state.operator !== null) {
     return handleOperatorKey(state, state.operator, token, keymap);
   }
@@ -2550,11 +2560,14 @@ function takeCharArgument(state: State, token: string): HandleResult {
 }
 
 /**
- * The character after `m`, `` ` `` or `'`: set the mark it names, or jump to
- * the one already set.
+ * The character after `m`, `` ` ``, `` g` ``, `'` or `g'`: set the mark it
+ * names, or jump to the one already set.
  */
-function takeMarkKey(state: State, token: string): HandleResult {
-  const waiting = state.markWaiting;
+function takeMarkKey(
+  state: State,
+  token: string,
+  waiting: MarkWaiting,
+): HandleResult {
   // Esc drops the pending key, as it drops a count or a held sequence.
   const bare: State = { ...state, markWaiting: null, count: null };
   if (token === "escape") return { state: bare };
@@ -2569,9 +2582,19 @@ function takeMarkKey(state: State, token: string): HandleResult {
     };
   }
   const at = markPos(bare, found);
-  return {
-    state: jumped(bare, waiting === "exact" ? at : firstNonBlank(bare, at.row)),
-  };
+  const line = firstNonBlank(bare, at.row);
+  // `` g` `` and `g'` land where `` ` `` and `'` do but leave the jump list
+  // alone, as vim's `:keepjumps`.
+  switch (waiting) {
+    case "exact":
+      return { state: jumped(bare, at) };
+    case "exactKeepJumps":
+      return { state: move(bare, at) };
+    case "line":
+      return { state: jumped(bare, line) };
+    case "lineKeepJumps":
+      return { state: move(bare, line) };
+  }
 }
 
 /** The character a mark key names, or null for a key that names none. */
@@ -3106,8 +3129,12 @@ export function runAction(
       return { state: { ...state, markWaiting: "set" } };
     case "jumpMark":
       return { state: { ...state, markWaiting: "exact" } };
+    case "jumpMarkKeepJumps":
+      return { state: { ...state, markWaiting: "exactKeepJumps" } };
     case "jumpMarkLine":
       return { state: { ...state, markWaiting: "line" } };
+    case "jumpMarkLineKeepJumps":
+      return { state: { ...state, markWaiting: "lineKeepJumps" } };
     case "fileStart":
     case "fileEnd":
     case "paragraphNext":
