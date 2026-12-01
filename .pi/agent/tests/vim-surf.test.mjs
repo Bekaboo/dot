@@ -3693,8 +3693,7 @@ describe("vim-surf", () => {
         style: MARK_STYLE,
         requestRender: () => {},
         close: () => closed.push(true),
-        quit: () => () => {},
-        restart: () => () => {},
+        leave: () => true,
         ...overrides,
       });
       return { view, chat, closed };
@@ -3730,29 +3729,24 @@ describe("vim-surf", () => {
       assert.deepEqual(closed, [false, true]);
     });
 
-    test("quit and restart close the reader before Pi acts", () => {
+    test("quit and restart record what Pi should do, then close the reader", () => {
       const order = [];
       const { view } = mount(["one"], {
         close: () => order.push("close"),
-        quit: (force) => () => order.push(`quit:${force}`),
-        restart: (fresh, force) => () =>
-          order.push(`restart:${fresh}:${force}`),
+        leave: (request) => order.push(request),
       });
       view.perform("quitForce");
       view.perform("restart", 9);
       assert.deepEqual(order, [
+        { type: "quit", force: true },
         "close",
-        "quit:true",
+        { type: "restart", fresh: true, force: true },
         "close",
-        "restart:true:true",
       ]);
     });
 
     test("a quit or restart a running response blocks keeps the reader open", () => {
-      const { view, closed } = mount(["one"], {
-        quit: () => null,
-        restart: () => null,
-      });
+      const { view, closed } = mount(["one"], { leave: () => false });
       view.perform("quit");
       view.perform("restart");
       assert.deepEqual(closed, []);
@@ -4721,15 +4715,19 @@ describe("vim-surf", () => {
         await opening;
         assert.equal(watching(), 0, "closing releases the listener");
 
-        // `ZR` dispatches Pi's reload command. Without the leading slash Pi
-        // would send the text to the model as an ordinary user message.
+        // The command opens the reader and then performs what it asked for.
+        // `ZR` must call Pi's own reload, not send text to the model.
+        const actions = [];
         const openAgain = () =>
           command.handler("", {
             mode: "tui",
             cwd: agentDir,
             isIdle: () => true,
-            abort: () => {},
-            shutdown: () => {},
+            abort: () => actions.push("abort"),
+            shutdown: () => actions.push("shutdown"),
+            waitForIdle: async () => actions.push("wait"),
+            reload: async () => actions.push("reload"),
+            newSession: async () => actions.push("newSession"),
             ui: {
               custom: (factory) => {
                 const mounted = new Promise((resolve) => {
@@ -4748,19 +4746,32 @@ describe("vim-surf", () => {
           });
         const reloading = openAgain();
         component.perform("restart");
-        assert.deepEqual(sent.at(-1), [
-          "/surf-reload",
-          { expandPromptTemplates: true },
-        ]);
         await reloading;
+        assert.deepEqual(actions, ["wait", "reload"]);
 
         const reloadingFresh = openAgain();
         component.perform("restart", 8);
+        await reloadingFresh;
+        assert.deepEqual(actions, ["wait", "reload", "wait", "newSession"]);
+
+        const reloadingForced = openAgain();
+        component.perform("restart", 9);
+        await reloadingForced;
+        assert.deepEqual(actions.slice(-3), ["abort", "wait", "newSession"]);
+
+        const quitting = openAgain();
+        component.perform("quitForce");
+        await quitting;
+        assert.deepEqual(actions.slice(-2), ["abort", "shutdown"]);
+
+        // The shortcut opens the reader through its command, so the command
+        // handler owns the context that the leaving actions need.
+        shortcuts.get("ctrl+q").handler();
         assert.deepEqual(sent.at(-1), [
-          "/surf-reload new",
+          "/surf",
           { expandPromptTemplates: true },
         ]);
-        await reloadingFresh;
+        assert.equal(commands.has("surf-reload"), false, "no extra command");
       } finally {
         if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = previous;

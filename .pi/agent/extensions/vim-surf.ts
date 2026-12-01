@@ -75,6 +75,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import {
   copyToClipboard,
   type ExtensionAPI,
+  type ExtensionCommandContext,
   type ExtensionContext,
   getAgentDir,
   keyHint,
@@ -556,13 +557,6 @@ interface ReaderRecord {
 const READER_ENTRY = "vim-surf-reader";
 
 /**
- * Pi command that performs the `ZR` restart, with `new` for vim's `:restart!`.
- * Only a command handler gets a context with `reload()` and `newSession()`, and
- * the reader's shortcut and prompt entries are handed a plain context.
- */
-const RESTART_COMMAND = "surf-reload";
-
-/**
  * Characters of a marked row the reader keeps. A mark is rewritten whenever the
  * jump list moves, so a whole row of minified output would be paid for again
  * on every jump; the start of the row is enough to name it in `/marks`.
@@ -591,10 +585,18 @@ type OpenTarget =
   | { type: "open-url"; url: string }
   | { type: "open-file"; path: string; line?: number };
 
+/**
+ * What the reader asks the command that opened it to do once it has closed:
+ * quit Pi, or reload it. `force` skips a response still in flight, and `fresh`
+ * restarts into an empty session, as vim's `:restart!` does.
+ */
+type Leave =
+  | { type: "quit"; force: boolean }
+  | { type: "restart"; fresh: boolean; force: boolean };
+
 type Effect =
   | { type: "close"; insert: boolean }
-  | { type: "quit"; force: boolean }
-  | { type: "restart"; fresh: boolean; force: boolean }
+  | Leave
   | { type: "copy"; text: string }
   | { type: "notice"; text: string }
   | { type: "fold"; mode: FoldMode }
@@ -1074,16 +1076,10 @@ interface SurfDeps {
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
   close(insert: boolean, cursor: Pos): void;
   /**
-   * `ZZ`/`ZQ`: quit Pi. The returned quit runs after the reader closes; null
-   * when a running response blocks it and `force` is unset.
+   * `ZZ`, `ZQ` and `ZR`: record what Pi should do once the reader has closed.
+   * False when a running response blocks it and the request is not forced.
    */
-  quit(force: boolean): (() => void) | null;
-  /**
-   * `ZR`: reload Pi, or into an empty session with `fresh`. The returned
-   * restart runs after the reader closes, since the reload tears it down; null
-   * when a running response blocks it and `force` is unset.
-   */
-  restart(fresh: boolean, force: boolean): (() => void) | null;
+  leave(request: Leave): boolean;
   style?: PaintStyle;
 }
 
@@ -5241,20 +5237,11 @@ export class SurfView implements Component {
       case "close":
         this.deps.close(effect.insert, this.state.cursor);
         return;
-      case "quit": {
-        const run = this.deps.quit(effect.force);
-        if (run === null) return;
+      case "quit":
+      case "restart":
+        if (!this.deps.leave(effect)) return;
         this.deps.close(false, this.state.cursor);
-        run();
         return;
-      }
-      case "restart": {
-        const run = this.deps.restart(effect.fresh, effect.force);
-        if (run === null) return;
-        this.deps.close(false, this.state.cursor);
-        run();
-        return;
-      }
       case "notice":
         this.deps.notify(effect.text, "warning");
         return;
@@ -5720,14 +5707,10 @@ function parseReaderRecord(data: unknown): ReaderRecord | null {
 class Surf {
   private readonly pi: ExtensionAPI;
   readonly config: Config;
-  private session: ExtensionContext | undefined;
   /** Where the cursor was when the reader last closed, so reopening returns there. */
   private cursor: Pos | undefined;
-  /**
-   * `9ZR` restarts into an empty session after aborting the response; held
-   * until `agent_settled`, where a command can run while Pi is idle.
-   */
-  private pendingRestart: boolean | null = null;
+  /** What the open reader asked Pi to do; read once its overlay has closed. */
+  private pendingLeave: Leave | null = null;
   /**
    * Marks and jump list of this branch, as the last record in the session
    * states them. Every change appends a record, so a reload -- which tears the
@@ -5742,15 +5725,14 @@ class Surf {
 
   /** Keep the session the prompt entry needs, and take over the prompt's Esc key. */
   remember(ctx: ExtensionContext): void {
-    this.session = ctx;
     this.record = readReaderRecord(ctx.sessionManager.getBranch());
     if (ctx.mode !== "tui") return;
     // Other extensions decorate the editor in their own handler; take the
     // installed one, after them, and leave the slot as they left it.
     setTimeout(() => {
-      installPromptEntry(ctx.ui, this.config.fromPrompt, () => {
-        if (this.session !== undefined) void this.open(this.session);
-      });
+      installPromptEntry(ctx.ui, this.config.fromPrompt, () =>
+        this.requestOpen(),
+      );
     }, 0);
   }
 
@@ -5774,72 +5756,56 @@ class Surf {
   }
 
   /**
-   * `ZZ` and `ZQ`: quit Pi.
+   * `ZZ`, `ZQ` and `ZR`: record what Pi should do once the reader has closed.
    *
-   * The quit is returned rather than run here so the reader has already
-   * closed. `ZZ` refuses while a response runs: vim's checked quit fails on
-   * pending changes instead of waiting for them.
+   * `ZZ` and a plain `ZR` refuse while a response runs: vim's checked quit and
+   * restart fail on pending work instead of waiting for it.
    *
-   * @param force - Quit even while a response runs, as `ZQ` does.
-   * @returns The quit to run, or null when a running response blocks it.
+   * @param request - The leaving action, as the key named it.
+   * @returns False when a running response blocks the request.
    */
-  quit(ctx: ExtensionContext, force: boolean): (() => void) | null {
-    if (!force && !ctx.isIdle()) {
-      ctx.ui.notify("Wait for Pi to finish before quitting", "warning");
-      return null;
+  leave(ctx: ExtensionContext, request: Leave): boolean {
+    if (!request.force && !ctx.isIdle()) {
+      const action = request.type === "quit" ? "quitting" : "restarting";
+      ctx.ui.notify(`Wait for Pi to finish before ${action}`, "warning");
+      return false;
     }
-    return () => {
-      if (force) ctx.abort();
-      ctx.shutdown();
-    };
+    this.pendingLeave = request;
+    return true;
+  }
+
+  /** Open the reader through its command, which owns the context leaving needs. */
+  requestOpen(): void {
+    this.pi.sendUserMessage("/surf", { expandPromptTemplates: true });
   }
 
   /**
-   * `ZR`: reload Pi, or into an empty session when `fresh`.
+   * Open the reader over the chat, then do what it asked for once it closed.
    *
-   * The restart is returned rather than run here: a reload tears the reader
-   * down, so it has to happen after its overlay has closed.
-   *
-   * @param force - Restart even while a response runs, as a count of 9 does.
-   * @returns The restart to run, or null when a running response blocks it.
+   * @param ctx - Command context, the only one that can quit or reload Pi.
+   * @param startMark - Mark `/marks` chose, to open on.
    */
-  restart(
-    ctx: ExtensionContext,
-    fresh: boolean,
-    force: boolean,
-  ): (() => void) | null {
-    if (ctx.isIdle()) return () => this.requestRestart(fresh);
-    if (!force) {
-      // Vim's checked restart fails rather than waiting when there is work in
-      // flight; Pi's own reload refuses the same way.
-      ctx.ui.notify("Wait for Pi to finish before restarting", "warning");
-      return null;
+  async read(ctx: ExtensionCommandContext, startMark?: string): Promise<void> {
+    const leave = await this.open(ctx, startMark);
+    if (leave === null) return;
+    if (leave.type === "quit") {
+      if (leave.force) ctx.abort();
+      ctx.shutdown();
+      return;
     }
-    return () => {
-      this.pendingRestart = fresh;
-      ctx.abort();
-    };
+    if (leave.force) ctx.abort();
+    await ctx.waitForIdle();
+    if (leave.fresh) await ctx.newSession();
+    else await ctx.reload();
   }
 
-  /** A `9ZR` aborted a response: restart once the run has settled. */
-  settled(): void {
-    const fresh = this.pendingRestart;
-    if (fresh === null) return;
-    this.pendingRestart = null;
-    this.requestRestart(fresh);
-  }
-
-  /** Dispatch the restart command, which Pi runs with the context it needs. */
-  private requestRestart(fresh: boolean): void {
-    // Pi dispatches a command only when the text starts with a slash; without
-    // it the text would reach the model as an ordinary user message.
-    const command = `/${RESTART_COMMAND}${fresh ? " new" : ""}`;
-    this.pi.sendUserMessage(command, { expandPromptTemplates: true });
-  }
-
-  /** Open the reader over the chat: the shortcut, the command and the prompt all land here. */
-  async open(ctx: ExtensionContext, startMark?: string): Promise<void> {
-    if (ctx.mode !== "tui") return;
+  /** Open the reader over the chat and return what it asked Pi to do. */
+  private async open(
+    ctx: ExtensionContext,
+    startMark?: string,
+  ): Promise<Leave | null> {
+    if (ctx.mode !== "tui") return null;
+    this.pendingLeave = null;
     const stops: Array<() => void> = [];
     // pi-tui keeps this object by reference and re-resolves it every frame, so
     // the factory can shrink it to the chat region in place.
@@ -5864,13 +5830,16 @@ class Surf {
       setPromptCursor(false);
       for (const stop of stops.splice(0)) stop();
     }
+    const leave = this.pendingLeave;
+    this.pendingLeave = null;
+    return leave;
   }
 
   /**
    * `/marks`: pick one of the reader's marks in a fuzzy finder and open the
    * reader on it, or say there are none yet.
    */
-  async showMarks(ctx: ExtensionContext): Promise<void> {
+  async showMarks(ctx: ExtensionCommandContext): Promise<void> {
     if (this.record.marks.length === 0) {
       ctx.ui.notify("No marks: press m<char> while surfing", "warning");
       return;
@@ -5882,7 +5851,7 @@ class Surf {
         new MarksFinder(theme, keybindings, marks, done),
     );
     if (chosen === undefined) return;
-    await this.open(ctx, chosen);
+    await this.read(ctx, chosen);
   }
 
   /** The overlay component: the chat it reads, the keys it takes and the effects it runs. */
@@ -5942,8 +5911,7 @@ class Surf {
       style: themed(theme),
       requestRender: () => tui.requestRender(),
       keep: (record) => this.keep(record),
-      quit: (force) => this.quit(ctx, force),
-      restart: (fresh, force) => this.restart(ctx, fresh, force),
+      leave: (request) => this.leave(ctx, request),
       close: (insert, cursor) => {
         this.cursor = cursor;
         // The prompt's own cursor comes back before the frame is painted.
@@ -5967,30 +5935,21 @@ export default function vimSurf(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => surf.remember(ctx));
   pi.on("session_tree", (_event, ctx) => surf.followBranch(ctx));
-  pi.on("agent_settled", () => surf.settled());
 
   for (const key of surf.config.open) {
     pi.registerShortcut(key as KeyId, {
       description: "Read the conversation with vim keys",
-      handler: (ctx) => surf.open(ctx),
+      handler: () => surf.requestOpen(),
     });
   }
 
   pi.registerCommand("surf", {
     description: "Read the conversation with vim keys",
-    handler: (_args, ctx) => surf.open(ctx),
+    handler: (_args, ctx) => surf.read(ctx),
   });
 
   pi.registerCommand("marks", {
     description: "Pick a mark set while surfing and jump to it",
     handler: (_args, ctx) => surf.showMarks(ctx),
-  });
-
-  pi.registerCommand(RESTART_COMMAND, {
-    description: "Reload Pi, or start an empty session when given `new`",
-    handler: async (args, ctx) => {
-      if (args.trim() === "new") await ctx.newSession();
-      else await ctx.reload();
-    },
   });
 }
