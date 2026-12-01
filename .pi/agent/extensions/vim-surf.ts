@@ -13,8 +13,8 @@
  *
  * - Move:
  *   - `w`, `b`, `e`, the WORDS `W`, `B`, `E`, and `ge`/`gE` back
- *   - `0` and `$` within one, `gg`/`G` to the ends of the buffer or, after a
- *     count, to that row, `{`/`}` between paragraphs
+ *   - `0` and `$` within one, `gg`/`G` to the ends of the buffer or, given a
+ *     count, to that line, `{`/`}` between paragraphs
  *   - `f`/`F`/`t`/`T` and then a character; `;` and `,` repeat that search,
  *     the second one the other way
  *   - `%` to the matching bracket
@@ -2426,7 +2426,7 @@ export function handleKey(
   return runAction(
     { ...state, pending: [], count: null },
     countedAction(resolution.action, state.count !== null),
-    state.count ?? 1,
+    state.count ?? undefined,
   );
 }
 
@@ -2929,10 +2929,6 @@ function counted(
       const target = motionTarget(state, action, count);
       return { state: target === null ? state : jumped(state, target.pos) };
     }
-    case "fileStart":
-    case "fileEnd":
-      // `3gg` and `5G` go to line 3 and line 5, as in vim.
-      return { state: jumpTo(state, count - 1) };
     case "halfPageDown":
       return { state: scrollHalf(state, 1, count) };
     case "halfPageUp":
@@ -2978,16 +2974,17 @@ function counted(
  *
  * @param state - Current reader state.
  * @param action - Action to run, as the keymap names it.
- * @param count - Digits typed before the key; 1 when none.
+ * @param count - Digits typed before the key; undefined when none.
  * @returns The next state and the side effect expected, if any.
  */
 export function runAction(
   state: State,
   action: Action,
-  count = 1,
+  count?: number,
 ): HandleResult {
-  if (count > 1) {
-    const repeated = counted(state, action, count);
+  const times = count ?? 1;
+  if (times > 1) {
+    const repeated = counted(state, action, times);
     if (repeated !== undefined) return repeated;
   }
   switch (action) {
@@ -3113,7 +3110,7 @@ export function runAction(
     case "searchPrev":
       return repeatSearch(state, false);
     case "percentJump":
-      return { state: percentJump(state, count) };
+      return { state: percentJump(state, times) };
     case "searchWordForward":
       return searchWord(state, true);
     case "searchWordBackward":
@@ -3136,7 +3133,12 @@ export function runAction(
     case "jumpMarkLineKeepJumps":
       return { state: { ...state, markWaiting: "lineKeepJumps" } };
     case "fileStart":
-    case "fileEnd":
+    case "fileEnd": {
+      // `3gg` and `5G` go to that line, as vim's do; without a count they go to
+      // the end of the buffer the action names.
+      const line = count ?? (action === "fileStart" ? 1 : lastRow(state) + 1);
+      return { state: jumpTo(state, line - 1) };
+    }
     case "paragraphNext":
     case "paragraphPrev":
     case "matchBracket": {
@@ -3145,16 +3147,16 @@ export function runAction(
       return pos === null ? { state } : { state: jumped(state, pos) };
     }
     case "charNext":
-      return waitForChar(state, "f", count);
+      return waitForChar(state, "f", times);
     case "charPrev":
-      return waitForChar(state, "F", count);
+      return waitForChar(state, "F", times);
     case "tillNext":
-      return waitForChar(state, "t", count);
+      return waitForChar(state, "t", times);
     case "tillPrev":
-      return waitForChar(state, "T", count);
+      return waitForChar(state, "T", times);
     case "charNextRepeat":
     case "charPrevRepeat":
-      return repeatCharSearch(state, action, count);
+      return repeatCharSearch(state, action, times);
   }
   const pos = motion(state, action);
   return pos === null ? { state } : { state: move(state, pos) };
@@ -4948,9 +4950,9 @@ export class SurfView implements Component {
    * Run one action, as if its key had been pressed.
    *
    * @param action - Action id from the keymap.
-   * @param count - Digits a key would have carried, as in `5j`.
+   * @param count - Digits a key would have carried, as in `5j`; undefined when none.
    */
-  perform(action: Action, count = 1): void {
+  perform(action: Action, count?: number): void {
     this.dispatch(runAction({ ...this.state, count: null }, action, count));
     this.deps.requestRender();
   }

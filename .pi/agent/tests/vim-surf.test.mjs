@@ -1008,6 +1008,31 @@ describe("vim-surf", () => {
       assert.equal(dropped.state.count, null);
     });
 
+    test("fileStart and fileEnd take a count for the line, line 1 included", () => {
+      const start = createState(numbered(10), { height: 10, follow: false });
+      const row = (action, count) =>
+        runAction(start, action, count).state.cursor.row;
+      assert.equal(row("fileStart"), 0, "no count, the top of the buffer");
+      assert.equal(row("fileEnd"), 9, "no count, the end of the buffer");
+      assert.equal(row("fileStart", 3), 2);
+      assert.equal(row("fileEnd", 3), 2);
+      assert.equal(row("fileEnd", 1), 0, "a count of 1 is the first line");
+      assert.equal(row("fileStart", 1), 0);
+      assert.equal(
+        row("fileEnd", 99),
+        9,
+        "a count past the end stops at the last line",
+      );
+      // A typed count reaches the action: `1` is a line, not "no count".
+      const typed = (count, action) =>
+        [...String(count), ...parseKeySpec(DEFAULT_KEYS[action][0])].reduce(
+          (current, token) => handleKey(current, token, keymap).state,
+          start,
+        );
+      assert.equal(typed(1, "fileEnd").cursor.row, 0);
+      assert.equal(typed(5, "fileStart").cursor.row, 4);
+    });
+
     test("a count scales half pages, scrolls and copies", () => {
       const keys = compileKeys({
         halfPageDown: ["D"],
