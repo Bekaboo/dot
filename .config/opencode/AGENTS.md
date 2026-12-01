@@ -1,3 +1,8 @@
+## User Interaction and Code of Conduct
+
+- A question is not an implementation request: investigate if needed, answer
+  it, then wait. Change nothing until the user approves.
+
 ## Coding
 
 - Read sibling files first and match existing shapes, naming, and doc
