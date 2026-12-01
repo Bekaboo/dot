@@ -5037,13 +5037,15 @@ export class SurfView implements Component {
       chat === undefined
         ? null
         : readChatSnapshot(chat, width, this.deps.pad, this.snapshot);
-    if (
-      current !== undefined &&
-      this.keep === null &&
-      snapshot !== null &&
-      snapshot === this.snapshot
-    ) {
-      return current.height === height ? current : setHeight(current, height);
+    if (current !== undefined) {
+      const reused =
+        snapshot !== null && snapshot === this.snapshot && this.keep === null;
+      // Pi's TUI drops its layout while it restarts, as it does around an
+      // external editor: its chat is unknown for that one frame, so keep the
+      // transcript already read rather than replacing it with the placeholder.
+      const lost = snapshot === null && this.snapshot !== null;
+      if (reused || lost)
+        return current.height === height ? current : setHeight(current, height);
     }
     this.snapshot = snapshot;
     const transcript = snapshot?.transcript ?? null;
