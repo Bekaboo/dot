@@ -45,7 +45,9 @@
  *   - `Y` copies to the end of the row
  *   - `y.` copies the code block under the cursor, else the chat block it is
  *     in: a user message, a tool block, a thinking block or a response
- *   - `p` puts the last yank in the prompt after the cursor, and `P` before it
+ *   - `p` puts the system clipboard in the prompt after the cursor, and `P`
+ *     before it, so anything copied elsewhere pastes too; with no clipboard to
+ *     read, the last yank
  * - Search:
  *   - `/` and `?` with `n`/`N`
  *   - `alt+/`/`alt+?` the same, but only inside the selection
@@ -96,6 +98,7 @@ import {
   decodeKittyPrintable,
   fuzzyFilter,
   getKeybindings,
+  getNativeClipboard,
   Input,
   type Keybinding,
   type KeybindingsManager,
@@ -198,6 +201,13 @@ const BRACKET_CLOSERS: Readonly<Record<string, string>> = {
 const QUOTES: ReadonlySet<string> = new Set(['"', "'", "`"]);
 
 const FENCE = /^\s*(```|~~~)/;
+
+/**
+ * The newline a text that covers whole rows ends with, as a linewise yank's
+ * does, and as `p` and `P` read whole rows back, from the clipboard or from the
+ * reader's own yank.
+ */
+const FINAL_NEWLINE = /\n$/;
 
 /** A URI's scheme, as RFC 3986 writes it. */
 const SCHEME = "[a-z][a-z0-9+.-]*";
@@ -636,16 +646,6 @@ interface VisualSelection {
   readonly wantCol: number | null;
 }
 
-/**
- * The reader's last yank: the text `p` and `P` put in the prompt, and how vim
- * lays it out there.
- */
-interface Register {
-  readonly text: string;
-  /** Whole rows, which go below the prompt's line with `p` and above it with `P`. */
-  readonly linewise: boolean;
-}
-
 type OpenTarget =
   /** `gx`: a URI with a scheme, or a path, for the system's own handler. */
   | { type: "open-uri"; uri: string }
@@ -665,7 +665,7 @@ type Effect =
   | { type: "close"; insert: boolean }
   | Leave
   | { type: "copy"; text: string }
-  | { type: "paste"; register: Register; after: boolean }
+  | { type: "paste"; register: string | null; after: boolean }
   | { type: "notice"; text: string }
   | { type: "fold"; mode: FoldMode }
   | { type: "foldAll"; mode: FoldAllMode }
@@ -703,8 +703,12 @@ interface State {
   readonly lastVisual: VisualSelection | null;
   /** `i` or `a` typed in a selection, waiting for the object's key. */
   readonly visualObject: "i" | "a" | null;
-  /** The last yank, which `p` and `P` put into the prompt; null before one. */
-  readonly register: Register | null;
+  /**
+   * The last yank, in the shape the clipboard takes: whole rows end with a
+   * newline. `p` and `P` put it where there is no clipboard to read; null
+   * before the first yank.
+   */
+  readonly register: string | null;
   /** Keys held back while a longer key sequence is still possible. */
   readonly pending: readonly string[];
   /** `y` waiting for the motion or the object it copies; null outside one. */
@@ -1157,8 +1161,15 @@ interface SurfDeps {
   requestRender(): void;
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
   close(insert: boolean, cursor: Pos): void;
-  /** Leave the reader and put `register` in the prompt, as `p` or `P` would. */
-  paste(register: Register, after: boolean, cursor: Pos): void;
+  /** Leave the reader and put `text` in the prompt, as `p` or `P` would. */
+  paste(text: string, after: boolean, cursor: Pos): void;
+  /**
+   * The system clipboard's text, whole rows marked with a final newline; null
+   * when it holds none, and undefined where there is no clipboard to read, as
+   * on a headless or remote host. `p` then puts the reader's own last yank,
+   * which the `paste` effect carries.
+   */
+  readClipboard(): Promise<string | null | undefined>;
   /**
    * `ZZ`, `ZQ` and `ZR`: record what Pi should do once the reader has closed.
    * False when a running response blocks it and the request is not forced.
@@ -3100,13 +3111,19 @@ function copyTo(
 }
 
 /**
- * A yank: `next` is the state it leaves, and the text it copied becomes the
- * register that `p` and `P` put in the prompt.
+ * A yank: `next` is the state it leaves, and the text it copied goes to the
+ * system clipboard and stays as the reader's own register, which `p` and `P`
+ * fall back to where there is no clipboard to read.
+ *
+ * A linewise yank carries its rows' final newline, as vim's registers do, which
+ * is what tells a put of whole rows from a put of characters. A text whose last
+ * row is empty already ends that way, so it gains nothing.
  */
 function yanked(next: State, text: string, linewise: boolean): HandleResult {
+  const copied = linewise ? `${text.replace(FINAL_NEWLINE, "")}\n` : text;
   return {
-    state: { ...next, register: { text, linewise } },
-    effect: { type: "copy", text },
+    state: { ...next, register: copied },
+    effect: { type: "copy", text: copied },
   };
 }
 
@@ -3395,16 +3412,15 @@ export function runAction(
     case "yankLine":
       return yanked(state, state.lines[state.cursor.row] ?? "", true);
     case "putAfter":
-    case "putBefore": {
-      const register = state.register;
-      if (register === null || register.text === "") {
-        return { state, effect: { type: "notice", text: "Nothing to paste" } };
-      }
+    case "putBefore":
       return {
         state,
-        effect: { type: "paste", register, after: action === "putAfter" },
+        effect: {
+          type: "paste",
+          register: state.register,
+          after: action === "putAfter",
+        },
       };
-    }
     case "yankToEnd":
       // `Y` copies to the end of the row, except in a selection, where vim
       // copies the lines it covers.
@@ -5657,7 +5673,9 @@ export class SurfView implements Component {
           .catch((error: unknown) => this.fail("Copy failed", error));
         return;
       case "paste":
-        this.deps.paste(effect.register, effect.after, this.state.cursor);
+        void this.put(effect.register, effect.after).catch((error: unknown) =>
+          this.fail("Paste failed", error),
+        );
         return;
       case "open-uri":
       case "open-file":
@@ -5666,6 +5684,31 @@ export class SurfView implements Component {
           .catch((error: unknown) => this.fail("Open failed", error));
         return;
     }
+  }
+
+  /**
+   * `p` and `P`: put the system clipboard in the prompt, after the caret's
+   * character or before it, and leave the reader.
+   *
+   * Where there is no clipboard to read at all -- a headless or remote host --
+   * the last yank takes its place. An empty one is not that case: it has nothing
+   * to put, so the reader stays open and says so.
+   *
+   * @param register - The reader's last yank, in the clipboard's shape; null
+   *   before the first one.
+   * @param after - True for `p`, which puts below the rows or after the character.
+   */
+  private async put(register: string | null, after: boolean): Promise<void> {
+    // The read is asynchronous, so the put lands where the cursor was, not
+    // wherever a key pressed in the meantime left it.
+    const cursor = this.state.cursor;
+    const clipboard = await this.deps.readClipboard();
+    const text = clipboard === undefined ? register : clipboard;
+    if (text === null || text === "") {
+      this.deps.notify("Nothing to paste", "warning");
+      return;
+    }
+    this.deps.paste(text, after, cursor);
   }
 
   /** `za`, `zo` and `zc`: fold the thinking or tool output the cursor is in. */
@@ -6004,40 +6047,47 @@ export function enterInsert(): void {
 }
 
 /**
- * Where vim's `p` or `P` puts a yank in a prompt: the NORMAL-mode keys that
+ * The system clipboard's text: null when it holds none, undefined where there
+ * is no clipboard to read.
+ */
+async function clipboardText(): Promise<string | null | undefined> {
+  return await getNativeClipboard()?.getText();
+}
+
+/**
+ * Where vim's `p` or `P` puts a text in a prompt: the NORMAL-mode keys that
  * move its caret there, and the text to put once they have.
  *
  * A vim caret stands on a character while Pi's editor keeps it between two, so
  * `after` names the gap just past the caret's character: `l` steps onto the next
  * character, and a line's last character is where `l` stops moving, so `A`
  * finishes the line instead. An empty prompt has no cell to put around, so both
- * keys simply fill it.
+ * keys simply fill it. A text that ends in a newline covers whole rows, as a
+ * linewise yank's does, and goes below or above the caret's row.
  *
  * @param prompt - The prompt's text and where its caret stands in it.
- * @param register - The yank to put.
+ * @param text - The text to put, as the clipboard holds it.
  * @param after - True for `p`, which puts below the rows or after the character.
  */
 export function putInPrompt(
   prompt: { readonly text: string; readonly cursor: PromptCursor },
-  register: Register,
+  text: string,
   after: boolean,
 ): Put {
-  const { text } = prompt;
-  if (text === "") return { keys: [], text: register.text };
-  if (register.linewise) {
+  const rows = FINAL_NEWLINE.test(text);
+  const put = text.replace(FINAL_NEWLINE, "");
+  if (prompt.text === "") return { keys: [], text: put };
+  if (rows) {
     return after
-      ? { keys: ["A"], text: `\n${register.text}` }
-      : { keys: ["0"], text: `${register.text}\n` };
+      ? { keys: ["A"], text: `\n${put}` }
+      : { keys: ["0"], text: `${put}\n` };
   }
-  if (!after) return { keys: [], text: register.text };
-  const line = text.split("\n")[prompt.cursor.line] ?? "";
+  if (!after) return { keys: [], text: put };
+  const line = prompt.text.split("\n")[prompt.cursor.line] ?? "";
   const col = prompt.cursor.col;
   // The caret is already past the last character when there is none to step onto.
-  if (col >= line.length) return { keys: [], text: register.text };
-  return {
-    keys: col === line.length - 1 ? ["A"] : ["l"],
-    text: register.text,
-  };
+  if (col >= line.length) return { keys: [], text: put };
+  return { keys: col === line.length - 1 ? ["A"] : ["l"], text: put };
 }
 
 /**
@@ -6064,7 +6114,7 @@ function toNormal(editor: EditorLike): boolean {
 }
 
 /**
- * Put the reader's last yank into the prompt where vim's `p` or `P` would, and
+ * Put the system clipboard into the prompt where vim's `p` or `P` would, and
  * leave the prompt in the mode it had while the reader had the keyboard: a put
  * after INSERT leaves it typing, as `i` does, and any other mode leaves it in
  * NORMAL, as `q` does.
@@ -6072,22 +6122,23 @@ function toNormal(editor: EditorLike): boolean {
  * A plain prompt has no NORMAL mode to move its caret with, so both keys put the
  * text at the caret, where `P` puts it, and it is always typing.
  *
- * @param register - The yank: its text, and whether it covers whole rows.
+ * @param text - The clipboard's text, whose final newline marks whole rows.
  * @param after - True for `p`, which puts below the rows or after the character.
  */
-export function pasteIntoPrompt(register: Register, after: boolean): void {
+export function pasteIntoPrompt(text: string, after: boolean): void {
   const editor = promptEditor;
   if (editor === undefined) return;
   // The prompt's mode does not change while the reader reads, so the one read
   // here is the one to go back to.
   const typing = vimStatus(editor)?.mode === "insert";
   if (!toNormal(editor)) {
-    editor.insertTextAtCursor(register.text);
+    // A plain prompt takes no keys, so the rows' newline has nowhere to go.
+    editor.insertTextAtCursor(text.replace(FINAL_NEWLINE, ""));
     return;
   }
   const put = putInPrompt(
     { text: editor.getText(), cursor: editor.getCursor() },
-    register,
+    text,
     after,
   );
   for (const key of put.keys) editor.handleInput(key);
@@ -6434,6 +6485,7 @@ class Surf {
       },
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: (text) => copyToClipboard(text),
+      readClipboard: clipboardText,
       open: (target) =>
         openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
       fold: (block, mode) => foldBlock(block, mode, this.config.thinkingHidden),
@@ -6448,9 +6500,9 @@ class Surf {
         this.returnToPrompt(tui, done, cursor);
         if (insert) enterInsert();
       },
-      paste: (register, after, cursor) => {
+      paste: (text, after, cursor) => {
         this.returnToPrompt(tui, done, cursor);
-        pasteIntoPrompt(register, after);
+        pasteIntoPrompt(text, after);
       },
     });
   }

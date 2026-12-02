@@ -999,7 +999,7 @@ describe("vim-surf", () => {
         state = result.state;
         if (result.effect) effects.push(result.effect);
       }
-      assert.deepEqual(effects, [{ type: "copy", text: "row 0\nrow 1" }]);
+      assert.deepEqual(effects, [{ type: "copy", text: "row 0\nrow 1\n" }]);
     });
 
     test("userMessageNext and userMessagePrev move between the messages the user sent", () => {
@@ -1022,60 +1022,57 @@ describe("vim-surf", () => {
       );
     });
 
-    test("a yank fills the register and p or P puts it into the prompt", () => {
-      const yanked = runAction(open(), "yankLine").state;
-      assert.deepEqual(
-        yanked.register,
-        { text: "tail", linewise: true },
-        "`yy` leaves its row in the register as rows",
+    test("putAfter and putBefore ask for the system clipboard, after the caret or before it", () => {
+      const put = (token) => handleKey(open(), token, keymap).effect;
+      assert.deepEqual(put(DEFAULT_KEYS.putAfter[0]), {
+        type: "paste",
+        register: null,
+        after: true,
+      });
+      assert.deepEqual(put(DEFAULT_KEYS.putBefore[0]), {
+        type: "paste",
+        register: null,
+        after: false,
+      });
+    });
+
+    test("a yank keeps the same text as the register a put falls back to", () => {
+      const { yank, putAfter } = DEFAULT_KEYS;
+      const yanked = handleKey(open(), yank[0], keymap);
+      assert.equal(
+        yanked.state.register,
+        null,
+        "the operator alone copies nothing yet",
       );
-      assert.deepEqual(runAction(yanked, "putBefore").effect, {
+      const copied = handleKey(yanked.state, yank[0], keymap);
+      assert.equal(copied.state.register, "tail\n");
+      assert.deepEqual(handleKey(copied.state, putAfter[0], keymap).effect, {
         type: "paste",
-        register: { text: "tail", linewise: true },
-        after: false,
-      });
-      assert.deepEqual(handleKey(yanked, "p", keymap).effect, {
-        type: "paste",
-        register: { text: "tail", linewise: true },
-        after: true,
-      });
-      assert.deepEqual(handleKey(yanked, "P", keymap).effect, {
-        type: "paste",
-        register: { text: "tail", linewise: true },
-        after: false,
-      });
-    });
-
-    test("a visual yank leaves exactly the selection in the register", () => {
-      const selected = press(keymap, open(), "v", "l", "l", "y");
-      assert.deepEqual(selected.register, { text: "tai", linewise: false });
-      assert.deepEqual(runAction(selected, "putAfter").effect, {
-        type: "paste",
-        register: { text: "tai", linewise: false },
+        register: "tail\n",
         after: true,
       });
     });
 
-    test("y. and a linewise motion leave rows in the register", () => {
-      assert.deepEqual(runAction(open(), "yankCode").state.register, {
-        text: "question two\ntail",
-        linewise: true,
-      });
-      const lines = press(keymap, run(open(), "fileStart"), "y", "j");
-      assert.deepEqual(lines.register, {
-        text: "hello there\nanswer one here",
-        linewise: true,
+    test("a visual yank copies exactly the selection to the clipboard", () => {
+      const { select, right, yank } = DEFAULT_KEYS;
+      const selected = press(keymap, open(), select[0], right[0], right[0]);
+      assert.deepEqual(handleKey(selected, yank[0], keymap).effect, {
+        type: "copy",
+        text: "tai",
       });
     });
 
-    test("p and P before any yank say there is nothing to paste and keep the reader open", () => {
-      for (const token of ["p", "P"]) {
-        const result = handleKey(open(), token, keymap);
-        assert.deepEqual(result.effect, {
-          type: "notice",
-          text: "Nothing to paste",
-        });
-      }
+    test("yankCode and a linewise motion copy their rows with the newline a put reads them by", () => {
+      assert.deepEqual(runAction(open(), "yankCode").effect, {
+        type: "copy",
+        text: "question two\ntail\n",
+      });
+      const { yank, down } = DEFAULT_KEYS;
+      const operator = handleKey(run(open(), "fileStart"), yank[0], keymap);
+      assert.deepEqual(handleKey(operator.state, down[0], keymap).effect, {
+        type: "copy",
+        text: "hello there\nanswer one here\n",
+      });
     });
 
     test("close leaves the reader, closeInsert leaves it into INSERT; cancel clears a selection first", () => {
@@ -1181,7 +1178,7 @@ describe("vim-surf", () => {
         "right",
       );
       const copied = runAction(selected, "yankToEnd");
-      assert.deepEqual(copied.effect, { type: "copy", text: "alpha beta" });
+      assert.deepEqual(copied.effect, { type: "copy", text: "alpha beta\n" });
       assert.equal(copied.state.mode, "normal");
     });
 
@@ -1283,7 +1280,7 @@ describe("vim-surf", () => {
       const copied = handleKey(press(keys, start, "3"), "Q", keys);
       assert.deepEqual(copied.effect, {
         type: "copy",
-        text: "row 0\nrow 1\nrow 2",
+        text: "row 0\nrow 1\nrow 2\n",
       });
     });
 
@@ -2084,7 +2081,7 @@ describe("vim-surf", () => {
       assert.equal(selected.mode, "visual-line");
       assert.deepEqual(runAction(selected, "yank").effect, {
         type: "copy",
-        text: "a b\nc d",
+        text: "a b\nc d\n",
       });
     });
 
@@ -2168,7 +2165,7 @@ describe("vim-surf", () => {
         "down",
       );
       const copied = runAction(state, "yank");
-      assert.deepEqual(copied.effect, { type: "copy", text: "one\ntwo" });
+      assert.deepEqual(copied.effect, { type: "copy", text: "one\ntwo\n" });
       assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
     });
 
@@ -2184,7 +2181,7 @@ describe("vim-surf", () => {
       });
       assert.deepEqual(runAction(state, "yankLine").effect, {
         type: "copy",
-        text: "alpha beta",
+        text: "alpha beta\n",
       });
     });
 
@@ -2293,7 +2290,7 @@ describe("vim-surf", () => {
       assert.equal(back.mode, "visual-line");
       assert.deepEqual(runAction(back, "yank").effect, {
         type: "copy",
-        text: "one\ntwo",
+        text: "one\ntwo\n",
       });
     });
 
@@ -2380,11 +2377,11 @@ describe("vim-surf", () => {
       });
       assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
         type: "copy",
-        text: "let a = 1;",
+        text: "let a = 1;\n",
       });
       assert.deepEqual(
         runAction(run(state, "down", "down", "down"), "yankCode").effect,
-        { type: "copy", text: "text" },
+        { type: "copy", text: "text\n" },
       );
     });
 
@@ -2397,7 +2394,7 @@ describe("vim-surf", () => {
       });
       assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
         type: "copy",
-        text: "answer",
+        text: "answer\n",
       });
     });
 
@@ -3061,40 +3058,40 @@ describe("vim-surf", () => {
       );
     });
 
-    test("linewise motions copy whole rows", () => {
+    test("linewise motions copy whole rows, ending them with a newline a put reads", () => {
       assert.equal(
         copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "j"),
-        "a\nb",
+        "a\nb\n",
       );
       assert.equal(
         copied(["a", "b", "c", "d", "e"], { row: 0, col: 0 }, "y", "3", "j"),
-        "a\nb\nc\nd",
+        "a\nb\nc\nd\n",
       );
       assert.equal(
         copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "G"),
-        "a\nb\nc",
+        "a\nb\nc\n",
       );
       assert.equal(
         copied(["a", "b", "c"], { row: 2, col: 0 }, "y", "g", "g"),
-        "a\nb\nc",
+        "a\nb\nc\n",
       );
       assert.equal(
         copied(["a", "b", "", "c"], { row: 0, col: 0 }, "y", "}"),
-        "a\nb",
+        "a\nb\n",
         "a paragraph break stops before its blank row",
       );
       assert.equal(
         copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "}"),
-        "a\nb\nc",
+        "a\nb\nc\n",
       );
-      assert.equal(copied(["a", "b"], { row: 0, col: 0 }, "y", "y"), "a");
+      assert.equal(copied(["a", "b"], { row: 0, col: 0 }, "y", "y"), "a\n");
       assert.equal(
         copied(["a", "b", "c", "d"], { row: 0, col: 0 }, "3", "y", "y"),
-        "a\nb\nc",
+        "a\nb\nc\n",
       );
       assert.equal(
         copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "2", "y"),
-        "a\nb",
+        "a\nb\n",
       );
     });
 
@@ -3126,7 +3123,7 @@ describe("vim-surf", () => {
       const lines = ["a b", "c d", "", "e f"];
       assert.equal(
         copied(lines, { row: 0, col: 0 }, "y", "i", "p"),
-        "a b\nc d",
+        "a b\nc d\n",
       );
       assert.equal(
         copied(lines, { row: 0, col: 0 }, "y", "a", "p"),
@@ -3134,7 +3131,7 @@ describe("vim-surf", () => {
       );
       assert.equal(
         copied(lines, { row: 1, col: 2 }, "y", "i", "p"),
-        "a b\nc d",
+        "a b\nc d\n",
       );
     });
 
@@ -3312,10 +3309,10 @@ describe("vim-surf", () => {
 
     test("yankLine and yankCode still take the row and the code block", () => {
       const code = ["```js", "let a = 1;", "```"];
-      assert.equal(copied(code, { row: 1, col: 0 }, "y", "."), "let a = 1;");
+      assert.equal(copied(code, { row: 1, col: 0 }, "y", "."), "let a = 1;\n");
       assert.equal(
         copied(["alpha beta"], { row: 0, col: 4 }, "y", "y"),
-        "alpha beta",
+        "alpha beta\n",
       );
     });
 
@@ -3332,11 +3329,11 @@ describe("vim-surf", () => {
         );
       assert.equal(
         pressState(at(0), "y", "]", "]").effect.text,
-        "msg one\nreply one",
+        "msg one\nreply one\n",
       );
       assert.equal(
         pressState(at(2), "y", "[", "[").effect.text,
-        "msg one\nreply one\nmsg two",
+        "msg one\nreply one\nmsg two\n",
       );
     });
 
@@ -4074,6 +4071,7 @@ describe("vim-surf", () => {
         requestRender: () => {},
         close: () => closed.push(true),
         paste: () => {},
+        readClipboard: async () => null,
         leave: () => true,
         ...overrides,
       });
@@ -4110,19 +4108,72 @@ describe("vim-surf", () => {
       assert.deepEqual(closed, [false, true]);
     });
 
-    test("putAfter and putBefore hand the last yank to the prompt", () => {
+    test("putAfter and putBefore hand the system clipboard to the prompt", async () => {
       const pasted = [];
       const { view } = mount(["alpha"], {
-        paste: (register, after, cursor) =>
-          pasted.push([register, after, cursor]),
+        readClipboard: async () => "copied elsewhere",
+        paste: (text, after, cursor) => pasted.push([text, after, cursor]),
+      });
+      view.perform("putAfter");
+      view.perform("putBefore");
+      await tick();
+      assert.deepEqual(pasted, [
+        ["copied elsewhere", true, { row: 0, col: 0 }],
+        ["copied elsewhere", false, { row: 0, col: 0 }],
+      ]);
+    });
+
+    test("a put with an empty clipboard says so and keeps the reader open", async () => {
+      const notices = [];
+      const pasted = [];
+      const { view, closed } = mount(["alpha"], {
+        readClipboard: async () => null,
+        paste: (...args) => pasted.push(args),
+        notify: (text, level) => notices.push([text, level]),
       });
       view.perform("yankLine");
       view.perform("putAfter");
+      await tick();
+      assert.deepEqual(pasted, [], "an empty clipboard is not the last yank");
+      assert.deepEqual(closed, []);
+      assert.deepEqual(notices, [["Nothing to paste", "warning"]]);
+    });
+
+    test("a put with no clipboard to read falls back to the last yank", async () => {
+      const pasted = [];
+      const notices = [];
+      const { view } = mount(["alpha"], {
+        readClipboard: async () => undefined,
+        paste: (text, after, cursor) => pasted.push([text, after, cursor]),
+        notify: (text, level) => notices.push([text, level]),
+      });
+      view.perform("putAfter");
+      await tick();
+      assert.deepEqual(notices, [["Nothing to paste", "warning"]]);
+      assert.deepEqual(pasted, [], "no yank to fall back to either");
+
+      view.perform("yankLine");
+      view.perform("putAfter");
       view.perform("putBefore");
+      await tick();
       assert.deepEqual(pasted, [
-        [{ text: "alpha", linewise: true }, true, { row: 0, col: 0 }],
-        [{ text: "alpha", linewise: true }, false, { row: 0, col: 0 }],
+        ["alpha\n", true, { row: 0, col: 0 }],
+        ["alpha\n", false, { row: 0, col: 0 }],
       ]);
+    });
+
+    test("a clipboard read that fails is reported as a paste failure", async () => {
+      const notices = [];
+      const { view, closed } = mount(["alpha"], {
+        readClipboard: async () => {
+          throw new Error("no display");
+        },
+        notify: (text, level) => notices.push([text, level]),
+      });
+      view.perform("putAfter");
+      await tick();
+      assert.deepEqual(closed, []);
+      assert.deepEqual(notices, [["Paste failed: no display", "error"]]);
     });
 
     test("quit and restart record what Pi should do, then close the reader", () => {
@@ -4188,7 +4239,7 @@ describe("vim-surf", () => {
       view.perform("up");
       view.perform("yankCode");
       await tick();
-      assert.deepEqual(copied, ["the answer\nand more", "weighing it"]);
+      assert.deepEqual(copied, ["the answer\nand more\n", "weighing it\n"]);
     });
 
     test("a yank leaves Pi's left padding out of the copied text", async () => {
@@ -4199,7 +4250,7 @@ describe("vim-surf", () => {
       });
       view.perform("yankLine");
       await tick();
-      assert.deepEqual(copied, ["padded row"]);
+      assert.deepEqual(copied, ["padded row\n"]);
     });
 
     test("a failing clipboard write is reported instead of thrown", async () => {
@@ -5048,54 +5099,52 @@ describe("vim-surf", () => {
     });
 
     test("putInPrompt puts rows below or above the caret's line, and characters after or before its own", () => {
-      const rows = { text: "one\ntwo", linewise: true };
-      const chars = { text: "one", linewise: false };
       const at = (text, col, line = 0) => ({ text, cursor: { line, col } });
 
-      assert.deepEqual(putInPrompt(at("ask: ", 2), rows, true), {
+      assert.deepEqual(putInPrompt(at("ask: ", 2), "one\ntwo\n", true), {
         keys: ["A"],
         text: "\none\ntwo",
       });
-      assert.deepEqual(putInPrompt(at("ask: ", 2), rows, false), {
+      assert.deepEqual(putInPrompt(at("ask: ", 2), "one\ntwo\n", false), {
         keys: ["0"],
         text: "one\ntwo\n",
       });
-      assert.deepEqual(putInPrompt(at("abc", 1), chars, true), {
+      assert.deepEqual(putInPrompt(at("abc", 1), "one", true), {
         keys: ["l"],
         text: "one",
       });
-      assert.deepEqual(putInPrompt(at("abc", 1), chars, false), {
+      assert.deepEqual(putInPrompt(at("abc", 1), "one", false), {
         keys: [],
         text: "one",
       });
       assert.deepEqual(
-        putInPrompt(at("abc", 2), chars, true),
+        putInPrompt(at("abc", 2), "one", true),
         { keys: ["A"], text: "one" },
         "the last character is where l no longer moves",
       );
       assert.deepEqual(
-        putInPrompt(at("abc", 3), chars, true),
+        putInPrompt(at("abc", 3), "one", true),
         { keys: [], text: "one" },
         "a caret past the last character is already after it",
       );
       assert.deepEqual(
-        putInPrompt(at("abc\nd", 0, 1), chars, true),
+        putInPrompt(at("abc\nd", 0, 1), "one", true),
         { keys: ["A"], text: "one" },
         "the caret's own line is the one that counts",
       );
       assert.deepEqual(
-        putInPrompt(at("", 0), rows, true),
+        putInPrompt(at("", 0), "one\ntwo\n", true),
         { keys: [], text: "one\ntwo" },
         "an empty prompt has no cell to put around",
       );
-      assert.deepEqual(putInPrompt(at("", 0), rows, false), {
+      assert.deepEqual(putInPrompt(at("", 0), "one\ntwo\n", false), {
         keys: [],
         text: "one\ntwo",
       });
     });
 
     test("pasteIntoPrompt moves a modal prompt as vim's p and P do, then puts the text", () => {
-      const put = (text, cursor, register, after) => {
+      const put = (text, cursor, clipboard, after) => {
         const at = editor({ mode: "normal", pending: "" }, null, {
           text,
           cursor,
@@ -5103,12 +5152,11 @@ describe("vim-surf", () => {
         const { ui, build } = slot(at);
         installPromptEntry(ui, "escape", () => {});
         build();
-        pasteIntoPrompt(register, after);
+        pasteIntoPrompt(clipboard, after);
         return at;
       };
-      const rows = { text: "one\ntwo", linewise: true };
 
-      const below = put("ask: ", { line: 0, col: 2 }, rows, true);
+      const below = put("ask: ", { line: 0, col: 2 }, "one\ntwo\n", true);
       assert.deepEqual(
         below.keys,
         ["A", "\x1b"],
@@ -5117,17 +5165,12 @@ describe("vim-surf", () => {
       assert.equal(below.status.mode, "normal", "the prompt keeps NORMAL");
       assert.deepEqual(below.pasted, ["\none\ntwo"]);
 
-      const above = put("ask: ", { line: 0, col: 2 }, rows, false);
+      const above = put("ask: ", { line: 0, col: 2 }, "one\ntwo\n", false);
       assert.deepEqual(above.keys, ["0"], "NORMAL needs no key to stay");
       assert.equal(above.status.mode, "normal");
       assert.deepEqual(above.pasted, ["one\ntwo\n"]);
 
-      const chars = put(
-        "abc",
-        { line: 0, col: 0 },
-        { text: "one", linewise: false },
-        true,
-      );
+      const chars = put("abc", { line: 0, col: 0 }, "one", true);
       assert.deepEqual(chars.keys, ["l"]);
       assert.equal(chars.status.mode, "normal");
       assert.deepEqual(chars.pasted, ["one"], "characters are put as they are");
@@ -5142,7 +5185,7 @@ describe("vim-surf", () => {
       const typingSlot = slot(typing);
       installPromptEntry(typingSlot.ui, "escape", () => {});
       typingSlot.build();
-      pasteIntoPrompt({ text: "one\ntwo", linewise: true }, false);
+      pasteIntoPrompt("one\ntwo\n", false);
       assert.deepEqual(typing.keys, ["\x1b", "0", "i"]);
       assert.equal(status.mode, "insert", "typing stays typing");
     });
@@ -5156,7 +5199,7 @@ describe("vim-surf", () => {
       const replacingSlot = slot(replacing);
       installPromptEntry(replacingSlot.ui, "escape", () => {});
       replacingSlot.build();
-      pasteIntoPrompt({ text: "one", linewise: false }, false);
+      pasteIntoPrompt("one", false);
       assert.deepEqual(replacing.keys, ["\x1b"]);
       assert.equal(status.mode, "normal");
     });
@@ -5169,7 +5212,7 @@ describe("vim-surf", () => {
       const typingSlot = slot(typing);
       installPromptEntry(typingSlot.ui, "escape", () => {});
       typingSlot.build();
-      pasteIntoPrompt({ text: "one", linewise: false }, true);
+      pasteIntoPrompt("one", true);
       assert.deepEqual(typing.keys, ["\x1b", "l", "i"]);
 
       const pending = editor({ mode: "normal", pending: "d" }, null, {
@@ -5179,7 +5222,7 @@ describe("vim-surf", () => {
       const pendingSlot = slot(pending);
       installPromptEntry(pendingSlot.ui, "escape", () => {});
       pendingSlot.build();
-      pasteIntoPrompt({ text: "one", linewise: false }, false);
+      pasteIntoPrompt("one", false);
       assert.deepEqual(
         pending.keys,
         ["\x1b"],
@@ -5194,7 +5237,7 @@ describe("vim-surf", () => {
       const searchingSlot = slot(searching);
       installPromptEntry(searchingSlot.ui, "escape", () => {});
       searchingSlot.build();
-      pasteIntoPrompt({ text: "one", linewise: false }, false);
+      pasteIntoPrompt("one", false);
       assert.deepEqual(
         searching.keys,
         ["\x1b", "\x1b", "i"],
@@ -5207,7 +5250,7 @@ describe("vim-surf", () => {
       const plainSlot = slot(plain);
       installPromptEntry(plainSlot.ui, "escape", () => {});
       plainSlot.build();
-      pasteIntoPrompt({ text: "one\ntwo", linewise: true }, true);
+      pasteIntoPrompt("one\ntwo\n", true);
       assert.deepEqual(
         plain.keys,
         [],
