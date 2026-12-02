@@ -2004,6 +2004,29 @@ describe("vim-surf", () => {
       assert.deepEqual(selected.cursor, { row: 0, col: 5 });
     });
 
+    test("a tag block selects its inside, and a count steps outward", () => {
+      const start = createState(["<div><p>hi</p></div>"], {
+        height: 2,
+        follow: false,
+      });
+      const object = (cursor, ...tokens) =>
+        press(keymap, run({ ...start, cursor }, "select"), ...tokens);
+      const inner = object({ row: 0, col: 9 }, "i", "t");
+      assert.equal(inner.mode, "visual");
+      assert.deepEqual(runAction(inner, "yank").effect, {
+        type: "copy",
+        text: "hi",
+      });
+      assert.deepEqual(
+        runAction(object({ row: 0, col: 9 }, "a", "t"), "yank").effect,
+        { type: "copy", text: "<p>hi</p>" },
+      );
+      assert.deepEqual(
+        runAction(object({ row: 0, col: 9 }, "2", "a", "t"), "yank").effect,
+        { type: "copy", text: "<div><p>hi</p></div>" },
+      );
+    });
+
     test("selectLine copies whole rows", () => {
       const state = run(
         createState(["one", "two", "three"], { height: 3, follow: false }),
@@ -2990,6 +3013,105 @@ describe("vim-surf", () => {
         press(["no brackets"], { row: 0, col: 0 }, "y", "i", "(").effect,
         undefined,
       );
+    });
+
+    test("a tag block is the text inside it, or the tags with it", () => {
+      const html = ["<div><p>hi</p></div>"];
+      assert.equal(copied(html, { row: 0, col: 8 }, "y", "i", "t"), "hi");
+      assert.equal(
+        copied(html, { row: 0, col: 8 }, "y", "a", "t"),
+        "<p>hi</p>",
+      );
+      assert.equal(
+        copied(html, { row: 0, col: 1 }, "y", "i", "t"),
+        "<p>hi</p>",
+        "the tags themselves enclose the cursor",
+      );
+      assert.equal(
+        copied(html, { row: 0, col: 17 }, "y", "i", "t"),
+        "<p>hi</p>",
+        "so does the close tag's last character",
+      );
+    });
+
+    test("a counted tag block steps out to the enclosing ones", () => {
+      const lines = ["<div><div>x</div></div>"];
+      const at = { row: 0, col: 11 };
+      assert.equal(copied(lines, at, "y", "i", "t"), "x");
+      assert.equal(copied(lines, at, "y", "2", "i", "t"), "<div>x</div>");
+      assert.equal(
+        copied(lines, at, "y", "2", "a", "t"),
+        "<div><div>x</div></div>",
+      );
+      assert.equal(
+        press(lines, at, "y", "3", "i", "t").effect,
+        undefined,
+        "a count past the outermost block leaves the operator dropped",
+      );
+      const mixed = ["<div><p>x</p></div>"];
+      assert.equal(
+        copied(mixed, { row: 0, col: 12 }, "y", "2", "i", "t"),
+        "<p>x</p>",
+        "the enclosing block need not share the inner one's name",
+      );
+    });
+
+    test("a tag block may span rows and stays characterwise", () => {
+      const lines = ["<a>", "  foo", "</a>"];
+      assert.equal(copied(lines, { row: 1, col: 2 }, "y", "i", "t"), "  foo");
+      assert.equal(
+        copied(lines, { row: 1, col: 2 }, "y", "a", "t"),
+        "<a>\n  foo\n</a>",
+      );
+      assert.equal(
+        copied(["<a", 'class="x">y</a>'], { row: 1, col: 11 }, "y", "i", "t"),
+        "y",
+        "a tag may break across rows",
+      );
+    });
+
+    test("tag blocks forgive the markup vim forgives", () => {
+      assert.equal(
+        copied(["<div><br>x</div>"], { row: 0, col: 11 }, "y", "i", "t"),
+        "<br>x",
+        "a tag with no close of its own is text, not a block",
+      );
+      assert.equal(
+        copied(["<a/><b>x</b>"], { row: 0, col: 8 }, "y", "i", "t"),
+        "x",
+        "a self-closing tag is skipped",
+      );
+      assert.equal(
+        copied(["<div>a</span>b</div>"], { row: 0, col: 14 }, "y", "i", "t"),
+        "a</span>b",
+        "a stray close tag is ignored",
+      );
+      assert.equal(
+        copied(["<DIV>x</div>"], { row: 0, col: 6 }, "y", "i", "t"),
+        "x",
+        "tag names are matched case-insensitively",
+      );
+      assert.equal(
+        copied(['<a title="a>b">x</a>'], { row: 0, col: 15 }, "y", "i", "t"),
+        "x",
+        "a quoted attribute value may hold a `>`",
+      );
+    });
+
+    test("no tag block around the cursor leaves the operator dropped", () => {
+      for (const [lines, cursor] of [
+        [["x <b>1</b> y"], { row: 0, col: 0 }],
+        [["x <b>1</b> y"], { row: 0, col: 10 }],
+        [["<a></a>"], { row: 0, col: 3 }],
+        [["<div>abc"], { row: 0, col: 6 }],
+        [["plain text"], { row: 0, col: 2 }],
+      ]) {
+        assert.equal(
+          press(lines, cursor, "y", "i", "t").effect,
+          undefined,
+          `${JSON.stringify(lines)} at ${cursor.col}`,
+        );
+      }
     });
 
     test("an operator that gets no motion is dropped, not run as a key", () => {

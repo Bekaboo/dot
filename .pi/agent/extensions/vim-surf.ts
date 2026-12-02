@@ -39,6 +39,8 @@
  *   - `yiw`/`yaw` and `yiW`/`yaW`, paragraphs: `yip`/`yap`
  *   - `yi(`, `ya(`, `ib`, `aB` and the `[`, `{` and `<` pairs
  *   - `yi"`/`ya"`, and the same with `'` and `` ` ``
+ *   - `yit`/`yat`: the tag block around the cursor, its count stepping out to
+ *     the enclosing ones
  *   - `y` in visual mode copies the selected text
  *   - `Y` copies to the end of the row
  *   - `y.` copies the code block under the cursor, else the chat block it is
@@ -1499,8 +1501,9 @@ const isObjectPrefix = (token: string): token is "i" | "a" =>
 
 /**
  * The text `i` or `a` plus `key` selects around `cur`, repeated `count` times
- * forward as `2aw` does; null when the key names no object or none surrounds
- * the cursor.
+ * forward as `2aw` does, except for tag blocks, whose count steps outward to
+ * enclosing blocks as vim's does; null when the key names no object or none
+ * surrounds the cursor.
  *
  * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
  * @param key - The character typed after the prefix.
@@ -1513,6 +1516,7 @@ export function textObject(
   count = 1,
 ): TextObject | null {
   const around = prefix === "a";
+  if (key === "t") return tagObject(lines, cur, around, count);
   let object = objectAt(lines, cur, around, key);
   if (object === null) return null;
   for (let step = 1; step < Math.max(1, count); step++) {
@@ -1541,6 +1545,119 @@ function objectAt(
   if (open !== undefined) return bracketObject(lines, cur, open, around);
   if (QUOTES.has(key)) return quoteObject(lines, cur, key, around);
   return null;
+}
+
+/** One tag block: where its open tag and its close tag start and end. */
+interface TagBlock {
+  /** The `<` of the open tag. */
+  readonly open: Pos;
+  /** The `>` of the open tag. */
+  readonly openEnd: Pos;
+  /** The `<` of the close tag. */
+  readonly close: Pos;
+  /** The `>` of the close tag. */
+  readonly closeEnd: Pos;
+}
+
+/**
+ * A tag, its name, and whether it closes; attribute values may hold `>`, and a
+ * comment or a stray `<` matches nothing, as neither names a tag.
+ */
+const TAG_TOKEN = /<(\/?)([A-Za-z][\w.:-]*)(?:"[^"]*"|'[^']*'|[^>"'])*>/g;
+
+/**
+ * The tag blocks around the cursor, `count` steps out to enclosing blocks, as
+ * vim's `it` and `at` do; null when no block encloses the cursor, when `count`
+ * names none, or for the empty inside of an adjacent pair.
+ *
+ * @param around - Whether the tags themselves are part of the block.
+ */
+function tagObject(
+  lines: readonly string[],
+  cur: Pos,
+  around: boolean,
+  count: number,
+): TextObject | null {
+  const enclosing = tagBlocks(lines).filter(
+    (block) =>
+      comparePos(block.open, cur) <= 0 && comparePos(cur, block.closeEnd) <= 0,
+  );
+  enclosing.sort((a, b) => comparePos(b.open, a.open));
+  const chosen = enclosing[Math.max(1, count) - 1];
+  if (chosen === undefined) return null;
+  if (around)
+    return { start: chosen.open, end: chosen.closeEnd, linewise: false };
+  const start = charAfter(lines, chosen.openEnd);
+  const end = charBefore(lines, chosen.close);
+  if (start === null || end === null || comparePos(end, start) < 0) return null;
+  return { start, end, linewise: false };
+}
+
+/**
+ * The character right after `pos`, which is the next row's first when `pos`
+ * ends its row; null when the buffer ends there.
+ */
+function charAfter(lines: readonly string[], pos: Pos): Pos | null {
+  if (pos.col + 1 < (lines[pos.row]?.length ?? 0))
+    return { row: pos.row, col: pos.col + 1 };
+  if (pos.row + 1 < lines.length) return { row: pos.row + 1, col: 0 };
+  return null;
+}
+
+/**
+ * The character right before `pos`, which is the previous row's last when
+ * `pos` starts its row; null when no character precedes it.
+ */
+function charBefore(lines: readonly string[], pos: Pos): Pos | null {
+  if (pos.col > 0) return { row: pos.row, col: pos.col - 1 };
+  const row = pos.row - 1;
+  const length = lines[row]?.length ?? 0;
+  return row < 0 || length === 0 ? null : { row, col: length - 1 };
+}
+
+/**
+ * Every tag block in the buffer. Names are matched case-insensitively and a
+ * close tag pairs with the nearest open one of its name, so a stray close tag
+ * and a tag with no close of its own (`<br>`, `<a/>`) form no block and stay
+ * text inside their parent, as vim's tolerance does.
+ */
+function tagBlocks(lines: readonly string[]): TagBlock[] {
+  const rowStarts: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    rowStarts.push(offset);
+    offset += line.length + 1;
+  }
+  const text = lines.join("\n");
+  const posAt = (index: number): Pos => {
+    let row = rowStarts.length - 1;
+    while (row > 0 && rowStarts[row] > index) row--;
+    return { row, col: index - rowStarts[row] };
+  };
+  const blocks: TagBlock[] = [];
+  const opened = new Map<string, Array<{ at: Pos; end: Pos }>>();
+  for (const token of text.matchAll(TAG_TOKEN)) {
+    const name = (token[2] ?? "").toLowerCase();
+    const start = token.index;
+    const last = start + token[0].length - 1;
+    const selfClosing = token[0].slice(0, -1).trimEnd().endsWith("/");
+    if (token[1] === "") {
+      if (selfClosing) continue;
+      const stack = opened.get(name) ?? [];
+      stack.push({ at: posAt(start), end: posAt(last) });
+      opened.set(name, stack);
+      continue;
+    }
+    const open = opened.get(name)?.pop();
+    if (open === undefined) continue;
+    blocks.push({
+      open: open.at,
+      openEnd: open.end,
+      close: posAt(start),
+      closeEnd: posAt(last),
+    });
+  }
+  return blocks;
 }
 
 /**
