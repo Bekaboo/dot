@@ -1,0 +1,117 @@
+#!/usr/bin/env perl
+#
+# Clean up the text the tmux URI search matched, before open(1) sees it.
+#
+#   tmux-uri-open CURSOR REGEX   read the line under the copy-mode cursor on
+#                                stdin, and print the match covering 0-based
+#                                column CURSOR
+#   tmux-uri-open --selection    read the copy-mode selection on stdin
+#
+# Prints the target followed by a NUL, for the opener's `xargs -0`, and prints
+# nothing when no match covers the cursor. Finding the match is tmux's job:
+# REGEX is `uri_regex` from tmux.conf. This only cleans up what tmux found:
+#
+#   (https://example.com/page).   -> https://example.com/page
+#   --flag=https://example.com/a  -> https://example.com/a
+#   (docs/setup.md)               -> docs/setup.md
+#   src/main.ts:42:7              -> src/main.ts
+#   http://localhost:8080/path    -> http://localhost:8080/path
+#   ~/plots/figure.png:           -> /home/you/plots/figure.png
+#   $HOME/bin/generate.sh         -> /home/you/bin/generate.sh
+#   <deadbeef>                    -> <deadbeef>
+
+use strict;
+use warnings;
+use utf8;
+
+# The shebang cannot pass `-CSD`, so the UTF-8 layers live here.
+use open qw(:std :encoding(UTF-8));
+
+# The bracket that opens each wrapper bracket.
+my %OPENER = (')' => '(', ']' => '[', '}' => '{', '>' => '<');
+
+# What prose puts in front of a target, and what it puts behind one.
+my $WRAP = qr/^[`'"(\[<{]+/;
+my $TAIL = qr/[.,;:!?'"]+$/;
+
+# A URI scheme, where a match that swallowed prose starts.
+my $SCHEME = qr/[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+
+# How often a literal character occurs in a string.
+sub count_char {
+    my ($text, $char) = @_;
+    return () = $text =~ /\Q$char\E/g;
+}
+
+# Strip the prose around a match, and expand what the opener cannot.
+# @param $text - the text tmux matched
+# @returns the target to open
+sub normalize {
+    my ($text) = @_;
+
+    # A hash run keeps the brackets it was matched with.
+    return $text if $text =~ /^#?<[[:xdigit:]]{6,}>$/;
+
+    # A match that swallowed prose starts at the URI in it.
+    $text =~ s/^.*?(?=$SCHEME)//;
+
+    $text =~ s/$WRAP//;
+    $text =~ s/$TAIL//;
+    # Keep a bracket pair the target itself uses, as Wikipedia's paths do, and
+    # drop the one prose closed around it.
+    while (length $text) {
+        my $last = substr $text, -1;
+        last unless exists $OPENER{$last};
+        last if count_char($text, $last) <= count_char($text, $OPENER{$last});
+        chop $text;
+        $text =~ s/$TAIL//;
+    }
+
+    # A path's `:line` and `:line:col` go; a URI's `:port` stays.
+    $text =~ s/:\d+(?::\d+)?$// unless $text =~ m{://};
+
+    return $text if $text =~ m{://};
+
+    # Neither open(1) nor a shell expands a name held only in a value, so
+    # expand `~` and `$NAME` from the environment here. A name the environment
+    # lacks stays as written.
+    $text =~ s!^~(?=/|$)!$ENV{HOME}!;
+    $text =~ s!\$\{(\w+)\}|\$(\w+)!$ENV{$1 // $2} // $&!ge;
+    return $text;
+}
+
+# Read the request from the command line, and print the target to open.
+# @param @args - CURSOR REGEX, or --selection
+# @returns the exit status
+sub main {
+    my ($cursor, $regex) = @_;
+    my $selection = ($cursor // "") eq "--selection";
+
+    if (!$selection && !defined $regex) {
+        print STDERR "usage: tmux-uri-open CURSOR REGEX\n" .
+            "       tmux-uri-open --selection\n";
+        return 2;
+    }
+
+    local $/;
+    my $input = <STDIN> // "";
+
+    if ($selection) {
+        $input =~ s/^\s+//;
+        $input =~ s/\s+$//;
+        return 0 if $input eq "";
+        # Several rows are no single target: hand the selection over as it is.
+        print(($input =~ /\n/ ? $input : normalize($input)), "\0");
+        return 0;
+    }
+
+    chomp $input;
+    while ($input =~ /($regex)/g) {
+        next unless $-[0] <= $cursor && $cursor < $+[0];
+        print normalize($1), "\0";
+        return 0;
+    }
+    return 0;
+}
+
+exit main(@ARGV);
