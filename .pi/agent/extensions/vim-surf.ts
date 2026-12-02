@@ -64,7 +64,8 @@
  *     block folds
  * - Links and files:
  *   - `gx` opens the URI or path under the cursor with the system's own
- *     handler: a browser for `https:` and the like, the default app for a path
+ *     handler: a browser for `https:` and the like, the default app for a path,
+ *     and a link's own target where the chat drew one behind its label
  *   - `gf`/`]f` open a file at its line in `$VISUAL`/`$EDITOR`
  * - Leaving Pi:
  *   - `ZZ` quits Pi, refusing while the model is still answering
@@ -198,21 +199,48 @@ const QUOTES: ReadonlySet<string> = new Set(['"', "'", "`"]);
 
 const FENCE = /^\s*(```|~~~)/;
 
-/** A URI's scheme and its colon, as RFC 3986 writes it. */
-const SCHEME = "[a-z][a-z0-9+.-]*:";
+/** A URI's scheme, as RFC 3986 writes it. */
+const SCHEME = "[a-z][a-z0-9+.-]*";
 
-/** Whether a text opens with a scheme, and so names a URI rather than a path. */
-const IS_URI = new RegExp(`^${SCHEME}`, "i");
+/** Schemes that need no `//` behind them and still name something a desktop opens. */
+const SCHEMES_WITHOUT_AUTHORITY: ReadonlySet<string> = new Set([
+  "mailto",
+  "tel",
+  "sms",
+  "geo",
+  "magnet",
+]);
+
+/** A URI's scheme and its colon, where a text opens with one. */
+const URI_HEAD = new RegExp(`^(${SCHEME}):`, "i");
 
 /**
  * Any URI, from its scheme to the first whitespace, quote or bracket. A scheme
  * only counts at a token's start, so the `main.ts` of `src/main.ts:42` stays
  * part of a path instead of naming a URI of its own.
  */
-const URI_PATTERN = new RegExp(`(?<![\\w/.@-])${SCHEME}[^\\s<>"'\`]+`, "gi");
+const URI_PATTERN = new RegExp(`(?<![\\w/.@])${SCHEME}:[^\\s<>"'\`]+`, "gi");
 
-/** A URI that is a whole text, as a selection names one. */
+/** A URI that is a whole text, as a selection or a link of the chat names one. */
 const WHOLE_URI = new RegExp(`^(?:${URI_PATTERN.source})$`, "i");
+
+/** A URI's authority in the middle of a text, as a stray dash leaves `-https://x/y`. */
+const AUTHORITY = new RegExp(`${SCHEME}:\\/\\/`, "i");
+
+/**
+ * Whether `text` names a URI the system handler can take: one with an
+ * authority, as `https://...` has, or one of the schemes that need none, as
+ * `mailto:` does. A colon alone does not make one, so prose's `key:value` and a
+ * filename's `notes:2024.txt` stay what they are.
+ */
+function isUri(text: string): boolean {
+  const match = URI_HEAD.exec(text);
+  if (match === null) return false;
+  return (
+    text.startsWith("//", match[0].length) ||
+    SCHEMES_WITHOUT_AUTHORITY.has(match[1].toLowerCase())
+  );
+}
 
 const TRAILING_PUNCTUATION = /[.,;:!?'"]$/;
 
@@ -228,16 +256,25 @@ interface FileRef {
   line?: number;
 }
 
-const FILE_PATH = /^[\w.\-~@+/]+$/;
+/**
+ * A character a path can hold: a letter in any script, a digit, or the
+ * punctuation paths use. A path ends at whitespace and at the brackets, quotes
+ * and punctuation that prose wraps it in.
+ */
+const PATH_CHAR = "[\\p{L}\\p{N}\\p{M}._\\-~@+/$:]";
+
+/** One character of a path. */
+const IN_PATH = new RegExp(PATH_CHAR, "u");
+
+/** A text that is nothing but a path. */
+const IS_PATH_TEXT = new RegExp(`^${PATH_CHAR}+$`, "u");
 
 /** A path and the `:line` after it; a `:column` after that one is dropped, as editors ignore it. */
-const PATH_LINE = /^(.+?)(?::(\d+))?(?::\d+)?$/;
+const PATH_LINE = /^(.+?)(?::(\d+))?(?::\d+)?:?$/;
 const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
 
 /** `.`, `..` and the like, which name a directory rather than a file. */
 const DOT_PATH = /^\.+$/;
-const WORD_PREFIX = /^[`'"([<{]+/;
-const WORD_SUFFIX = /[`'"[\])>}.,;!?]+$/;
 
 /**
  * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
@@ -2085,12 +2122,14 @@ function trimUri(uri: string): string {
   }
 }
 
-/** A path with an optional `:line`; null for text a path cannot hold, a URI's colon included. */
+/** A path with an optional `:line`; null for text a path cannot hold, a URI among it. */
 function parseFileRef(text: string): FileRef | null {
+  // A path holds no URI: `mailto:me@x.com` and `-https://x/y` both end here.
+  if (isUri(text) || AUTHORITY.test(text)) return null;
   const parts = PATH_LINE.exec(text);
   if (parts === null) return null;
   const path = parts[1];
-  if (!FILE_PATH.test(path) || DOT_PATH.test(path)) return null;
+  if (!IS_PATH_TEXT.test(path) || DOT_PATH.test(path)) return null;
   return parts[2] === undefined ? { path } : { path, line: Number(parts[2]) };
 }
 
@@ -2104,32 +2143,94 @@ function pathOf(text: string): FileRef | null {
   return ref.path.includes("/") || FILE_EXTENSION.test(ref.path) ? ref : null;
 }
 
-/** The file path (with an optional `:line`) under `col`; null for URIs, plain words and spaces. */
-export function fileAt(line: string, col: number): FileRef | null {
-  if (col < 0 || col >= line.length || /\s/.test(line[col])) return null;
+/** The run of path characters around `col`, with its `:line` and `:column`; empty off a path. */
+function pathRun(line: string, col: number): string {
+  if (col < 0 || col >= line.length || !IN_PATH.test(line[col])) return "";
   let start = col;
-  let end = col;
-  while (start > 0 && !/\s/.test(line[start - 1])) start--;
-  while (end < line.length && !/\s/.test(line[end])) end++;
-  return pathOf(
-    line.slice(start, end).replace(WORD_PREFIX, "").replace(WORD_SUFFIX, ""),
-  );
+  while (start > 0 && IN_PATH.test(line[start - 1])) start--;
+  let end = col + 1;
+  while (end < line.length && IN_PATH.test(line[end])) end++;
+  return line.slice(start, end);
 }
 
-/** The URI or file path under `col`, without its `:line`; null for a plain word. */
-export function uriAt(line: string, col: number): string | null {
+/** The file path (with an optional `:line`) under `col`; null for URIs, plain words and spaces. */
+export function fileAt(line: string, col: number): FileRef | null {
+  const run = pathRun(line, col);
+  return run === "" ? null : pathOf(run);
+}
+
+/** The URI or file path whose own cells cover `col`; null when no target holds it. */
+function uriRun(line: string, col: number): string | null {
   for (const match of line.matchAll(URI_PATTERN)) {
     const start = match.index;
     const uri = trimUri(match[0]);
+    if (!isUri(uri)) continue;
     if (col >= start && col < start + uri.length) return uri;
   }
   return fileAt(line, col)?.path ?? null;
 }
 
-/** The one URI or file path a selection names; null when it holds anything more. */
-function uriOf(text: string): string | null {
-  if (WHOLE_URI.test(text)) return text;
+/** Whether the cell at `col` could be part of a target of its own. */
+const pathCell = (line: string, col: number): boolean =>
+  col >= 0 && col < line.length && IN_PATH.test(line[col]);
+
+/** The URI or file path under `col`, without its `:line`; null for a plain word. */
+export function uriAt(line: string, col: number): string | null {
+  const own = uriRun(line, col);
+  if (own !== null || pathCell(line, col)) return own;
+  // A wrapper character -- `(`, `<`, a quote or a backtick -- belongs to the
+  // target it opens, as vim's own `<cfile>` takes it.
+  return uriRun(line, col + 1);
+}
+
+/** An OSC 8 hyperlink, whose second field is the URL it opens and empty to close one. */
+const HYPERLINK = new RegExp(
+  `^${ESC}\\]8;[^;]*;([^\\x07${ESC}]*)(?:\\x07|${ESC}\\\\)$`,
+);
+
+/**
+ * The link target covering `col` of a chat row; null where the row draws no
+ * link. Pi puts a markdown link's URL in an OSC 8 escape around its label, so
+ * the URL is nowhere in the row's text that a cursor can reach.
+ *
+ * @param styled - The chat's own rendering of the row, escapes and Pi's pad included.
+ * @param pad - Columns Pi pads the row's text with, which the reader's text leaves out.
+ * @param col - Column of the target, counted in the reader's own text.
+ */
+export function linkAt(
+  styled: string,
+  pad: number,
+  col: number,
+): string | null {
+  let url = "";
+  let used = 0;
+  for (const item of items(styled)) {
+    if ("esc" in item) {
+      const match = HYPERLINK.exec(item.esc);
+      if (match !== null) url = match[1];
+      continue;
+    }
+    const start = used - pad;
+    if (url !== "" && col >= start && col < start + item.width) return url;
+    used += item.width;
+  }
+  return null;
+}
+
+/** The one URI or file path `text` names, without its `:line`; null when it holds more. */
+function targetOf(text: string): string | null {
+  if (WHOLE_URI.test(text) && isUri(text)) return text;
   return pathOf(text)?.path ?? null;
+}
+
+/** The target under the cursor: the link the chat drew, else the text the row shows. */
+function uriUnder(state: State, styled: readonly string[]): string | null {
+  const row = state.cursor.row;
+  const linked = linkAt(styled[row] ?? "", state.pad, state.cursor.col);
+  return (
+    (linked === null ? null : targetOf(linked)) ??
+    uriAt(state.lines[row] ?? "", state.cursor.col)
+  );
 }
 
 /** One character the user can see: a single grapheme that is not a control character. */
@@ -2593,11 +2694,14 @@ function selectionOnRow(text: string, row: number, bounds: Bounds): Range {
  * @param state - Reader state.
  * @param token - Key token, as `normalizeKey` produces it.
  * @param keymap - Compiled keys.
+ * @param styled - The chat's own rendering per transcript row, as the reader
+ * last read it; empty when it is unknown.
  */
 export function handleKey(
   state: State,
   token: string,
   keymap: Keymap,
+  styled: readonly string[] = [],
 ): HandleResult {
   if (state.mode === "search") return handleSearchKey(state, token, keymap);
   if (state.charWaiting !== null) return takeCharArgument(state, token);
@@ -2637,6 +2741,7 @@ export function handleKey(
     { ...state, pending: [], count: null },
     countedAction(resolution.action, state.count !== null),
     state.count ?? undefined,
+    styled,
   );
 }
 
@@ -3241,12 +3346,15 @@ function counted(
  * @param state - Current reader state.
  * @param action - Action to run, as the keymap names it.
  * @param count - Digits typed before the key; undefined when none.
+ * @param styled - The chat's own rendering per transcript row, which the
+ * `openUri` action reads a link's target from; empty when it is unknown.
  * @returns The next state and the side effect expected, if any.
  */
 export function runAction(
   state: State,
   action: Action,
   count?: number,
+  styled: readonly string[] = [],
 ): HandleResult {
   const times = count ?? 1;
   if (times > 1) {
@@ -3318,9 +3426,7 @@ export function runAction(
     case "openUri": {
       const selection = selectedContent(state);
       const uri =
-        selection === null
-          ? uriAt(state.lines[state.cursor.row] ?? "", state.cursor.col)
-          : uriOf(selection);
+        selection === null ? uriUnder(state, styled) : targetOf(selection);
       if (uri === null) {
         const text =
           selection === null ? "No URI under cursor" : "No URI in selection";
@@ -5266,7 +5372,9 @@ export class SurfView implements Component {
 
   handleInput(data: string): void {
     for (const token of this.deps.normalize(data)) {
-      this.dispatch(handleKey(this.state, token, this.deps.keymap));
+      this.dispatch(
+        handleKey(this.state, token, this.deps.keymap, this.styled),
+      );
     }
     this.deps.requestRender();
   }
@@ -5278,7 +5386,9 @@ export class SurfView implements Component {
    * @param count - Digits a key would have carried, as in `5j`; undefined when none.
    */
   perform(action: Action, count?: number): void {
-    this.dispatch(runAction({ ...this.state, count: null }, action, count));
+    this.dispatch(
+      runAction({ ...this.state, count: null }, action, count, this.styled),
+    );
     this.deps.requestRender();
   }
 
@@ -5792,10 +5902,28 @@ async function openWithSystem(uri: string): Promise<void> {
   await launch(app.command, [...app.args, uri]);
 }
 
-/** `~` and `~/` expand from the home directory; other paths resolve against Pi's cwd. */
-function resolveTarget(path: string, cwd: string, home: string): string {
-  if (path === "~" || path.startsWith("~/")) return join(home, path.slice(2));
-  return isAbsolute(path) ? path : resolve(cwd, path);
+/** A `$VAR` or `${VAR}` in a path, which expands from the environment. */
+const ENV_VAR = /\$(?:\{(\w+)\}|(\w+))/g;
+
+/**
+ * `~`, `$VAR` and `${VAR}` expanded: the first from `home`, the rest from the
+ * environment. A variable the environment does not have stays as it is, so the
+ * reader's "File not found" names what the transcript actually said.
+ */
+function expandTarget(path: string, home: string): string {
+  const atHome = path === "~" || path.startsWith("~/");
+  const rest = atHome ? path.replace(/^~\/?/, "") : path;
+  const expanded = rest.replace(
+    ENV_VAR,
+    (text, braced, plain) => process.env[braced ?? plain] ?? text,
+  );
+  return atHome ? join(home, expanded) : expanded;
+}
+
+/** `~` and `$VARS` expand from the home directory and the environment; other paths resolve against Pi's cwd. */
+export function resolveTarget(path: string, cwd: string, home: string): string {
+  const expanded = expandTarget(path, home);
+  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 
 /** Run the editor in the foreground with the TUI stopped, then resume the reader. */
@@ -5831,7 +5959,7 @@ function runEditor(tui: TUI, command: string, args: string[]): void {
  */
 async function openTarget(target: OpenTarget, deps: OpenDeps): Promise<void> {
   if (target.type === "open-uri") {
-    if (IS_URI.test(target.uri)) {
+    if (isUri(target.uri)) {
       await openWithSystem(target.uri);
       return;
     }

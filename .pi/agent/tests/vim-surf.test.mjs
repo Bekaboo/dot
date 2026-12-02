@@ -36,6 +36,7 @@ import vimSurf, {
   foldBlock,
   handleKey,
   installPromptEntry,
+  linkAt,
   loadConfig,
   MarksFinder,
   matchingBracket,
@@ -51,6 +52,7 @@ import vimSurf, {
   readConfig,
   regionFromRect,
   resolveKeys,
+  resolveTarget,
   runAction,
   SurfView,
   scrollBy,
@@ -70,6 +72,9 @@ import vimSurf, {
 // The hint helpers in Pi's finders paint with Pi's global theme, so a test that
 // renders one needs the theme the app would have initialized.
 initTheme("dark");
+
+/** An OSC 8 hyperlink, as Pi's markdown renderer draws a link around its label. */
+const hyperlink = (url, text) => `\x1b]8;;${url}\x07${text}\x1b]8;;\x07`;
 
 const keymap = compileKeys();
 
@@ -282,7 +287,46 @@ describe("vim-surf", () => {
         "mailto:me@example.com",
       );
       assert.equal(uriAt("at src/core.ts:42 here", 4), "src/core.ts");
+      assert.equal(
+        uriAt("Updated ~/plots/plans-by-model.png: one panel", 12),
+        "~/plots/plans-by-model.png",
+      );
       assert.equal(uriAt("hello world", 2), null);
+    });
+
+    test("only an authority after the scheme, or a scheme that needs none, is a URI", () => {
+      assert.equal(
+        uriAt("open obsidian://open?vault=v now", 6),
+        "obsidian://open?vault=v",
+      );
+      assert.equal(
+        uriAt("magnet:?xt=urn:btih:x now", 3),
+        "magnet:?xt=urn:btih:x",
+      );
+      assert.equal(uriAt("set key:value here", 6), null, "prose's colon only");
+      assert.equal(uriAt("see javascript:alert(1) now", 6), null);
+    });
+
+    test("a target right after a bare dash keeps its own start", () => {
+      const line = "see -https://x/y now";
+      assert.equal(uriAt(line, 5), "https://x/y");
+      assert.equal(uriAt(line, 4), null, "the dash is no part of it");
+    });
+
+    test("a target's opening wrapper belongs to the target it opens", () => {
+      assert.equal(uriAt("see (https://x/y) now", 4), "https://x/y");
+      assert.equal(uriAt("see <https://x/y> now", 4), "https://x/y");
+      assert.equal(uriAt("see `src/a.ts` now", 4), "src/a.ts");
+      assert.equal(
+        uriAt("see [guide](../../docs/guide.md) now", 11),
+        "../../docs/guide.md",
+        "the bracket that opens a markdown link's target",
+      );
+      assert.equal(
+        uriAt("see ) https://x now", 4),
+        null,
+        "a closing one is no opener",
+      );
     });
 
     test("a file reference keeps its line number and ignores URIs and plain words", () => {
@@ -294,9 +338,89 @@ describe("vim-surf", () => {
         path: "src/core.ts",
       });
       assert.deepEqual(fileAt("~/notes.md", 2), { path: "~/notes.md" });
+      assert.deepEqual(
+        fileAt("see ~/plots/chart.png: one panel", 6),
+        { path: "~/plots/chart.png" },
+        "a colon that ends the path in prose is not part of it",
+      );
       assert.equal(fileAt("https://example.com/x.ts", 8), null);
       assert.equal(fileAt("hello world", 2), null);
       assert.equal(fileAt("src/core.ts 42", 13), null, "a space has no file");
+    });
+
+    test("a path is read from any of its own cells, between the prose around it", () => {
+      assert.deepEqual(fileAt("see [guide](../../docs/guide.md) now", 12), {
+        path: "../../docs/guide.md",
+      });
+      assert.deepEqual(fileAt("|src/core.ts| 42", 3), { path: "src/core.ts" });
+      assert.deepEqual(fileAt("see logs/app.log's output", 6), {
+        path: "logs/app.log",
+      });
+      assert.deepEqual(fileAt("参见 src/笔记.md 一下", 6), {
+        path: "src/笔记.md",
+      });
+      assert.deepEqual(fileAt("path：src/note.md", 8), { path: "src/note.md" });
+      assert.deepEqual(fileAt("run $HOME/bin/gen.sh now", 6), {
+        path: "$HOME/bin/gen.sh",
+      });
+    });
+
+    test("a link's target covers its label's cells and nothing around them", () => {
+      const row = `see ${hyperlink("https://example.com/x", "docs")} now`;
+      assert.equal(linkAt(row, 0, 3), null, "the space before the label");
+      assert.equal(linkAt(row, 0, 4), "https://example.com/x");
+      assert.equal(
+        linkAt(row, 0, 7),
+        "https://example.com/x",
+        "the label's last cell",
+      );
+      assert.equal(linkAt(row, 0, 8), null, "the space after it");
+      assert.equal(linkAt("see docs now", 0, 5), null, "a row with no link");
+      const wide = `see ${hyperlink("https://x", "中文")} now`;
+      assert.equal(
+        linkAt(wide, 0, 6),
+        "https://x",
+        "a wide label's second column",
+      );
+      assert.equal(linkAt(wide, 0, 8), null);
+    });
+
+    test("a link's target is a column of the reader's own text, Pi's pad left out", () => {
+      const row = ` ${hyperlink("mailto:me@example.com", "me")}`;
+      assert.equal(linkAt(row, 1, 0), "mailto:me@example.com");
+      assert.equal(linkAt(row, 1, 2), null);
+    });
+
+    test("resolveTarget expands ~ and $VARS, and leaves an unknown variable as it was", () => {
+      assert.equal(
+        resolveTarget("~/plots/a.png", "/cwd", "/home/me"),
+        "/home/me/plots/a.png",
+      );
+      assert.equal(resolveTarget("~", "/cwd", "/home/me"), "/home/me");
+      assert.equal(
+        resolveTarget("rel/a.png", "/cwd", "/home/me"),
+        "/cwd/rel/a.png",
+      );
+      assert.equal(
+        resolveTarget("/tmp/a.png", "/cwd", "/home/me"),
+        "/tmp/a.png",
+      );
+      assert.equal(
+        resolveTarget("$HOME/a.png", "/cwd", "/home/me"),
+        join(process.env.HOME, "a.png"),
+      );
+      assert.equal(
+        resolveTarget(`\${HOME}/a.png`, "/cwd", "/home/me"),
+        join(process.env.HOME, "a.png"),
+      );
+      assert.equal(
+        resolveTarget("$NO_SUCH_VAR_HERE/a.png", "/cwd", "/home/me"),
+        "/cwd/$NO_SUCH_VAR_HERE/a.png",
+      );
+      assert.equal(
+        resolveTarget("$HOME", "/cwd", "/home/me"),
+        process.env.HOME,
+      );
     });
   });
 
@@ -2328,6 +2452,29 @@ describe("vim-surf", () => {
       });
     });
 
+    test("openUri opens the target a link carries, in place of the label it shows", () => {
+      const state = createState(["docs now"], { height: 2, follow: false });
+      const styled = [`${hyperlink("https://example.com/x", "docs")} now`];
+      assert.deepEqual(runAction(state, "openUri", undefined, styled).effect, {
+        type: "open-uri",
+        uri: "https://example.com/x",
+      });
+      assert.deepEqual(
+        runAction(state, "openUri").effect,
+        { type: "notice", text: "No URI under cursor" },
+        "without the chat's own rendering, the label is all there is",
+      );
+    });
+
+    test("a link whose target is no URI or path is left alone", () => {
+      const state = createState(["intro now"], { height: 2, follow: false });
+      const styled = [`${hyperlink("#intro", "intro")} now`];
+      assert.deepEqual(runAction(state, "openUri", undefined, styled).effect, {
+        type: "notice",
+        text: "No URI under cursor",
+      });
+    });
+
     test("openUri opens the selection itself as the URI or path", () => {
       const state = run(
         createState(["https://example.com/x"], { height: 2 }),
@@ -4066,6 +4213,19 @@ describe("vim-surf", () => {
       view.perform("yankLine");
       await tick();
       assert.deepEqual(notices, [["Copy failed: no clipboard", "error"]]);
+    });
+
+    test("openUri opens the link the chat drew under the cursor, not the label it shows", async () => {
+      const opened = [];
+      const drawn = `${hyperlink("https://example.com/x", "docs")} now`;
+      const { view } = mount([block([drawn])], {
+        open: async (target) => opened.push(target),
+      });
+      view.perform("openUri");
+      await tick();
+      assert.deepEqual(opened, [
+        { type: "open-uri", uri: "https://example.com/x" },
+      ]);
     });
 
     test("openUri hands the URI or path to the opener, and a failure is reported", async () => {
