@@ -63,7 +63,8 @@
  *   - `zR` and `zM` open or close every block of the kind the cursor's own
  *     block folds
  * - Links and files:
- *   - `gx` opens a URL
+ *   - `gx` opens the URI or path under the cursor with the system's own
+ *     handler: a browser for `https:` and the like, the default app for a path
  *   - `gf`/`]f` open a file at its line in `$VISUAL`/`$EDITOR`
  * - Leaving Pi:
  *   - `ZZ` quits Pi, refusing while the model is still answering
@@ -197,10 +198,21 @@ const QUOTES: ReadonlySet<string> = new Set(['"', "'", "`"]);
 
 const FENCE = /^\s*(```|~~~)/;
 
-const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/g;
+/** A URI's scheme and its colon, as RFC 3986 writes it. */
+const SCHEME = "[a-z][a-z0-9+.-]*:";
 
-/** A URL that is a whole text, as a selection names one. */
-const WHOLE_URL = new RegExp(`^(?:${URL_PATTERN.source})$`);
+/** Whether a text opens with a scheme, and so names a URI rather than a path. */
+const IS_URI = new RegExp(`^${SCHEME}`, "i");
+
+/**
+ * Any URI, from its scheme to the first whitespace, quote or bracket. A scheme
+ * only counts at a token's start, so the `main.ts` of `src/main.ts:42` stays
+ * part of a path instead of naming a URI of its own.
+ */
+const URI_PATTERN = new RegExp(`(?<![\\w/.@-])${SCHEME}[^\\s<>"'\`]+`, "gi");
+
+/** A URI that is a whole text, as a selection names one. */
+const WHOLE_URI = new RegExp(`^(?:${URI_PATTERN.source})$`, "i");
 
 const TRAILING_PUNCTUATION = /[.,;:!?'"]$/;
 
@@ -224,7 +236,6 @@ const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
 
 /** `.`, `..` and the like, which name a directory rather than a file. */
 const DOT_PATH = /^\.+$/;
-const ANY_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 const WORD_PREFIX = /^[`'"([<{]+/;
 const WORD_SUFFIX = /[`'"[\])>}.,;!?]+$/;
 
@@ -300,7 +311,7 @@ export const DEFAULT_KEYS = {
   yankCode: ["y."],
   putAfter: ["p"],
   putBefore: ["P"],
-  openUrl: ["gx"],
+  openUri: ["gx"],
   openFile: ["gf", "]f"],
   openFold: ["zo"],
   toggleFold: ["za"],
@@ -599,7 +610,9 @@ interface Register {
 }
 
 type OpenTarget =
-  | { type: "open-url"; url: string }
+  /** `gx`: a URI with a scheme, or a path, for the system's own handler. */
+  | { type: "open-uri"; uri: string }
+  /** `gf`: a file at its line, for `$VISUAL`/`$EDITOR` when one is set. */
   | { type: "open-file"; path: string; line?: number };
 
 /**
@@ -2056,9 +2069,9 @@ function count(text: string, char: string): number {
   return total;
 }
 
-/** A URL without the punctuation that follows it, and without a bracket it does not close. */
-function trimUrl(url: string): string {
-  let text = url;
+/** A URI or path without the punctuation that follows it, and without a bracket it does not close. */
+function trimUri(uri: string): string {
+  let text = uri;
   for (;;) {
     if (TRAILING_PUNCTUATION.test(text)) {
       text = text.slice(0, -1);
@@ -2072,24 +2085,8 @@ function trimUrl(url: string): string {
   }
 }
 
-/** The URL under `col`, or null. */
-export function urlAt(line: string, col: number): string | null {
-  for (const match of line.matchAll(URL_PATTERN)) {
-    const start = match.index;
-    const url = trimUrl(match[0]);
-    if (col >= start && col < start + url.length) return url;
-  }
-  return null;
-}
-
-/** `text` as a URL, the whole of it; null when it holds anything more. */
-function urlOf(text: string): string | null {
-  return WHOLE_URL.test(text) ? text : null;
-}
-
-/** A path with an optional `:line`; null for URLs and for text a path cannot hold. */
+/** A path with an optional `:line`; null for text a path cannot hold, a URI's colon included. */
 function parseFileRef(text: string): FileRef | null {
-  if (ANY_URL.test(text)) return null;
   const parts = PATH_LINE.exec(text);
   if (parts === null) return null;
   const path = parts[1];
@@ -2097,21 +2094,42 @@ function parseFileRef(text: string): FileRef | null {
   return parts[2] === undefined ? { path } : { path, line: Number(parts[2]) };
 }
 
-/** The file path (with an optional `:line`) under `col`; null for URLs, plain words and spaces. */
+/**
+ * A path, when `text` is one; a bare word is prose unless it has a slash or a
+ * file extension.
+ */
+function pathOf(text: string): FileRef | null {
+  const ref = parseFileRef(text);
+  if (ref === null) return null;
+  return ref.path.includes("/") || FILE_EXTENSION.test(ref.path) ? ref : null;
+}
+
+/** The file path (with an optional `:line`) under `col`; null for URIs, plain words and spaces. */
 export function fileAt(line: string, col: number): FileRef | null {
   if (col < 0 || col >= line.length || /\s/.test(line[col])) return null;
   let start = col;
   let end = col;
   while (start > 0 && !/\s/.test(line[start - 1])) start--;
   while (end < line.length && !/\s/.test(line[end])) end++;
-  const word = line
-    .slice(start, end)
-    .replace(WORD_PREFIX, "")
-    .replace(WORD_SUFFIX, "");
-  const ref = parseFileRef(word);
-  // A bare word is prose, not a path, unless it has a slash or a file extension.
-  if (ref === null) return null;
-  return ref.path.includes("/") || FILE_EXTENSION.test(ref.path) ? ref : null;
+  return pathOf(
+    line.slice(start, end).replace(WORD_PREFIX, "").replace(WORD_SUFFIX, ""),
+  );
+}
+
+/** The URI or file path under `col`, without its `:line`; null for a plain word. */
+export function uriAt(line: string, col: number): string | null {
+  for (const match of line.matchAll(URI_PATTERN)) {
+    const start = match.index;
+    const uri = trimUri(match[0]);
+    if (col >= start && col < start + uri.length) return uri;
+  }
+  return fileAt(line, col)?.path ?? null;
+}
+
+/** The one URI or file path a selection names; null when it holds anything more. */
+function uriOf(text: string): string | null {
+  if (WHOLE_URI.test(text)) return text;
+  return pathOf(text)?.path ?? null;
 }
 
 /** One character the user can see: a single grapheme that is not a control character. */
@@ -3297,20 +3315,20 @@ export function runAction(
       // `y.` copies a whole chat block or code block, which puts as rows.
       return text === null ? nothingToYank(state) : yanked(state, text, true);
     }
-    case "openUrl": {
+    case "openUri": {
       const selection = selectedContent(state);
-      const url =
+      const uri =
         selection === null
-          ? urlAt(state.lines[state.cursor.row] ?? "", state.cursor.col)
-          : urlOf(selection);
-      if (url === null) {
+          ? uriAt(state.lines[state.cursor.row] ?? "", state.cursor.col)
+          : uriOf(selection);
+      if (uri === null) {
         const text =
-          selection === null ? "No URL under cursor" : "No URL in selection";
+          selection === null ? "No URI under cursor" : "No URI in selection";
         return { state, effect: { type: "notice", text } };
       }
       return {
         state: selection === null ? state : leaveVisual(state),
-        effect: { type: "open-url", url },
+        effect: { type: "open-uri", uri },
       };
     }
     case "openFold":
@@ -5531,7 +5549,7 @@ export class SurfView implements Component {
       case "paste":
         this.deps.paste(effect.register, effect.after, this.state.cursor);
         return;
-      case "open-url":
+      case "open-uri":
       case "open-file":
         void this.deps
           .open(effect)
@@ -5765,6 +5783,15 @@ function opener(platform: string): { command: string; args: string[] } {
   return { command: "xdg-open", args: [] };
 }
 
+/**
+ * Hand `uri` to the platform's own handler, detached: a browser for a URL, the
+ * default app for a file or a directory.
+ */
+async function openWithSystem(uri: string): Promise<void> {
+  const app = opener(process.platform);
+  await launch(app.command, [...app.args, uri]);
+}
+
 /** `~` and `~/` expand from the home directory; other paths resolve against Pi's cwd. */
 function resolveTarget(path: string, cwd: string, home: string): string {
   if (path === "~" || path.startsWith("~/")) return join(home, path.slice(2));
@@ -5791,16 +5818,26 @@ function runEditor(tui: TUI, command: string, args: string[]): void {
 }
 
 /**
- * Open a URL or a file from a `gx` / `gf` key; throws with a message the reader shows.
+ * Open what `gx` found, or the file `gf` found; throws with a message the reader shows.
  *
- * A file goes to `$VISUAL`/`$EDITOR` when one is set, split on whitespace, with
- * the line as `+line`: the vi family's syntax. Editors that take
+ * A URI is the system handler's own to read, so it goes as it stands: a browser
+ * takes `https:`, `mailto:` and the rest, the desktop takes `file:`. A path
+ * expands from `~` or Pi's cwd first and must exist, then the handler opens it
+ * in its default app, as nvim's `gx` does.
+ *
+ * `gf`'s file goes to `$VISUAL`/`$EDITOR` when one is set, split on whitespace,
+ * with the line as `+line`: the vi family's syntax. Editors that take
  * `path:line` instead are reached through a wrapper script in the variable.
  */
 async function openTarget(target: OpenTarget, deps: OpenDeps): Promise<void> {
-  if (target.type === "open-url") {
-    const app = opener(process.platform);
-    await launch(app.command, [...app.args, target.url]);
+  if (target.type === "open-uri") {
+    if (IS_URI.test(target.uri)) {
+      await openWithSystem(target.uri);
+      return;
+    }
+    const path = resolveTarget(target.uri, deps.cwd, deps.home);
+    if (!existsSync(path)) throw new Error(`File not found: ${target.uri}`);
+    await openWithSystem(path);
     return;
   }
   const path = resolveTarget(target.path, deps.cwd, deps.home);
@@ -5812,8 +5849,7 @@ async function openTarget(target: OpenTarget, deps: OpenDeps): Promise<void> {
     runEditor(deps.tui, command, [...args, ...at, path]);
     return;
   }
-  const app = opener(process.platform);
-  await launch(app.command, [...app.args, path]);
+  await openWithSystem(path);
 }
 
 /**

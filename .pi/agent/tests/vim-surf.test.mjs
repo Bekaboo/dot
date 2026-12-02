@@ -59,7 +59,7 @@ import vimSurf, {
   setHeight,
   setLines,
   setPromptCursor,
-  urlAt,
+  uriAt,
   visibleSlice,
   wordAt,
   wordBackward,
@@ -264,18 +264,28 @@ describe("vim-surf", () => {
       ]);
     });
 
-    test("a URL is found under the cursor and loses the punctuation after it", () => {
+    test("a URI is found under the cursor and loses the punctuation after it", () => {
       const line =
         "see https://example.com/a?b=1, and (https://example.com/b) too";
-      assert.equal(urlAt(line, 6), "https://example.com/a?b=1");
-      assert.equal(urlAt(line, 0), null);
+      assert.equal(uriAt(line, 6), "https://example.com/a?b=1");
+      assert.equal(uriAt(line, 0), null);
       assert.equal(
-        urlAt(line, line.indexOf("(https") + 1),
+        uriAt(line, line.indexOf("(https") + 1),
         "https://example.com/b",
       );
     });
 
-    test("a file reference keeps its line number and ignores URLs and plain words", () => {
+    test("a URI under the cursor has any scheme, or a path without its line", () => {
+      assert.equal(uriAt("open file:///tmp/x.txt now", 6), "file:///tmp/x.txt");
+      assert.equal(
+        uriAt("mail mailto:me@example.com today", 6),
+        "mailto:me@example.com",
+      );
+      assert.equal(uriAt("at src/core.ts:42 here", 4), "src/core.ts");
+      assert.equal(uriAt("hello world", 2), null);
+    });
+
+    test("a file reference keeps its line number and ignores URIs and plain words", () => {
       assert.deepEqual(fileAt("src/core.ts:42:7", 3), {
         path: "src/core.ts",
         line: 42,
@@ -2275,18 +2285,28 @@ describe("vim-surf", () => {
       });
     });
 
-    test("openUrl opens the URL under the cursor, and says when there is none", () => {
+    test("openUri opens the URI or file path under the cursor, and says when there is none", () => {
       const state = createState(["see https://example.com/x now"], {
         height: 2,
       });
       const onUrl = run(state, "right", "right", "right", "right");
-      assert.deepEqual(runAction(onUrl, "openUrl").effect, {
-        type: "open-url",
-        url: "https://example.com/x",
+      assert.deepEqual(runAction(onUrl, "openUri").effect, {
+        type: "open-uri",
+        uri: "https://example.com/x",
       });
-      assert.deepEqual(runAction(run(state, "lineStart"), "openUrl").effect, {
+      const onPath = run(
+        createState(["at src/core.ts:42 now"], { height: 2 }),
+        "right",
+        "right",
+        "right",
+      );
+      assert.deepEqual(runAction(onPath, "openUri").effect, {
+        type: "open-uri",
+        uri: "src/core.ts",
+      });
+      assert.deepEqual(runAction(run(state, "lineStart"), "openUri").effect, {
         type: "notice",
-        text: "No URL under cursor",
+        text: "No URI under cursor",
       });
     });
 
@@ -2308,30 +2328,39 @@ describe("vim-surf", () => {
       });
     });
 
-    test("openUrl opens the selection itself as the URL", () => {
+    test("openUri opens the selection itself as the URI or path", () => {
       const state = run(
         createState(["https://example.com/x"], { height: 2 }),
         "selectLine",
       );
-      const result = runAction(state, "openUrl");
+      const result = runAction(state, "openUri");
       assert.deepEqual(result.effect, {
-        type: "open-url",
-        url: "https://example.com/x",
+        type: "open-uri",
+        uri: "https://example.com/x",
       });
       assert.equal(result.state.mode, "normal", "the selection is consumed");
+
+      const path = run(
+        createState(["src/core.ts:42"], { height: 2 }),
+        "selectLine",
+      );
+      assert.deepEqual(runAction(path, "openUri").effect, {
+        type: "open-uri",
+        uri: "src/core.ts",
+      });
     });
 
-    test("openUrl and openFile take the whole selection, and keep it when it is no target", () => {
+    test("openUri and openFile take the whole selection, and keep it when it is no target", () => {
       const state = run(
         createState(["see https://example.com/x now"], { height: 2 }),
         "selectLine",
       );
-      const url = runAction(state, "openUrl");
-      assert.deepEqual(url.effect, {
+      const uri = runAction(state, "openUri");
+      assert.deepEqual(uri.effect, {
         type: "notice",
-        text: "No URL in selection",
+        text: "No URI in selection",
       });
-      assert.equal(url.state.mode, "visual-line", "the selection stays");
+      assert.equal(uri.state.mode, "visual-line", "the selection stays");
       assert.deepEqual(runAction(state, "openFile").effect, {
         type: "notice",
         text: "No file in selection",
@@ -4039,17 +4068,17 @@ describe("vim-surf", () => {
       assert.deepEqual(notices, [["Copy failed: no clipboard", "error"]]);
     });
 
-    test("openUrl hands the URL to the opener, and a failure is reported", async () => {
+    test("openUri hands the URI or path to the opener, and a failure is reported", async () => {
       const opened = [];
       const notices = [];
       const { view } = mount(["https://example.com/x"], {
         open: async (target) => opened.push(target),
         notify: (text, level) => notices.push([text, level]),
       });
-      view.perform("openUrl");
+      view.perform("openUri");
       await tick();
       assert.deepEqual(opened, [
-        { type: "open-url", url: "https://example.com/x" },
+        { type: "open-uri", uri: "https://example.com/x" },
       ]);
       assert.deepEqual(notices, []);
 
@@ -4059,7 +4088,7 @@ describe("vim-surf", () => {
         },
         notify: (text, level) => notices.push([text, level]),
       });
-      failing.view.perform("openUrl");
+      failing.view.perform("openUri");
       await tick();
       assert.deepEqual(notices, [["Open failed: no browser", "error"]]);
     });
