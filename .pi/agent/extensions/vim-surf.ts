@@ -41,7 +41,6 @@
  *   - `yi"`/`ya"`, and the same with `'` and `` ` ``
  *   - `yit`/`yat`: the tag block around the cursor, its count stepping out to
  *     the enclosing ones
- *   - `y` in visual mode copies the selected text
  *   - `Y` copies to the end of the row
  *   - `y.` copies the code block under the cursor, else the chat block it is
  *     in: a user message, a tool block, a thinking block or a response
@@ -4938,7 +4937,6 @@ export function foldAllBlocks(
   return FOLD_ALL_STATES[kind][mode];
 }
 
-/** The reader's colours from Pi's theme, so a light theme keeps the selection readable. */
 /**
  * The reader's colours from Pi's theme. The search marks match Pi's own
  * transcript search: every match underlined on `searchMatchBg`, and the one the

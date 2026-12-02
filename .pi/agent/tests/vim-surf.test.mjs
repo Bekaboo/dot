@@ -4896,12 +4896,6 @@ describe("vim-surf", () => {
     const VIM_EDITOR = Symbol.for("pi-vim-editor");
 
     /**
-     * A prompt editor with the vim status published on it.
-     *
-     * @param status - What `pi-vim-editor` reports, or undefined for a plain editor.
-     * @param jumpMode - Pi's pending character jump.
-     */
-    /**
      * A prompt editor: a modal one reports `status` and moves itself on the keys
      * that leave a mode, as `pi-vim-editor` does; a plain one has no status.
      *
