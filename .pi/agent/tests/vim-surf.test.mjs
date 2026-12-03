@@ -429,6 +429,22 @@ describe("vim-surf", () => {
       });
     });
 
+    test("a period that ends the sentence after a path is not part of it", () => {
+      // The chat renders `inline code` without its backticks, so the sentence
+      // period after it lands on the path itself.
+      const line = "Written to /tmp/x.txt.";
+      assert.equal(uriAt(line, 14), "/tmp/x.txt");
+      assert.equal(
+        uriAt(line, line.length - 1),
+        "/tmp/x.txt",
+        "the cursor on the period",
+      );
+      assert.deepEqual(fileAt("see src/core.ts:42.", 6), {
+        path: "src/core.ts",
+        line: 42,
+      });
+    });
+
     test("a link's target covers its label's cells and nothing around them", () => {
       const row = `see ${hyperlink("https://example.com/x", "docs")} now`;
       assert.equal(linkAt(row, 0, 3), null, "the space before the label");

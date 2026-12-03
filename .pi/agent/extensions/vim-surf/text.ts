@@ -908,7 +908,9 @@ function trimUri(uri: string): string {
 export function parseFileRef(text: string): FileRef | null {
   // A path holds no URI: `mailto:me@x.com` and `-https://x/y` both end here.
   if (isUri(text) || AUTHORITY.test(text)) return null;
-  const parts = PATH_LINE.exec(text);
+  // Prose's sentence period sticks to the path once the chat renders its
+  // markdown, as `to /tmp/note.md.` does, so clean the run before its `:line`.
+  const parts = PATH_LINE.exec(trimUri(text));
   if (parts === null) return null;
   const path = parts[1];
   if (!IS_PATH_TEXT.test(path) || DOT_PATH.test(path)) return null;
