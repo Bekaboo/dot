@@ -147,6 +147,8 @@ export const EDIT_KEYS = {
   outdentLine: ["<<", "<"],
   lowerCase: ["gu"],
   upperCase: ["gU"],
+  reflow: ["gq"],
+  reflowKeep: ["gw"],
   undo: ["u"],
   redo: ["ctrl+r"],
   repeatChange: ["."],

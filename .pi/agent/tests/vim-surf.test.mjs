@@ -5705,6 +5705,71 @@ describe("vim-surf", () => {
       assert.equal(at.text(), "beta");
     });
 
+    test("block inserts put the typed text on every selected row", () => {
+      const left = open();
+      left.type("aa\nbb\ncc");
+      left.leave();
+      left.press("fileStart");
+      left.press("selectBlock");
+      left.press("down", 2);
+      left.press("insertLineStart");
+      left.type("X");
+      left.leave();
+      assert.equal(left.text(), "Xaa\nXbb\nXcc");
+
+      const right = open();
+      right.type("aa\nbb\ncc");
+      right.leave();
+      right.press("fileStart");
+      right.press("selectBlock");
+      right.press("down", 2);
+      right.press("lineEnd");
+      right.press("insertLineEnd");
+      right.type("!");
+      right.leave();
+      assert.equal(right.text(), "aa!\nbb!\ncc!");
+    });
+
+    test("a Visual replace changes every selected character", () => {
+      const at = open();
+      at.type("abcd");
+      at.leave();
+      at.press("fileStart");
+      at.press("select");
+      at.press("lineEnd");
+      at.press("replaceChar");
+      at.type("x");
+      assert.equal(at.text(), "xxxx");
+    });
+
+    test("the reflow operator wraps the prose it covers", () => {
+      const at = open();
+      at.type(`${"word ".repeat(30)}end`);
+      at.leave();
+      at.press("fileStart");
+      at.press("reflow");
+      at.press("lineEnd");
+      const rows = at.text().split("\n");
+      assert.ok(rows.length > 1);
+      assert.ok(rows.every((row) => row.length <= 79));
+      assert.equal(rows.join(" "), `${"word ".repeat(30)}end`.trim());
+    });
+
+    test("the repeat action replays the last change and its typed text", () => {
+      const at = open();
+      at.type("one two three");
+      at.leave();
+      at.press("fileStart");
+      at.press("change");
+      at.press("wordNext");
+      at.type("X");
+      at.leave();
+      assert.equal(at.text(), "X two three");
+      at.press("wordNext");
+      at.press("repeatChange");
+      assert.equal(at.text(), "X X three");
+    });
+
     test("search walks the prompt", () => {
       const at = open();
       at.type("one two one");

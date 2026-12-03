@@ -56,6 +56,13 @@ const OURS = Symbol.for("vim-surf.editor");
 /** A key that carries no character: Pi keeps Enter, Tab and its own shortcuts. */
 const isSpecial = (token: string): boolean => typedChar(token) === null;
 
+/** The raw data a token came from, when a chunk held only that token. */
+const dataFor = (
+  tokens: readonly string[],
+  data: string,
+  token: string,
+): string => (tokens.length === 1 ? data : token);
+
 /** The system clipboard, or the register when there is none to read. */
 type ClipboardReader = () => Promise<string | null | undefined>;
 
@@ -154,6 +161,21 @@ class PromptSession {
   private redoStack: Snapshot[] = [];
   private redoing = false;
   private replaceOriginal: readonly string[] = [];
+  /** Raw keys typed since the last complete command, for `.`. */
+  private pendingRecord: string[] = [];
+  /** The keys of the change being typed, from its command through its text. */
+  private insertRecord: string[] | null = null;
+  /** The last change, as the keys that made it, so `.` can replay it. */
+  private lastChange: string[] | null = null;
+  private replaying = false;
+  private suppressRecord = false;
+  private blockInsert: {
+    readonly targets: ReadonlyArray<{
+      readonly row: number;
+      readonly col: number;
+    }>;
+    readonly original: readonly string[];
+  } | null = null;
 
   constructor(
     editor: EditorLike,
@@ -173,7 +195,8 @@ class PromptSession {
     const hooks: PromptHooks = {
       undo: () => this.undo(),
       redo: () => this.redo(),
-      repeat: (state) => state,
+      repeat: (_state, count) => this.replay(count),
+      insertBlock: (state, left) => this.beginBlockInsert(state, left),
     };
     this.runner = promptRunner(hooks);
   }
@@ -211,6 +234,7 @@ class PromptSession {
     if (this.state.mode === "insert") return;
     this.state = this.readState("insert");
     this.replaceOriginal = [];
+    this.insertRecord = this.replaying ? null : ["i"];
     this.writeCursor(this.state.cursor);
   }
 
@@ -237,7 +261,15 @@ class PromptSession {
       this.replaceKey(data, tokens);
       return;
     }
+    this.recordInsert(data);
     this.forward(data);
+  }
+
+  /** Keep a key the change being typed inserts, for `.`. */
+  private recordInsert(data: string): void {
+    if (!this.replaying && this.insertRecord !== null) {
+      this.insertRecord.push(data);
+    }
   }
 
   /** Forward a key to Pi's editor, as INSERT does. */
@@ -247,19 +279,27 @@ class PromptSession {
 
   /** Leave INSERT or REPLACE, moving the cursor onto the character before it. */
   private finishInsert(): void {
+    if (!this.replaying && this.insertRecord !== null) {
+      this.lastChange = this.insertRecord;
+    }
+    this.insertRecord = null;
     const state = this.readState("normal");
-    const line = state.lines[state.cursor.row] ?? "";
-    const col = state.cursor.col > 0 ? state.cursor.col - 1 : 0;
-    this.state = move(state, {
-      row: state.cursor.row,
+    const finished = this.blockInsert
+      ? applyBlockInsert(state, this.blockInsert)
+      : state;
+    this.blockInsert = null;
+    const line = finished.lines[finished.cursor.row] ?? "";
+    const col = finished.cursor.col > 0 ? finished.cursor.col - 1 : 0;
+    this.state = move(finished, {
+      row: finished.cursor.row,
       col: clampCol(
-        state,
-        state.cursor.row,
+        finished,
+        finished.cursor.row,
         Math.min(col, Math.max(0, line.length - 1)),
       ),
     });
     this.replaceOriginal = [];
-    this.writeCursor(this.state.cursor);
+    this.writeState(this.state);
   }
 
   /** `R`: overwrite the grapheme under the cursor and move past it. */
@@ -274,6 +314,7 @@ class PromptSession {
       this.forward(data);
       return;
     }
+    this.recordInsert(data);
     this.overtype(char);
   }
 
@@ -299,6 +340,7 @@ class PromptSession {
 
   /** REPLACE's Backspace puts the original character back. */
   private replaceBackspace(): void {
+    this.recordInsert("\x7f");
     const state = this.editor.state;
     if (state === undefined || state.cursorCol === 0) return;
     const lines = [...state.lines];
@@ -329,9 +371,14 @@ class PromptSession {
 
   /** NORMAL, Visual and the search prompt run the shared dispatcher. */
   private inputNormal(data: string): void {
-    for (const token of normalizeKey(data, KEY_OPTIONS)) {
+    const tokens = normalizeKey(data, KEY_OPTIONS);
+    for (const token of tokens) {
+      if (!this.replaying)
+        this.pendingRecord.push(dataFor(tokens, data, token));
       if (this.state.replaceWaiting !== null) {
+        const before = this.editor.getText();
         this.replaceChars(token);
+        this.noteChange(before);
         continue;
       }
       if (this.state.mode === "insert" || this.state.mode === "replace") {
@@ -344,6 +391,7 @@ class PromptSession {
         if (isSpecial(token)) this.forward(data);
         break;
       }
+      const before = this.editor.getText();
       const next = handleKey(
         this.state,
         this.effects,
@@ -358,8 +406,56 @@ class PromptSession {
       }
       this.state = next;
       this.writeState(next);
+      this.noteChange(before);
     }
     this.redoing = false;
+  }
+
+  /** Keep the keys that made a change, or drop the ones a motion left. */
+  private noteChange(before: string): void {
+    if (this.replaying) return;
+    if (this.suppressRecord) {
+      this.suppressRecord = false;
+      this.pendingRecord = [];
+      return;
+    }
+    if (this.editor.getText() !== before) {
+      this.lastChange = this.pendingRecord;
+      this.pendingRecord = [];
+      return;
+    }
+    const state = this.state;
+    const complete =
+      state.pending.length === 0 &&
+      state.count === null &&
+      state.operator === null &&
+      state.operatorKeys.length === 0 &&
+      state.charWaiting === null &&
+      state.replaceWaiting === null &&
+      state.markWaiting === null &&
+      state.visualObject === null &&
+      state.mode !== "visual" &&
+      state.mode !== "visual-line" &&
+      state.mode !== "visual-block" &&
+      state.mode !== "search";
+    if (complete) this.pendingRecord = [];
+  }
+
+  /** Replay the last change at the cursor, count times, as `.` does. */
+  private replay(count: number): State {
+    const record = this.lastChange;
+    if (record === null) return this.state;
+    this.replaying = true;
+    for (let step = 0; step < count; step++) {
+      for (const chunk of record) this.handleInput(chunk);
+      if (this.state.mode === "insert" || this.state.mode === "replace") {
+        this.handleInput("\x1b");
+      }
+    }
+    this.replaying = false;
+    this.lastChange = record;
+    this.suppressRecord = true;
+    return this.state;
   }
 
   /** Whether a normal-mode token would fall through the keymap untouched. */
@@ -390,6 +486,12 @@ class PromptSession {
     const clean = { ...this.state, replaceWaiting: null };
     if (char === null) {
       this.state = clean;
+      return;
+    }
+    if (isVisual(clean)) {
+      const next = replaceSelectedChars(clean, char);
+      this.state = next;
+      this.writeState(next);
       return;
     }
     const row = clean.cursor.row;
@@ -444,8 +546,35 @@ class PromptSession {
     );
   }
 
+  /** `I` or `A` over a block: type once, and the text goes on every row. */
+  private beginBlockInsert(state: State, left: boolean): State {
+    const bounds = selectionBounds(state);
+    if (bounds === null) return leaveVisual(state);
+    const targets: Array<{ row: number; col: number }> = [];
+    for (let row = bounds.start.row; row <= bounds.end.row; row++) {
+      const length = state.lines[row]?.length ?? 0;
+      targets.push({
+        row,
+        col: left
+          ? Math.min(bounds.start.col, length)
+          : Math.min(bounds.end.col + 1, length),
+      });
+    }
+    this.blockInsert = { targets, original: [...state.lines] };
+    const first = targets[0];
+    return {
+      ...leaveVisual(state),
+      mode: "insert",
+      cursor: { row: first.row, col: first.col },
+    };
+  }
+
   /** Start an insert command: write the text it changed, then type where it says. */
   private beginInsert(state: State): void {
+    if (!this.replaying) {
+      this.insertRecord = this.pendingRecord;
+      this.pendingRecord = [];
+    }
     this.writeState({ ...state, mode: "normal" });
     this.state = state;
     this.replaceOriginal =
@@ -505,6 +634,7 @@ class PromptSession {
     this.editor.undo?.();
     this.state = this.readState("normal");
     this.writeCursor(this.state.cursor);
+    this.suppressRecord = true;
     return this.state;
   }
 
@@ -529,6 +659,7 @@ class PromptSession {
     this.writeState(restored);
     this.state = restored;
     this.redoing = false;
+    this.suppressRecord = true;
     return restored;
   }
 
@@ -582,6 +713,13 @@ class PromptSession {
     this.putTextAt(text, after, at);
   }
 
+  /** Keep the put's keys the moment it asks for the clipboard. */
+  private captureChange(): void {
+    if (this.replaying) return;
+    this.lastChange = this.pendingRecord;
+    this.pendingRecord = [];
+  }
+
   private readonly effects: ActionEffects = {
     close: () => {},
     leave: () => false,
@@ -594,6 +732,7 @@ class PromptSession {
       });
     },
     paste: (register, after) => {
+      this.captureChange();
       const at = { row: this.state.cursor.row, col: this.state.cursor.col };
       void this.put(register, after, at).catch(() => {
         this.options.notify("Paste failed", "warning");
@@ -622,6 +761,8 @@ interface PromptHooks {
   redo(): State;
   /** Replay the last change at the cursor. */
   repeat(state: State, count: number): State;
+  /** Start a Visual-block insert, left of the block or right of it. */
+  insertBlock(state: State, left: boolean): State;
 }
 
 /** Put the range on the prompt's register, as a delete or change does. */
@@ -673,6 +814,9 @@ function promptOperator(
   if (action === "lowerCase" || action === "upperCase") {
     return transformRange(state, range, action === "lowerCase");
   }
+  if (action === "reflow" || action === "reflowKeep") {
+    return reflowRange(state, range);
+  }
   return clearOperator(state);
 }
 
@@ -695,13 +839,17 @@ function runEdit(
     case "insertAfter":
       return insertAt(state, afterCursor(state), "insert");
     case "insertLineStart":
-      return insertAt(state, firstNonBlank(state, state.cursor.row), "insert");
+      return state.mode === "visual-block"
+        ? hooks.insertBlock(state, true)
+        : insertAt(state, firstNonBlank(state, state.cursor.row), "insert");
     case "insertLineEnd":
-      return insertAt(
-        state,
-        { row: state.cursor.row, col: lineLength(state, state.cursor.row) },
-        "insert",
-      );
+      return state.mode === "visual-block"
+        ? hooks.insertBlock(state, false)
+        : insertAt(
+            state,
+            { row: state.cursor.row, col: lineLength(state, state.cursor.row) },
+            "insert",
+          );
     case "openBelow":
       if (isVisual(state)) return runAction(state, "swapEnds", effects);
       return openLine(state, state.cursor.row + 1);
@@ -777,6 +925,11 @@ function runEdit(
       return isVisual(state)
         ? caseSelection(state, false)
         : startCaseOperator(state, "upperCase", count);
+    case "reflow":
+    case "reflowKeep":
+      return isVisual(state)
+        ? reflowSelection(state, effects)
+        : startReflowOperator(state, action, count);
     case "undo":
       return isVisual(state) ? caseSelection(state, true) : hooks.undo();
     case "redo":
@@ -1114,6 +1267,109 @@ function indentLine(line: string, direction: 1 | -1): string {
   return line.slice(removed);
 }
 
+/** Start `gq` or `gw` when no selection is active; the next key names its range. */
+function startReflowOperator(
+  state: State,
+  action: "reflow" | "reflowKeep",
+  count: number,
+): State {
+  return {
+    ...state,
+    operator: { count, key: "g", action, object: null },
+    count: null,
+    pending: [],
+  };
+}
+
+/** Reflow the rows a Visual selection touches and leave the selection. */
+function reflowSelection(state: State, effects: ActionEffects): State {
+  const bounds = selectionBounds(state);
+  if (bounds === null) return leaveVisual(state);
+  return reflowRows(
+    leaveVisual(state),
+    bounds.start.row,
+    bounds.end.row,
+    effects,
+  );
+}
+
+/** Reflow the rows an operator range touches. */
+function reflowRange(state: State, range: OperatorRange): State {
+  if ("code" in range) return clearOperator(state);
+  const low = Math.min(range.start.row, range.end.row);
+  const high = Math.max(range.start.row, range.end.row);
+  return reflowRows(clearOperator(state), low, high, undefined);
+}
+
+/** Prose width `gq` and `gw` wrap to, in display columns. */
+const REFLOW_WIDTH = 79;
+
+/**
+ * Wrap the non-blank paragraphs in rows `start` through `end`; a row that
+ * holds a pasted block is left alone, as its marker is one unit.
+ */
+function reflowRows(
+  state: State,
+  start: number,
+  end: number,
+  effects: ActionEffects | undefined,
+): State {
+  const [from, to] = orderedRows(state, start, end);
+  const lines = [...state.lines];
+  if (lines.slice(from, to + 1).some((line) => /\[paste #\d+/.test(line))) {
+    effects?.notify("Cannot reflow a pasted block");
+    return state;
+  }
+  const wrapped: string[] = [];
+  let paragraph: string[] = [];
+  const flush = (): void => {
+    if (paragraph.length === 0) return;
+    wrapped.push(...wrapProse(paragraph, REFLOW_WIDTH));
+    paragraph = [];
+  };
+  for (let row = from; row <= to; row++) {
+    const line = lines[row] ?? "";
+    if (line.trim() === "") {
+      flush();
+      wrapped.push(line);
+    } else {
+      paragraph.push(line);
+    }
+  }
+  flush();
+  lines.splice(from, to - from + 1, ...wrapped);
+  return place(state, lines, { row: from, col: 0 }, false);
+}
+
+/** Wrap a run of prose lines at `width`, keeping the first line's indent. */
+function wrapProse(paragraph: readonly string[], width: number): string[] {
+  const indent = /^\s*/.exec(paragraph[0] ?? "")?.[0] ?? "";
+  const words = paragraph.join(" ").trim().split(/\s+/);
+  const out: string[] = [];
+  let line = indent;
+  for (const word of words) {
+    const candidate = line === indent ? indent + word : `${line} ${word}`;
+    if (candidate.length <= width || line === indent) {
+      line = candidate;
+    } else {
+      out.push(line);
+      line = indent + word;
+    }
+  }
+  out.push(line);
+  return out;
+}
+
+/** Replace every character of a Visual selection with `char`. */
+function replaceSelectedChars(state: State, char: string): State {
+  const bounds = selectionBounds(state);
+  if (bounds === null) return leaveVisual(state);
+  const lines = transformLines(state.lines, bounds, (text) =>
+    Array.from(text, () => char).join(""),
+  );
+  return place(leaveVisual(state), lines, bounds.start, false);
+}
+
 /** Put text from `p` or `P` at the cursor, linewise when it ends with a newline. */
 function putText(state: State, text: string, after: boolean): State {
   const rows = FINAL_NEWLINE.test(text);
@@ -1186,6 +1442,34 @@ function orderedRows(state: State, a: number, b: number): [number, number] {
   const low = clamp(Math.min(a, b), 0, lastRow(state));
   const high = clamp(Math.max(a, b), 0, lastRow(state));
   return [low, high];
+}
+
+/** Put the text typed on a block's first row on every other row it covers. */
+function applyBlockInsert(
+  state: State,
+  block: {
+    readonly targets: ReadonlyArray<{
+      readonly row: number;
+      readonly col: number;
+    }>;
+    readonly original: readonly string[];
+  },
+): State {
+  const first = block.targets[0];
+  const before = block.original[first.row] ?? "";
+  const after = state.lines[first.row] ?? "";
+  const prefix = before.slice(0, first.col);
+  const suffix = before.slice(first.col);
+  if (!after.startsWith(prefix) || !after.endsWith(suffix)) return state;
+  const inserted = after.slice(first.col, after.length - suffix.length);
+  if (inserted === "") return state;
+  const lines = [...state.lines];
+  for (const target of block.targets.slice(1)) {
+    const line = lines[target.row] ?? "";
+    const at = Math.min(target.col, line.length);
+    lines[target.row] = line.slice(0, at) + inserted + line.slice(at);
+  }
+  return { ...state, lines };
 }
 
 /** The text a Visual operation replaced, in a register's linewise shape. */
