@@ -76,6 +76,8 @@ import {
   paragraphForward,
   parseFileRef,
   searchStart,
+  sentenceBackward,
+  sentenceForward,
   targetOf,
   uriAt,
   wordBackward,
@@ -137,6 +139,13 @@ export function motionTarget(
   let ranOut = false;
   const classOf = action === "bigWordNext" ? bigClassAt : classAt;
   for (let step = 0; step < Math.max(1, count); step++) {
+    // `)` answers with the target itself, which also says whether it ran out.
+    if (action === "sentenceNext") {
+      const target = sentenceForward(state.lines, pos);
+      pos = target.pos;
+      ranOut = target.ranOut;
+      continue;
+    }
     const next = motion({ ...state, cursor: pos, wantCol: want }, action);
     if (next === null) return step === 0 ? null : { pos, ranOut };
     if (action === "wordNext" || action === "bigWordNext") {
@@ -189,9 +198,11 @@ function counted(
     case "lineEnd":
       return repeatMotion(state, action, count);
     case "paragraphNext":
-    case "paragraphPrev": {
-      // A counted paragraph motion still lands once, so it is one entry in the
-      // jump list rather than one per paragraph crossed.
+    case "paragraphPrev":
+    case "sentenceNext":
+    case "sentencePrev": {
+      // A counted paragraph or sentence motion still lands once, so it is one
+      // entry in the jump list rather than one per block or sentence crossed.
       const target = motionTarget(state, action, count);
       return target === null ? state : jumped(state, target.pos);
     }
@@ -434,6 +445,8 @@ export function runAction(
     }
     case "paragraphNext":
     case "paragraphPrev":
+    case "sentenceNext":
+    case "sentencePrev":
     case "matchBracket": {
       // Vim's jump motions: each one is a place `ctrl+o` comes back to.
       const pos = motion(state, action);
@@ -540,6 +553,10 @@ function motion(
       return paragraphForward(lines, state.cursor);
     case "paragraphPrev":
       return paragraphBackward(lines, state.cursor);
+    case "sentenceNext":
+      return sentenceForward(lines, state.cursor).pos;
+    case "sentencePrev":
+      return sentenceBackward(lines, state.cursor);
     case "matchBracket": {
       const at = bracketAhead(lines, state.cursor);
       return at === null ? null : matchingBracket(lines, at);

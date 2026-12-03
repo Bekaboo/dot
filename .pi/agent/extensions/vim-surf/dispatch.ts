@@ -62,6 +62,8 @@ const MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "lineEnd",
   "paragraphNext",
   "paragraphPrev",
+  "sentenceNext",
+  "sentencePrev",
   "matchBracket",
   "fileStart",
   "fileEnd",
@@ -96,6 +98,8 @@ const EXCLUSIVE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "bigWordNext",
   "wordPrev",
   "bigWordPrev",
+  "sentenceNext",
+  "sentencePrev",
   "charPrev",
   "tillPrev",
 ]);
@@ -105,6 +109,7 @@ const FORWARD_MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "right",
   "wordNext",
   "bigWordNext",
+  "sentenceNext",
 ]);
 
 /** The character motions, by the action their keys run. */

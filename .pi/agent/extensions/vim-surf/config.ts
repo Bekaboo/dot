@@ -65,6 +65,8 @@ export const DEFAULT_KEYS = {
   bottomLine: ["zb"],
   paragraphNext: ["}"],
   paragraphPrev: ["{"],
+  sentenceNext: [")"],
+  sentencePrev: ["("],
   matchBracket: ["%"],
   percentJump: [],
   userMessageNext: ["]]"],

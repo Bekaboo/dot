@@ -381,6 +381,195 @@ export function paragraphBackward(lines: readonly string[], cur: Pos): Pos {
   return { row: 0, col: 0 };
 }
 
+/** Punctuation that ends a sentence, as vim's `(` and `)` see it. */
+const SENTENCE_ENDS: ReadonlySet<string> = new Set([".", "!", "?"]);
+
+/** Characters that may close a sentence after its punctuation. */
+const SENTENCE_CLOSERS: ReadonlySet<string> = new Set([")", "]", '"', "'"]);
+
+/** Whether `char` is one of the marks that end or close a sentence. */
+const isSentenceMark = (char: string): boolean =>
+  SENTENCE_ENDS.has(char) || SENTENCE_CLOSERS.has(char);
+
+/** Whether `char` is the blank a sentence's mark must be followed by. */
+const isSentenceBlank = (char: string): boolean =>
+  char === " " || char === "\t";
+
+/** The character at `pos`; a row's newline and an empty row both read as "". */
+const charAt = (lines: readonly string[], pos: Pos): string =>
+  lines[pos.row]?.[pos.col] ?? "";
+
+/** Whether `pos` is a row's newline, one past its last character. */
+const atNewline = (lines: readonly string[], pos: Pos): boolean =>
+  pos.col > 0 && pos.col >= (lines[pos.row]?.length ?? 0);
+
+/** `nextPos` past the newline it lands on, as vim's `incl` steps. */
+function inclPos(lines: readonly string[], pos: Pos): Pos | null {
+  const next = nextPos(lines, pos);
+  if (next === null) return null;
+  return atNewline(lines, next) ? nextPos(lines, next) : next;
+}
+
+/** `prevPos` past the newline it lands on, as vim's `decl` steps. */
+function declPos(lines: readonly string[], pos: Pos): Pos | null {
+  const prev = prevPos(lines, pos);
+  if (prev === null) return null;
+  return atNewline(lines, prev) ? prevPos(lines, prev) : prev;
+}
+
+/** The last row's newline, where a search that runs out of text stops. */
+function endOfText(lines: readonly string[]): Pos {
+  const row = lines.length - 1;
+  return { row, col: (lines[row] ?? "").length };
+}
+
+/** The position after the sentence mark at `pos` and the closers that follow it. */
+function afterSentenceMarks(lines: readonly string[], pos: Pos): Pos {
+  let at = pos;
+  for (;;) {
+    const next = nextPos(lines, at);
+    if (next === null) return at;
+    at = next;
+    if (!SENTENCE_CLOSERS.has(charAt(lines, at))) return at;
+  }
+}
+
+/**
+ * Vim's `findsent` over the buffer's rows: the first character of the next
+ * sentence when `forward`, else of the sentence the cursor is in or the one
+ * before it.
+ *
+ * A sentence ends at `.`, `!` or `?`, any `)`, `]`, `"` or `'` after it, and
+ * then a blank or the row's end; an empty row is a sentence boundary of its
+ * own. A row that holds only blanks is whitespace and nothing more, as vim
+ * reads it.
+ *
+ * @param forward - `)` when true, `(` when false.
+ * @returns The sentence's first character; null when the search reaches the
+ *   buffer's edge with a count left to walk, or when there are no rows.
+ */
+function sentenceStart(
+  lines: readonly string[],
+  cur: Pos,
+  forward: boolean,
+): Pos | null {
+  if (lines.length === 0) return null;
+  const step = forward ? inclPos : declPos;
+  let pos = cur;
+  let remaining = 1;
+  let noskip = false;
+  while (remaining > 0) {
+    remaining--;
+    const start = pos;
+    let atSentence = false;
+    if (charAt(lines, pos) === "") {
+      // On a newline or an empty row: the first real character beyond it.
+      for (;;) {
+        const next = step(lines, pos);
+        if (next === null) break;
+        pos = next;
+        if (charAt(lines, pos) !== "") break;
+      }
+      atSentence = forward;
+    } else if (!forward) {
+      pos = declPos(lines, pos) ?? pos;
+    }
+    if (!atSentence) {
+      // Back to the previous character that is neither blank nor a mark.
+      let seenEnd = false;
+      for (;;) {
+        const char = charAt(lines, pos);
+        if (!isSentenceBlank(char) && !isSentenceMark(char)) break;
+        const prev = declPos(lines, pos);
+        if (prev === null || (forward && isEmptyRow(lines, prev.row))) break;
+        if (seenEnd) break;
+        if (SENTENCE_ENDS.has(char)) seenEnd = true;
+        if (SENTENCE_CLOSERS.has(char) && !isSentenceMark(charAt(lines, prev)))
+          break;
+        pos = prev;
+      }
+      // Find the end of the sentence this position sits in.
+      const startRow = pos.row;
+      for (;;) {
+        const char = charAt(lines, pos);
+        if (char === "") {
+          if (!forward && pos.row !== startRow) {
+            pos = { row: pos.row + 1, col: pos.col };
+          }
+          break;
+        }
+        if (SENTENCE_ENDS.has(char)) {
+          const end = afterSentenceMarks(lines, pos);
+          const tail = charAt(lines, end);
+          if (tail === "" || isSentenceBlank(tail)) {
+            pos = end;
+            if (tail === "") pos = nextPos(lines, pos) ?? pos;
+            break;
+          }
+        }
+        const next = step(lines, pos);
+        if (next === null) {
+          if (remaining > 0) return null;
+          // The failed `incl` leaves the position on the last row's newline.
+          if (forward) pos = endOfText(lines);
+          noskip = true;
+          break;
+        }
+        pos = next;
+      }
+    }
+    if (!noskip) {
+      for (;;) {
+        if (!isSentenceBlank(charAt(lines, pos))) break;
+        const next = inclPos(lines, pos);
+        if (next === null) {
+          pos = endOfText(lines);
+          break;
+        }
+        pos = next;
+      }
+    }
+    // A search that did not move steps once and tries again.
+    if (comparePos(start, pos) === 0) {
+      const next = step(lines, pos);
+      if (next === null) {
+        if (remaining > 0) return null;
+        break;
+      }
+      pos = next;
+      remaining++;
+    }
+  }
+  return atNewline(lines, pos) ? null : pos;
+}
+
+/**
+ * Vim's `)`: the first character of the next sentence. With none left the
+ * cursor still goes to the buffer's last character, as vim's clamped cursor
+ * does, and `ranOut` says the search found only the buffer's end.
+ */
+export function sentenceForward(
+  lines: readonly string[],
+  cur: Pos,
+): MotionTarget {
+  const pos = sentenceStart(lines, cur, true);
+  return pos === null
+    ? { pos: lastPos(lines), ranOut: true }
+    : { pos, ranOut: false };
+}
+
+/**
+ * Vim's `(`: the first character of the sentence the cursor is in, or of the
+ * one before it when the cursor already sits at its start; null only when
+ * there are no rows at all.
+ */
+export function sentenceBackward(
+  lines: readonly string[],
+  cur: Pos,
+): Pos | null {
+  return sentenceStart(lines, cur, false);
+}
+
 const isBracket = (char: string | undefined): char is string =>
   char !== undefined && Object.hasOwn(BRACKET_PAIRS, char);
 

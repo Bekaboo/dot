@@ -67,6 +67,8 @@ import {
   matchingBracket,
   paragraphBackward,
   paragraphForward,
+  sentenceBackward,
+  sentenceForward,
   uriAt,
   wordAt,
   wordBackward,
@@ -279,6 +281,78 @@ describe("vim-surf", () => {
         row: 0,
         col: 0,
       });
+    });
+
+    test("sentenceForward and sentenceBackward walk sentences, and an empty row ends one", () => {
+      const buffer = ["One. Two! Three?", "", "Four.) Five", "  Six.  Seven"];
+      const forward = (row, col) => sentenceForward(buffer, { row, col }).pos;
+      assert.deepEqual(forward(0, 0), { row: 0, col: 5 });
+      assert.deepEqual(forward(0, 5), { row: 0, col: 10 });
+      assert.deepEqual(forward(0, 10), { row: 1, col: 0 });
+      assert.deepEqual(forward(1, 0), { row: 2, col: 0 });
+      assert.deepEqual(forward(2, 0), { row: 2, col: 7 });
+      assert.deepEqual(forward(2, 7), { row: 3, col: 8 });
+      assert.deepEqual(
+        forward(3, 8),
+        { row: 3, col: 12 },
+        "the last sentence ends at the buffer's end",
+      );
+      const backward = (row, col) =>
+        sentenceBackward(buffer, { row, col }) ?? { row, col };
+      assert.deepEqual(backward(3, 12), { row: 3, col: 8 });
+      assert.deepEqual(backward(3, 8), { row: 2, col: 7 });
+      assert.deepEqual(backward(2, 7), { row: 2, col: 0 });
+      assert.deepEqual(backward(2, 0), { row: 1, col: 0 });
+      assert.deepEqual(backward(1, 0), { row: 0, col: 10 });
+      assert.deepEqual(backward(0, 10), { row: 0, col: 5 });
+      assert.deepEqual(backward(0, 5), { row: 0, col: 0 });
+    });
+
+    test("the sentence motions read blanks as whitespace but stop on an empty row", () => {
+      const blanks = ["Hello.", "   ", "World"];
+      assert.deepEqual(sentenceForward(blanks, { row: 0, col: 0 }).pos, {
+        row: 2,
+        col: 0,
+      });
+      assert.deepEqual(sentenceBackward(blanks, { row: 2, col: 0 }), {
+        row: 0,
+        col: 0,
+      });
+      const empty = ["Hello.", "", "", "World"];
+      assert.deepEqual(sentenceForward(empty, { row: 0, col: 0 }).pos, {
+        row: 1,
+        col: 0,
+      });
+      assert.deepEqual(sentenceForward(empty, { row: 1, col: 0 }).pos, {
+        row: 3,
+        col: 0,
+      });
+      assert.deepEqual(sentenceBackward(empty, { row: 3, col: 0 }), {
+        row: 2,
+        col: 0,
+      });
+      assert.deepEqual(sentenceBackward(empty, { row: 2, col: 0 }), {
+        row: 0,
+        col: 0,
+      });
+    });
+
+    test("sentenceForward stops on a mark only when a blank or the row's end follows it", () => {
+      const buffer = ["Hi.World. Next"];
+      assert.deepEqual(sentenceForward(buffer, { row: 0, col: 0 }).pos, {
+        row: 0,
+        col: 10,
+      });
+      assert.deepEqual(
+        sentenceForward(["Hello World"], { row: 0, col: 0 }).pos,
+        { row: 0, col: 10 },
+        "no mark means the buffer's last character",
+      );
+      assert.deepEqual(
+        sentenceForward(["Hi.)!  Wow"], { row: 0, col: 0 }).pos,
+        { row: 0, col: 7 },
+        "a run of marks and closers ends one sentence",
+      );
     });
   });
 
@@ -1035,6 +1109,68 @@ describe("vim-surf", () => {
         { row: 2, col: 0 },
       );
       assert.deepEqual(runAll(top, "paragraphPrev").cursor, { row: 0, col: 0 });
+    });
+
+    test("sentenceNext and sentencePrev move between sentences, a counted move as one jump", () => {
+      const state = createState(["One. Two.", "Three.", ""], {
+        height: 3,
+        follow: false,
+      });
+      const top = runAll(state, "fileStart");
+      assert.deepEqual(runAll(top, "sentenceNext").cursor, {
+        row: 0,
+        col: 5,
+      });
+      assert.deepEqual(runAll(top, "sentenceNext", "sentenceNext").cursor, {
+        row: 1,
+        col: 0,
+      });
+      assert.deepEqual(
+        runAll(top, "sentenceNext", "sentenceNext", "sentencePrev").cursor,
+        { row: 0, col: 5 },
+      );
+      assert.deepEqual(runAll(top, "sentencePrev").cursor, {
+        row: 0,
+        col: 0,
+      });
+      const counted = runAll(top, "sentenceNext", 2);
+      assert.deepEqual(counted.cursor, { row: 1, col: 0 });
+      assert.deepEqual(
+        runAll(counted, "jumpBackward").cursor,
+        { row: 0, col: 0 },
+        "the whole counted move is one jump entry",
+      );
+    });
+
+    test("the yank operator takes sentence motions as its range", () => {
+      const state = createState(["One. Two. Three."], {
+        height: 1,
+        follow: false,
+      });
+      // The operator's own key, then each motion's, all from their actions.
+      const copy = (from, ...actions) =>
+        actions.reduce(
+          (current, action) => press(keymap, current, ...tokensOf(action)),
+          press(keymap, from, ...tokensOf("yank")),
+        ).effect;
+      const top = runAll(state, "fileStart");
+      assert.deepEqual(copy(top, "sentenceNext"), {
+        type: "copy",
+        text: "One. ",
+      });
+      const last = runAll(top, "sentenceNext", "sentenceNext");
+      assert.deepEqual(copy(last, "sentenceNext"), {
+        type: "copy",
+        text: "Three.",
+      });
+      assert.deepEqual(copy(last, "sentencePrev"), {
+        type: "copy",
+        text: "Two. ",
+      });
+      assert.deepEqual(copy(top, "sentencePrev"), {
+        type: "notice",
+        text: "Nothing to yank",
+      });
     });
 
     test("matchBracket moves to the next bracket on the row and its partner", () => {
