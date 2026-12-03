@@ -110,25 +110,6 @@ export function linewiseRows(
   return from > to ? [to, from] : [from, to];
 }
 
-/** Copy from the cursor to `target`, which an inclusive motion keeps. */
-export function copyTo(
-  state: State,
-  effects: ActionEffects,
-  target: Pos,
-  inclusive: boolean,
-  forward: boolean,
-): State {
-  const range = charRange(
-    state.lines,
-    state.cursor,
-    target,
-    inclusive,
-    forward,
-  );
-  return range === null
-    ? nothingToYank(state, effects)
-    : copyRange(state, effects, range.start, range.end);
-}
 /**
  * A yank: `next` is the state it leaves, and the text it copied goes to the
  * system clipboard and stays as the reader's own register, which `p` and `P`

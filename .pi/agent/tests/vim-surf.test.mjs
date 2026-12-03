@@ -5605,19 +5605,16 @@ describe("vim-surf", () => {
       at.leave();
       assert.equal(at.text(), "four");
 
+      at.press("fileStart");
       at.press("select");
       at.press("lineEnd");
       at.press("putAfter");
       await tick();
       assert.equal(
         at.text(),
-        "four",
-        "the register is empty, so nothing changes",
+        "one two three",
+        "the deleted selection became the register the put pastes",
       );
-      assert.deepEqual(at.calls.notified.at(-1), [
-        "Nothing to paste",
-        "warning",
-      ]);
     });
 
     test("a Visual put replaces the selection and distinguishes the two puts", async () => {
@@ -5814,6 +5811,42 @@ describe("vim-surf", () => {
       assert.equal(at.text(), "X  alpha");
     });
 
+    test("a search query keeps the spaces it types", () => {
+      const at = open();
+      at.type("alpha beta alpha beta");
+      at.leave();
+      at.press("fileStart");
+      at.press("wordNext");
+      at.press("searchForward");
+      at.type("alpha beta");
+      at.wrapped.handleInput("\r");
+      assert.deepEqual(at.cursor(), { line: 0, col: 11 });
+    });
+
+    test("a character delete fills the register a put reads", async () => {
+      const at = open();
+      at.type("abc");
+      at.leave();
+      at.press("fileStart");
+      at.press("deleteChar");
+      assert.equal(at.text(), "bc");
+      at.press("putAfter");
+      await tick();
+      assert.equal(at.text(), "bac");
+    });
+
+    test("a block delete keeps the rows outside the rectangle", () => {
+      const at = open();
+      at.type("abc\ndef\nghi");
+      at.leave();
+      at.press("fileStart");
+      at.press("selectBlock");
+      at.press("down", 2);
+      at.press("right");
+      at.press("delete");
+      assert.equal(at.text(), "c\nf\ni");
+    });
+
     test("search walks the prompt", () => {
       const at = open();
       at.type("one two one");
@@ -5848,6 +5881,18 @@ describe("vim-surf", () => {
       at.press("insertBefore");
       at.type("X");
       assert.equal(at.text(), "alXpha");
+    });
+
+    test("a key Pi handles does not leave NORMAL's state behind", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
+      at.wrapped.handleInput("\r");
+      assert.equal(at.text(), "", "Pi submitted and cleared the prompt");
+      at.press("insertBefore");
+      at.type("X");
+      at.leave();
+      assert.equal(at.text(), "X");
     });
 
     test("insert mode accepts every Pi editor key", () => {

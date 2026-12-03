@@ -293,11 +293,12 @@ function handleOperatorKey(
   }
   // A second operator key, or its linewise sequence, covers whole rows.
   if (action === operator.action || action === "yankLine") {
-    return operate(clearOperator(moved), effects, operator.action, {
-      start: { row: state.cursor.row, col: 0 },
-      end: { row: state.cursor.row + times - 1, col: 0 },
-      linewise: true,
-    });
+    return operate(
+      clearOperator(moved),
+      effects,
+      operator.action,
+      rowsRange(state.cursor.row, state.cursor.row + times - 1),
+    );
   }
   if (action === "yankCode") {
     return operate(clearOperator(moved), effects, operator.action, {
@@ -306,34 +307,26 @@ function handleOperatorKey(
   }
   // The percent jump is absolute, so a repeated motion would not scale it.
   if (action === "percentJump") {
-    return operate(clearOperator(moved), effects, operator.action, {
-      start: { row: state.cursor.row, col: 0 },
-      end: { row: percentRow(moved, times), col: 0 },
-      linewise: true,
-    });
+    return operate(
+      clearOperator(moved),
+      effects,
+      operator.action,
+      rowsRange(state.cursor.row, percentRow(moved, times)),
+    );
   }
   // The screen motions measure from the viewport, so a count steps in from
   // their edge rather than repeating the motion; they cover whole rows.
   if (isScreenAction(action)) {
     const pos = screenRow(moved, SCREEN_EDGES[action], times);
-    return operate(clearOperator(moved), effects, operator.action, {
-      start: { row: state.cursor.row, col: 0 },
-      end: { row: pos.row, col: 0 },
-      linewise: true,
-    });
+    return operate(
+      clearOperator(moved),
+      effects,
+      operator.action,
+      rowsRange(state.cursor.row, pos.row),
+    );
   }
   if (!MOTIONS.has(action)) return clearOperator(moved);
-  // `cw` changes to the end of the word, not past it, as vim's does.
-  const motion =
-    operator.action === "change" &&
-    (action === "wordNext" || action === "bigWordNext") &&
-    (action === "wordNext"
-      ? classAt(moved.lines, moved.cursor)
-      : bigClassAt(moved.lines, moved.cursor)) !== 0
-      ? action === "wordNext"
-        ? "wordEnd"
-        : "bigWordEnd"
-      : action;
+  const motion = changeWordMotion(moved, action, operator);
   const target = motionTarget(moved, motion, times);
   if (target === null) {
     return operate(clearOperator(moved), effects, operator.action, null);
@@ -345,11 +338,12 @@ function handleOperatorKey(
       state.cursor.row,
       target.pos.row,
     );
-    return operate(clearOperator(moved), effects, operator.action, {
-      start: { row: start, col: 0 },
-      end: { row: end, col: 0 },
-      linewise: true,
-    });
+    return operate(
+      clearOperator(moved),
+      effects,
+      operator.action,
+      rowsRange(start, end),
+    );
   }
   return operate(
     clearOperator(moved),
@@ -362,6 +356,31 @@ function handleOperatorKey(
       FORWARD_MOTIONS.has(motion),
     ),
   );
+}
+
+/** A whole-row range for an operator. */
+function rowsRange(start: number, end: number): OperatorRange {
+  return {
+    start: { row: start, col: 0 },
+    end: { row: end, col: 0 },
+    linewise: true,
+  };
+}
+
+/** `cw` changes to the word's end, while `dw` takes the space past it. */
+function changeWordMotion(
+  state: State,
+  action: Action,
+  operator: Operator,
+): Action {
+  if (operator.action !== "change") return action;
+  if (action === "wordNext") {
+    return classAt(state.lines, state.cursor) === 0 ? action : "wordEnd";
+  }
+  if (action === "bigWordNext") {
+    return bigClassAt(state.lines, state.cursor) === 0 ? action : "bigWordEnd";
+  }
+  return action;
 }
 
 /** The characters a motion covers under an operator, or null when it covers none. */
@@ -406,7 +425,7 @@ function takeCharArgument(
   state: State,
   effects: ActionEffects,
   token: string,
-  operate: OperatorApplier = yankOperator,
+  operate: OperatorApplier,
 ): State {
   const waiting = state.charWaiting;
   if (waiting === null) return state;

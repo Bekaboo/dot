@@ -456,7 +456,15 @@ export function compileEditorKeys(
   overrides: Record<string, unknown> = {},
   keybindings: KeybindingsManager = getKeybindings(),
 ): Keymap {
-  return compileMap(PROMPT_KEYS, PROMPT_ACTIONS, overrides, keybindings);
+  // A reader override must not turn a transcript-only action back on in the
+  // prompt, where its effects do nothing.
+  const enabled = Object.fromEntries(
+    Object.entries(overrides).filter(
+      ([name]) =>
+        (PROMPT_KEYS[name as keyof typeof PROMPT_KEYS]?.length ?? 0) > 0,
+    ),
+  );
+  return compileMap(PROMPT_KEYS, PROMPT_ACTIONS, enabled, keybindings);
 }
 
 /** Compile `overrides` over `defaults`, allowing only the actions in `actions`. */
@@ -477,7 +485,8 @@ function compileMap(
   const prefixes = new Set<string>();
   const single = new Map<string, Action>();
   for (const action of actions) {
-    const value = overrides[action] ?? defaults[action];
+    const value =
+      overrides[action] === undefined ? defaults[action] : overrides[action];
     for (const spec of specsOf(value, `vimSurf.keys.${action}`)) {
       const tokens = parseKeySpec(spec);
       if (tokens === undefined) {

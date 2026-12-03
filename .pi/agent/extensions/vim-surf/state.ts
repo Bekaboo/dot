@@ -378,6 +378,22 @@ function keepVisible(state: State): State {
   return clampTop({ ...state, top });
 }
 
+/** True when NORMAL has no pending command, count, operator or argument. */
+export function isIdle(state: State): boolean {
+  return (
+    state.mode === "normal" &&
+    state.pending.length === 0 &&
+    state.count === null &&
+    state.operator === null &&
+    state.operatorKeys.length === 0 &&
+    state.charWaiting === null &&
+    state.replaceWaiting === null &&
+    state.markWaiting === null &&
+    state.visualObject === null &&
+    state.prompt === null
+  );
+}
+
 /** Drop the operator and everything held for it. */
 export function clearOperator(state: State): State {
   return {

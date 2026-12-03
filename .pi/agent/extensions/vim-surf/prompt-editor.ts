@@ -10,7 +10,7 @@
 import { type KeyId, matchesKey } from "@earendil-works/pi-tui";
 
 import { runAction } from "./actions.ts";
-import { ESC } from "./cells.ts";
+import { ESC, GRAPHEMES } from "./cells.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Action, Keymap } from "./config.ts";
 import {
@@ -41,14 +41,12 @@ import {
   clearOperator,
   createState,
   firstNonBlank,
+  isIdle,
   lastRow,
   move,
 } from "./state.ts";
 import type { Bounds, Pos } from "./text.ts";
 import { clamp, comparePos, FINAL_NEWLINE } from "./text.ts";
-
-/** Where a decorated prompt editor publishes its vim status. */
-const VIM_EDITOR = Symbol.for("pi-vim-editor");
 
 /** Marks an editor factory as already wrapped by this extension. */
 const OURS = Symbol.for("vim-surf.editor");
@@ -208,16 +206,6 @@ class PromptSession {
     this.runner = promptRunner(hooks);
   }
 
-  /** What the editor shows: mode and the half-typed command, for `entersReader`. */
-  status(): { mode: string; pending: string; label: string } {
-    const mode = this.state.mode;
-    return {
-      mode,
-      pending: this.state.pending.join(""),
-      label: mode.toUpperCase(),
-    };
-  }
-
   /** Whether this key leaves the prompt for the reader. */
   entersReader(data: string, key: string): boolean {
     if (!matchesKey(data, key as KeyId)) return false;
@@ -225,15 +213,7 @@ class PromptSession {
       return false;
     }
     if (this.editor.isShowingAutocomplete?.()) return false;
-    const state = this.state;
-    return (
-      state.mode === "normal" &&
-      state.pending.length === 0 &&
-      state.count === null &&
-      state.operator === null &&
-      state.charWaiting === null &&
-      state.markWaiting === null
-    );
+    return isIdle(this.state);
   }
 
   /** Put the prompt in INSERT without moving its caret. */
@@ -242,6 +222,7 @@ class PromptSession {
     this.state = this.readState("insert");
     this.replaceOriginal = [];
     this.insertRecord = this.replaying ? null : ["i"];
+    if (!this.replaying) this.redoStack = [];
     this.writeCursor(this.state.cursor);
   }
 
@@ -258,7 +239,7 @@ class PromptSession {
     const tokens = normalizeKey(data, KEY_OPTIONS);
     if (tokens.includes("escape") || tokens.includes("ctrl+[")) {
       if (this.editor.isShowingAutocomplete?.()) {
-        this.forward(data);
+        this.forwardKey(data);
         return;
       }
       this.finishInsert();
@@ -269,7 +250,7 @@ class PromptSession {
       return;
     }
     this.recordInsert(data);
-    this.forward(data);
+    this.forwardKey(data);
   }
 
   /** Keep a key the change being typed inserts, for `.`. */
@@ -277,11 +258,6 @@ class PromptSession {
     if (!this.replaying && this.insertRecord !== null) {
       this.insertRecord.push(data);
     }
-  }
-
-  /** Forward a key to Pi's editor, as INSERT does. */
-  private forward(data: string): void {
-    this.forwardKey(data);
   }
 
   /** Leave INSERT or REPLACE, moving the cursor onto the character before it. */
@@ -299,15 +275,10 @@ class PromptSession {
       this.lastInsertPos = finished.cursor;
       this.recordChange(finished.cursor);
     }
-    const line = finished.lines[finished.cursor.row] ?? "";
     const col = finished.cursor.col > 0 ? finished.cursor.col - 1 : 0;
     this.state = move(finished, {
       row: finished.cursor.row,
-      col: clampCol(
-        finished,
-        finished.cursor.row,
-        Math.min(col, Math.max(0, line.length - 1)),
-      ),
+      col: clampCol(finished, finished.cursor.row, col),
     });
     this.replaceOriginal = [];
     this.writeState(this.state);
@@ -322,7 +293,7 @@ class PromptSession {
     }
     const char = token === undefined ? null : typedChar(token);
     if (char === null) {
-      this.forward(data);
+      this.forwardKey(data);
       return;
     }
     this.recordInsert(data);
@@ -371,10 +342,7 @@ class PromptSession {
 
   /** The end of the grapheme that starts at `col`. */
   private graphemeEnd(line: string, col: number): number {
-    const segmenter = new Intl.Segmenter(undefined, {
-      granularity: "grapheme",
-    });
-    for (const { segment, index } of segmenter.segment(line)) {
+    for (const { segment, index } of GRAPHEMES.segment(line)) {
       if (index === col) return index + segment.length;
     }
     return Math.min(line.length, col + 1);
@@ -382,6 +350,7 @@ class PromptSession {
 
   /** NORMAL, Visual and the search prompt run the shared dispatcher. */
   private inputNormal(data: string): void {
+    this.syncFromEditor();
     const tokens = normalizeKey(data, KEY_OPTIONS);
     for (const token of tokens) {
       if (!this.replaying)
@@ -399,7 +368,7 @@ class PromptSession {
       // A key the prompt knows nothing about belongs to Pi in NORMAL: Enter
       // submits, Tab completes, and Ctrl shortcuts keep their meaning.
       if (this.unhandled(token)) {
-        if (isSpecial(token)) this.forward(data);
+        if (isSpecial(token)) this.forwardKey(data);
         break;
       }
       const before = this.editor.getText();
@@ -436,21 +405,22 @@ class PromptSession {
       this.recordChange(this.state.cursor);
       return;
     }
-    const state = this.state;
-    const complete =
-      state.pending.length === 0 &&
-      state.count === null &&
-      state.operator === null &&
-      state.operatorKeys.length === 0 &&
-      state.charWaiting === null &&
-      state.replaceWaiting === null &&
-      state.markWaiting === null &&
-      state.visualObject === null &&
-      state.mode !== "visual" &&
-      state.mode !== "visual-line" &&
-      state.mode !== "visual-block" &&
-      state.mode !== "search";
-    if (complete) this.pendingRecord = [];
+    if (isIdle(this.state)) this.pendingRecord = [];
+  }
+
+  /** Pick up text or a caret Pi changed behind NORMAL's back. */
+  private syncFromEditor(): void {
+    if (!isIdle(this.state)) return;
+    const text = this.editor.getText();
+    const cursor = this.editor.getCursor();
+    if (
+      text === this.state.lines.join("\n") &&
+      cursor.line === this.state.cursor.row &&
+      cursor.col === this.state.cursor.col
+    ) {
+      return;
+    }
+    this.state = this.readState("normal");
   }
 
   /** Replay the last change at the cursor, count times, as `.` does. */
@@ -473,21 +443,12 @@ class PromptSession {
   /** Whether a normal-mode token would fall through the keymap untouched. */
   private unhandled(token: string): boolean {
     const state = this.state;
-    if (
-      state.operator !== null ||
-      state.charWaiting !== null ||
-      state.markWaiting !== null ||
-      state.pending.length > 0 ||
-      state.count !== null
-    ) {
-      return false;
-    }
+    if (state.mode === "search") return false;
+    if (!isIdle(state)) return false;
     if (/^[0-9]$/.test(token)) return false;
     return !(
       this.options.keys.actions.has(token) ||
-      this.options.keys.prefixes.has(token) ||
-      this.options.keys.promptControls.has(token) ||
-      this.options.keys.promptEdits.has(token)
+      this.options.keys.prefixes.has(token)
     );
   }
 
@@ -586,6 +547,7 @@ class PromptSession {
     if (!this.replaying) {
       this.insertRecord = this.pendingRecord;
       this.pendingRecord = [];
+      this.redoStack = [];
     }
     this.writeState({ ...state, mode: "normal" });
     this.state = state;
@@ -722,6 +684,8 @@ class PromptSession {
     register: string | null,
     after: boolean,
     at: Pos,
+    source: State,
+    keys: string[] | null,
   ): Promise<void> {
     const clipboard = await this.options.readClipboard();
     const text =
@@ -730,15 +694,33 @@ class PromptSession {
       this.options.notify("Nothing to paste", "warning");
       return;
     }
-    this.putTextAt(text, after, at);
+    this.putTextAt(text, after, at, source, keys);
   }
 
-  /** Put `text` at `at`, replacing the selection when a Visual mode is on. */
-  private putTextAt(text: string, after: boolean, at: Pos): void {
-    const state = this.state;
-    const base = state.mode.startsWith("visual")
-      ? { ...state, cursor: at, anchor: state.anchor }
-      : { ...state, cursor: at };
+  /**
+   * Put `text` at `at`, replacing the selection when a Visual mode is on.
+   *
+   * @param source - The state the put was asked for; an asynchronous read
+   *   applies to it, not to whatever a later key left behind.
+   * @param keys - The put's keys for `.`, or null when it should not be repeated.
+   */
+  private putTextAt(
+    text: string,
+    after: boolean,
+    at: Pos,
+    source: State = this.state,
+    keys: string[] | null = null,
+  ): void {
+    if (
+      source !== this.state &&
+      this.editor.getText() !== source.lines.join("\n")
+    ) {
+      this.options.notify("Prompt changed before the paste landed", "warning");
+      return;
+    }
+    const base = source.mode.startsWith("visual")
+      ? { ...source, cursor: at, anchor: source.anchor }
+      : { ...source, cursor: at };
     const bounds = selectionBounds(base);
     let next: State;
     if (bounds === null) {
@@ -759,7 +741,10 @@ class PromptSession {
     }
     this.state = next;
     this.writeState(next);
-    if (!this.replaying) this.recordChange(next.cursor);
+    if (!this.replaying) {
+      this.recordChange(next.cursor);
+      if (keys !== null) this.lastChange = keys;
+    }
   }
 
   /** A paste from the transcript lands where this prompt's cursor stands. */
@@ -768,11 +753,12 @@ class PromptSession {
     this.putTextAt(text, after, at);
   }
 
-  /** Keep the put's keys the moment it asks for the clipboard. */
-  private captureChange(): void {
-    if (this.replaying) return;
-    this.lastChange = this.pendingRecord;
+  /** Take the put's keys for `.`; null while a replay records nothing. */
+  private captureChange(): string[] | null {
+    if (this.replaying) return null;
+    const keys = this.pendingRecord;
     this.pendingRecord = [];
+    return keys;
   }
 
   private readonly effects: ActionEffects = {
@@ -781,15 +767,15 @@ class PromptSession {
     notify: (text) => this.options.notify(text, "warning"),
     copy: (text) => {
       keepRegister(text);
-      this.state = { ...this.state, register: text };
       void this.options.copy(text).catch(() => {
         this.options.notify("Copy failed", "warning");
       });
     },
     paste: (register, after) => {
-      this.captureChange();
-      const at = { row: this.state.cursor.row, col: this.state.cursor.col };
-      void this.put(register, after, at).catch(() => {
+      const keys = this.captureChange();
+      const source = this.state;
+      const at = { row: source.cursor.row, col: source.cursor.col };
+      void this.put(register, after, at, source, keys).catch(() => {
         this.options.notify("Paste failed", "warning");
       });
     },
@@ -824,20 +810,48 @@ interface PromptHooks {
   changeJump(state: State, step: 1 | -1, count: number): State;
 }
 
+/** Remember the characters a plain edit takes, before taking them. */
+function rememberChars(state: State, start: Pos, end: Pos): State {
+  return keepRange(state, { start, end, linewise: false });
+}
+
+/** Remember whole rows an edit takes, before taking them. */
+function rememberRows(state: State, start: number, end: number): State {
+  return keepRange(state, {
+    start: { row: start, col: 0 },
+    end: { row: end, col: 0 },
+    linewise: true,
+  });
+}
+
+/** Remember a Visual selection before an edit replaces or removes it. */
+function rememberSelection(state: State): State {
+  const bounds = selectionBounds(state);
+  if (bounds === null) return state;
+  const text = selectedRegister(state, bounds);
+  keepRegister(text);
+  return { ...state, register: text };
+}
+
 /** Put the range on the prompt's register, as a delete or change does. */
 function keepRange(state: State, range: OperatorRange): State {
   if ("code" in range) return state;
   const text = range.linewise
-    ? `${rowsText(state, range.start.row, range.end.row).replace(FINAL_NEWLINE, "")}\n`
+    ? linewiseRegister(state, range.start.row, range.end.row)
     : rangeText(state.lines, state.breaks, range.start, range.end);
   keepRegister(text);
   return { ...state, register: text };
 }
 
+/** The text of whole rows, in the shape a linewise put reads. */
+function linewiseRegister(state: State, start: number, end: number): string {
+  return `${rowsText(state, start, end).replace(FINAL_NEWLINE, "")}\n`;
+}
+
 /** The prompt's action runner: editing actions, then everything the reader runs. */
 function promptRunner(hooks: PromptHooks): ActionRunner {
   return (state, action, effects, count, styled = []) => {
-    const edited = runEdit(state, action, effects, count ?? 1, styled, hooks);
+    const edited = runEdit(state, action, effects, count ?? 1, hooks);
     return edited ?? runAction(state, action, effects, count, styled);
   };
 }
@@ -853,7 +867,11 @@ function promptOperator(
     effects.notify(action === "yank" ? "Nothing to yank" : "Nothing to change");
     return clearOperator(state);
   }
-  if ("code" in range) return runAction(state, "yankCode", effects);
+  if ("code" in range) {
+    return action === "yank"
+      ? runAction(state, "yankCode", effects)
+      : clearOperator(state);
+  }
   if (action === "yank") {
     return range.linewise
       ? copyRows(state, effects, range.start.row, range.end.row)
@@ -889,38 +907,35 @@ function runEdit(
   action: Action,
   effects: ActionEffects,
   count: number,
-  _styled: readonly string[],
   hooks: PromptHooks,
 ): State | undefined {
   switch (action) {
     case "insertBefore":
-      return insertAt(state, state.cursor, "insert");
+      return insertAt(state, state.cursor);
     case "insertAfter":
-      return insertAt(state, afterCursor(state), "insert");
+      return insertAt(state, afterCursor(state));
     case "insertLineStart":
       return state.mode === "visual-block"
         ? hooks.insertBlock(state, true)
-        : insertAt(state, firstNonBlank(state, state.cursor.row), "insert");
+        : insertAt(state, firstNonBlank(state, state.cursor.row));
     case "insertLineBeginning":
-      return insertAt(state, { row: state.cursor.row, col: 0 }, "insert");
+      return insertAt(state, { row: state.cursor.row, col: 0 });
     case "insertLast": {
       const last = hooks.lastInsert();
-      if (last === null) return insertAt(state, state.cursor, "insert");
+      if (last === null) return insertAt(state, state.cursor);
       const row = clamp(last.row, 0, lastRow(state));
-      return insertAt(
-        state,
-        { row, col: clamp(last.col, 0, lineLength(state, row)) },
-        "insert",
-      );
+      return insertAt(state, {
+        row,
+        col: clamp(last.col, 0, lineLength(state, row)),
+      });
     }
     case "insertLineEnd":
       return state.mode === "visual-block"
         ? hooks.insertBlock(state, false)
-        : insertAt(
-            state,
-            { row: state.cursor.row, col: lineLength(state, state.cursor.row) },
-            "insert",
-          );
+        : insertAt(state, {
+            row: state.cursor.row,
+            col: lineLength(state, state.cursor.row),
+          });
     case "openBelow":
       if (isVisual(state)) return runAction(state, "swapEnds", effects);
       return openLine(state, state.cursor.row + 1);
@@ -930,48 +945,79 @@ function runEdit(
     case "replaceMode":
       return { ...state, mode: "replace", cursor: state.cursor };
     case "delete":
-      return isVisual(state) ? deleteSelection(state) : clearOperator(state);
-    case "change":
-      return isVisual(state) ? changeSelection(state) : clearOperator(state);
-    case "deleteChar":
       return isVisual(state)
-        ? deleteSelection(state)
-        : deleteChars(state, state.cursor, targetAfter(state, count - 1));
+        ? deleteSelection(rememberSelection(state))
+        : clearOperator(state);
+    case "change":
+      return isVisual(state)
+        ? changeSelection(rememberSelection(state))
+        : clearOperator(state);
+    case "deleteChar": {
+      if (isVisual(state)) return deleteSelection(rememberSelection(state));
+      const end = targetAfter(state, count - 1);
+      return deleteChars(
+        rememberChars(state, state.cursor, end),
+        state.cursor,
+        end,
+      );
+    }
     case "deleteCharBackward": {
       let at = state.cursor;
-      for (let step = 0; step < Math.max(1, count); step++) {
+      for (let step = 0; step < count; step++) {
         if (at.col === 0) break;
         at = previousPos(state, at) ?? at;
       }
-      return at.col === state.cursor.col && at.row === state.cursor.row
-        ? state
-        : deleteChars(state, at, state.cursor);
-    }
-    case "substitute":
-      return isVisual(state)
-        ? changeSelection(state)
-        : changeChars(state, state.cursor, targetAfter(state, count - 1));
-    case "substituteLine":
-      return changeRows(
-        state,
-        state.cursor.row,
-        state.cursor.row + Math.max(1, count) - 1,
+      if (at.row === state.cursor.row && at.col === state.cursor.col) {
+        return state;
+      }
+      return deleteChars(
+        rememberChars(state, at, state.cursor),
+        at,
+        state.cursor,
       );
+    }
+    case "substitute": {
+      if (isVisual(state)) return changeSelection(rememberSelection(state));
+      const end = targetAfter(state, count - 1);
+      return changeChars(
+        rememberChars(state, state.cursor, end),
+        state.cursor,
+        end,
+      );
+    }
+    case "substituteLine": {
+      const end = state.cursor.row + count - 1;
+      return changeRows(
+        rememberRows(state, state.cursor.row, end),
+        state.cursor.row,
+        end,
+      );
+    }
     case "changeToEnd":
-      return changeChars(state, state.cursor, {
+      return changeChars(
+        rememberChars(state, state.cursor, {
+          row: state.cursor.row,
+          col: lineLength(state, state.cursor.row),
+        }),
+        state.cursor,
+        { row: state.cursor.row, col: lineLength(state, state.cursor.row) },
+      );
+    case "deleteToEnd": {
+      const end = {
         row: state.cursor.row,
         col: lineLength(state, state.cursor.row),
-      });
-    case "deleteToEnd":
-      return deleteChars(state, state.cursor, {
-        row: state.cursor.row,
-        col: lineLength(state, state.cursor.row),
-      });
+      };
+      return deleteChars(
+        rememberChars(state, state.cursor, end),
+        state.cursor,
+        end,
+      );
+    }
     case "replaceChar":
-      return { ...state, replaceWaiting: Math.max(1, count) };
+      return { ...state, replaceWaiting: count };
     case "toggleCase":
       return isVisual(state)
-        ? toggleSelection(state)
+        ? caseSelection(state, null)
         : toggleChar(state, count);
     case "join":
       return isVisual(state) ? joinSelection(state) : joinLines(state, count);
@@ -1006,11 +1052,11 @@ function runEdit(
     case "redo":
       return hooks.redo();
     case "repeatChange":
-      return hooks.repeat(state, Math.max(1, count));
+      return hooks.repeat(state, count);
     case "changeOlder":
-      return hooks.changeJump(state, -1, Math.max(1, count));
+      return hooks.changeJump(state, -1, count);
     case "changeNewer":
-      return hooks.changeJump(state, 1, Math.max(1, count));
+      return hooks.changeJump(state, 1, count);
     case "cancel":
       return isVisual(state)
         ? leaveVisual(state)
@@ -1058,13 +1104,13 @@ function previousPos(state: State, pos: Pos): Pos | null {
 }
 
 /** Put the prompt in a mode that types at `at`, after writing any lines it changed. */
-function insertAt(state: State, at: Pos, mode: "insert" | "replace"): State {
-  return { ...state, mode, cursor: at, wantCol: null };
+function insertAt(state: State, at: Pos): State {
+  return { ...state, mode: "insert", cursor: at, wantCol: null };
 }
 
 /** Open a new empty row at `row` and type on it. */
 function openLine(state: State, row: number): State {
-  const at = insertAt(state, { row, col: 0 }, "insert");
+  const at = insertAt(state, { row, col: 0 });
   const lines = [...state.lines];
   lines.splice(row, 0, "");
   return { ...at, lines, cursor: { row, col: 0 } };
@@ -1085,14 +1131,14 @@ function deleteChars(state: State, start: Pos, end: Pos): State {
       startLine.slice(0, from.col) + endLine.slice(to.col + 1),
     );
   }
-  return place(state, lines, from, false);
+  return place(state, lines, from);
 }
 
 /** Delete the characters and start typing where they were. */
 function changeChars(state: State, start: Pos, end: Pos): State {
   const [from] = ordered(start, end);
-  const state2 = deleteChars(state, start, end);
-  return { ...state2, mode: "insert", cursor: from, wantCol: null };
+  const edited = deleteChars(state, start, end);
+  return { ...edited, mode: "insert", cursor: from, wantCol: null };
 }
 
 /** Remove whole rows, leaving one empty row when every row goes. */
@@ -1102,7 +1148,7 @@ function deleteRows(state: State, start: number, end: number): State {
   lines.splice(from, to - from + 1);
   if (lines.length === 0) lines.push("");
   const row = clamp(from, 0, lines.length - 1);
-  return place(state, lines, firstNonBlank({ ...state, lines }, row), false);
+  return place(state, lines, firstNonBlank({ ...state, lines }, row));
 }
 
 /** Clear whole rows into one empty row and start typing on it. */
@@ -1119,13 +1165,15 @@ function changeRows(state: State, start: number, end: number): State {
   };
 }
 
-/** Delete the current selection; blockwise selections lose their rectangle. */
+/** Delete the current selection, keeping a block's rectangle within its rows. */
 function deleteSelection(state: State): State {
   const bounds = selectionBounds(state);
   if (bounds === null) return leaveVisual(state);
   const left = leaveVisual(state);
-  if (bounds.linewise)
+  if (bounds.linewise) {
     return deleteRows(left, bounds.start.row, bounds.end.row);
+  }
+  if (bounds.block) return deleteBlock(left, bounds);
   return deleteChars(left, bounds.start, bounds.end);
 }
 
@@ -1133,34 +1181,50 @@ function deleteSelection(state: State): State {
 function changeSelection(state: State): State {
   const bounds = selectionBounds(state);
   if (bounds === null) return leaveVisual(state);
+  if (bounds.block) {
+    const cleared = deleteBlock(leaveVisual(state), bounds);
+    return {
+      ...cleared,
+      mode: "insert",
+      cursor: { row: bounds.start.row, col: bounds.start.col },
+      wantCol: null,
+    };
+  }
   const left = leaveVisual(state);
-  if (bounds.linewise)
+  if (bounds.linewise) {
     return changeRows(left, bounds.start.row, bounds.end.row);
+  }
   return changeChars(left, bounds.start, bounds.end);
+}
+
+/** Remove a block's columns from every row it covers. */
+function deleteBlock(state: State, bounds: Bounds): State {
+  const lines = [...state.lines];
+  for (let row = bounds.start.row; row <= bounds.end.row; row++) {
+    const line = lines[row] ?? "";
+    const { start, end } = blockSlice(line, bounds);
+    lines[row] = line.slice(0, start) + line.slice(end);
+  }
+  return place(state, lines, bounds.start);
 }
 
 /** Toggle the character under the cursor and step right, as `~` does. */
 function toggleChar(state: State, count: number): State {
   const lines = [...state.lines];
   let { row, col } = state.cursor;
-  for (let step = 0; step < Math.max(1, count); step++) {
+  for (let step = 0; step < count; step++) {
     const line = lines[row] ?? "";
     if (col >= line.length) break;
     lines[row] = line.slice(0, col) + toggle(line[col]) + line.slice(col + 1);
     if (col + 1 < line.length) col += 1;
   }
-  return place(state, lines, { row, col }, false);
+  return place(state, lines, { row, col });
 }
 
 const toggle = (char: string): string => {
   const upper = char.toUpperCase();
   return char === upper ? char.toLowerCase() : upper;
 };
-
-/** Toggle every character of the selection. */
-function toggleSelection(state: State): State {
-  return caseSelection(state, null);
-}
 
 /** Lowercase, uppercase or toggle the selection. */
 function caseSelection(state: State, lower: boolean | null): State {
@@ -1178,7 +1242,7 @@ function caseSelection(state: State, lower: boolean | null): State {
       )
       .join(""),
   );
-  return place(leaveVisual(state), lines, bounds.start, false);
+  return place(leaveVisual(state), lines, bounds.start);
 }
 
 /** Start a case operator when `gu` or `gU` is typed outside a selection. */
@@ -1187,14 +1251,18 @@ function startCaseOperator(
   action: "lowerCase" | "upperCase",
   count: number,
 ): State {
+  return startPromptOperator(state, action, count);
+}
+
+/** Hold a `g`-prefixed operator until its motion or second key arrives. */
+function startPromptOperator(
+  state: State,
+  action: Action,
+  count: number,
+): State {
   return {
     ...state,
-    operator: {
-      count,
-      key: "g",
-      action,
-      object: null,
-    },
+    operator: { count, key: "g", action, object: null },
     count: null,
     pending: [],
   };
@@ -1207,40 +1275,30 @@ function transformRange(
   lower: boolean,
 ): State {
   if ("code" in range) return clearOperator(state);
-  if (range.linewise) {
-    const bounds: Bounds = {
-      start: { row: range.start.row, col: 0 },
-      end: {
-        row: range.end.row,
-        col: Math.max(0, lineLength(state, range.end.row) - 1),
-      },
-      linewise: true,
-      block: false,
-      toLineEnd: false,
-    };
-    return place(
-      clearOperator(state),
-      transformLines(state.lines, bounds, (text) =>
-        lower ? text.toLowerCase() : text.toUpperCase(),
-      ),
-      range.start,
-      false,
-    );
-  }
-  const bounds: Bounds = {
-    start: range.start,
-    end: range.end,
-    linewise: false,
-    block: false,
-    toLineEnd: false,
-  };
+  const bounds: Bounds = range.linewise
+    ? {
+        start: { row: range.start.row, col: 0 },
+        end: {
+          row: range.end.row,
+          col: Math.max(0, lineLength(state, range.end.row) - 1),
+        },
+        linewise: true,
+        block: false,
+        toLineEnd: false,
+      }
+    : {
+        start: range.start,
+        end: range.end,
+        linewise: false,
+        block: false,
+        toLineEnd: false,
+      };
   return place(
     clearOperator(state),
     transformLines(state.lines, bounds, (text) =>
       lower ? text.toLowerCase() : text.toUpperCase(),
     ),
     range.start,
-    false,
   );
 }
 
@@ -1253,11 +1311,15 @@ function transformLines(
   const out = [...lines];
   for (let row = bounds.start.row; row <= bounds.end.row; row++) {
     const line = out[row] ?? "";
-    const start = row === bounds.start.row ? bounds.start.col : 0;
-    const end =
-      row === bounds.end.row
-        ? Math.min(line.length, bounds.end.col + 1)
-        : line.length;
+    const { start, end } = bounds.block
+      ? blockSlice(line, bounds)
+      : {
+          start: row === bounds.start.row ? bounds.start.col : 0,
+          end:
+            row === bounds.end.row
+              ? Math.min(line.length, bounds.end.col + 1)
+              : line.length,
+        };
     out[row] =
       line.slice(0, start) +
       transform(line.slice(start, end)) +
@@ -1266,10 +1328,22 @@ function transformLines(
   return out;
 }
 
+/** The columns a block selection covers on one row. */
+function blockSlice(
+  line: string,
+  bounds: Bounds,
+): { start: number; end: number } {
+  const start = Math.min(bounds.start.col, line.length);
+  const end = bounds.toLineEnd
+    ? line.length
+    : Math.min(bounds.end.col + 1, line.length);
+  return { start, end: Math.max(start, end) };
+}
+
 /** `J`: join the cursor's row and the next, with one space where vim puts one. */
 function joinLines(state: State, count: number): State {
   let at = state;
-  for (let step = 0; step < Math.max(1, count); step++) {
+  for (let step = 0; step < count; step++) {
     if (at.cursor.row >= lastRow(at)) break;
     at = joinTwo(at, at.cursor.row);
   }
@@ -1301,12 +1375,10 @@ function joinTwo(state: State, row: number): State {
     first.trimEnd().length === first.length && first !== ""
       ? first.length
       : first.length;
-  return place(
-    state,
-    lines,
-    { row, col: clamp(col, 0, Math.max(0, joined.length - 1)) },
-    false,
-  );
+  return place(state, lines, {
+    row,
+    col: clamp(col, 0, Math.max(0, joined.length - 1)),
+  });
 }
 
 /** `>>` and `<<`: add or remove one indent step on each row. */
@@ -1321,7 +1393,7 @@ function indentRange(
   for (let row = from; row <= to; row++) {
     lines[row] = indentLine(lines[row] ?? "", direction);
   }
-  return place(state, lines, state.cursor, false);
+  return place(state, lines, state.cursor);
 }
 
 /** Indent or outdent every selected row. */
@@ -1348,12 +1420,7 @@ function startReflowOperator(
   action: "reflow" | "reflowKeep",
   count: number,
 ): State {
-  return {
-    ...state,
-    operator: { count, key: "g", action, object: null },
-    count: null,
-    pending: [],
-  };
+  return startPromptOperator(state, action, count);
 }
 
 /** Reflow the rows a Visual selection touches and leave the selection. */
@@ -1413,7 +1480,7 @@ function reflowRows(
   }
   flush();
   lines.splice(from, to - from + 1, ...wrapped);
-  return place(state, lines, { row: from, col: 0 }, false);
+  return place(state, lines, { row: from, col: 0 });
 }
 
 /** Wrap a run of prose lines at `width`, keeping the first line's indent. */
@@ -1442,7 +1509,7 @@ function replaceSelectedChars(state: State, char: string): State {
   const lines = transformLines(state.lines, bounds, (text) =>
     Array.from(text, () => char).join(""),
   );
-  return place(leaveVisual(state), lines, bounds.start, false);
+  return place(leaveVisual(state), lines, bounds.start);
 }
 
 /** Put text from `p` or `P` at the cursor, linewise when it ends with a newline. */
@@ -1458,7 +1525,7 @@ function putRows(state: State, body: string, after: boolean): State {
   const row = state.cursor.row + (after ? 1 : 0);
   const added = body.split("\n");
   lines.splice(row, 0, ...added);
-  return place(state, lines, { row, col: 0 }, false);
+  return place(state, lines, { row, col: 0 });
 }
 
 function putChars(state: State, body: string, after: boolean): State {
@@ -1473,7 +1540,7 @@ function putChars(state: State, body: string, after: boolean): State {
     const next = line.slice(0, at) + body + line.slice(at);
     lines[state.cursor.row] = next;
     const col = Math.min(next.length - 1, at + body.length - 1);
-    return place(state, lines, { row: state.cursor.row, col }, false);
+    return place(state, lines, { row: state.cursor.row, col });
   }
   const first = line.slice(0, at) + inserted[0];
   const last = inserted[inserted.length - 1] + line.slice(at);
@@ -1482,22 +1549,14 @@ function putChars(state: State, body: string, after: boolean): State {
   added[added.length - 1] = last;
   lines.splice(state.cursor.row, 1, ...added);
   const row = state.cursor.row + added.length - 1;
-  return place(state, lines, { row, col: Math.max(0, last.length - 1) }, false);
+  return place(state, lines, { row, col: Math.max(0, last.length - 1) });
 }
 
-/** Replace the buffer, put the cursor on `at`, and keep it a character position. */
-function place(
-  state: State,
-  lines: readonly string[],
-  at: Pos,
-  allowPastEnd: boolean,
-): State {
+/** Replace the buffer and put the cursor on `at`. */
+function place(state: State, lines: readonly string[], at: Pos): State {
   const nextLines = lines.length === 0 ? [""] : [...lines];
   const row = clamp(at.row, 0, nextLines.length - 1);
-  const length = nextLines[row]?.length ?? 0;
-  const col = allowPastEnd
-    ? clamp(at.col, 0, length)
-    : clampCol({ lines: nextLines }, row, at.col);
+  const col = clampCol({ lines: nextLines }, row, at.col);
   return {
     ...state,
     lines: nextLines,
@@ -1550,39 +1609,18 @@ function applyBlockInsert(
 /** The text a Visual operation replaced, in a register's linewise shape. */
 function selectedRegister(state: State, bounds: Bounds): string {
   if (bounds.linewise) {
-    return `${rowsText(state, bounds.start.row, bounds.end.row).replace(FINAL_NEWLINE, "")}\n`;
+    return linewiseRegister(state, bounds.start.row, bounds.end.row);
+  }
+  if (bounds.block) {
+    const rows: string[] = [];
+    for (let row = bounds.start.row; row <= bounds.end.row; row++) {
+      const line = state.lines[row] ?? "";
+      const { start, end } = blockSlice(line, bounds);
+      rows.push(line.slice(start, end));
+    }
+    return `${rows.join("\n")}\n`;
   }
   return rangeText(state.lines, state.breaks, bounds.start, bounds.end);
-}
-
-/** The vim status of a decorated editor, or undefined when it is not one. */
-function vimStatus(
-  editor: object,
-): { mode: string; pending: string } | undefined {
-  const capability = (
-    editor as {
-      [VIM_EDITOR]?: { status?(): { mode: string; pending: string } };
-    }
-  )[VIM_EDITOR];
-  return capability?.status?.();
-}
-
-/**
- * Whether this key leaves the prompt for the reader.
- *
- * Only from vim's NORMAL mode, with no command or search half-typed, and with
- * no character jump waiting for its character: every other Esc belongs to the
- * prompt, to `pi-vim-editor`, or to whatever overlay has the keyboard.
- */
-export function entersReader(
-  data: string,
-  editor: EditorLike,
-  key: string,
-): boolean {
-  if (!matchesKey(data, key as KeyId)) return false;
-  if (editor.jumpMode !== undefined && editor.jumpMode !== null) return false;
-  const status = vimStatus(editor);
-  return status?.mode === "normal" && status.pending === "";
 }
 
 /**
@@ -1634,17 +1672,14 @@ export function installPromptEntry(
       editor.state === undefined ||
       typeof editor.setCursorCol !== "function"
     ) {
-      // Without Pi's editor internals there is no NORMAL mode to keep; the
-      // prompt keeps its plain editing and only loses the reader's cursor.
+      // Without Pi's editor internals there is no NORMAL mode to keep, so the
+      // prompt keeps its plain editing and the entry key is not installed.
       promptEditor = undefined;
       return hideCursor(editor);
     }
     const handle = editor.handleInput.bind(editor);
     const session = new PromptSession(editor, options, handle);
     promptEditor = session;
-    Object.defineProperty(editor, VIM_EDITOR, {
-      value: { version: 1, status: () => session.status() },
-    });
     editor.handleInput = (data: string): void => {
       if (key !== null && session.entersReader(data, key)) {
         enter();
@@ -1652,17 +1687,14 @@ export function installPromptEntry(
       }
       session.handleInput(data);
     };
-    return hideCursor(editor, handle);
+    return hideCursor(editor);
   };
   Object.defineProperty(factory, OURS, { value: true });
   setEditorComponent.call(ui, factory);
 }
 
 /** Hide the prompt's cursor while the reader is open, keeping the key handler. */
-function hideCursor(
-  editor: EditorLike,
-  _handle?: (data: string) => void,
-): EditorLike {
+function hideCursor(editor: EditorLike): EditorLike {
   const render = editor.render?.bind(editor);
   if (render === undefined) return editor;
   // While surfing, the marker that positions the hardware cursor and the fake
