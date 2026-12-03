@@ -7,10 +7,10 @@
  * shared dispatcher, with the prompt's own editing table and operator.
  */
 
-import { type KeyId, matchesKey } from "@earendil-works/pi-tui";
+import { type KeyId, matchesKey, visibleWidth } from "@earendil-works/pi-tui";
 
 import { runAction } from "./actions.ts";
-import { ESC, GRAPHEMES } from "./cells.ts";
+import { ESC, ESCAPE, GRAPHEMES } from "./cells.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Action, Keymap } from "./config.ts";
 import {
@@ -21,6 +21,7 @@ import {
 } from "./config.ts";
 import { handleKey } from "./dispatch.ts";
 import { keepRegister, lastRegister } from "./register.ts";
+import { DEFAULT_STYLE } from "./rows.ts";
 import {
   copyRange,
   copyRows,
@@ -46,7 +47,7 @@ import {
   move,
 } from "./state.ts";
 import type { Bounds, Pos } from "./text.ts";
-import { clamp, comparePos, FINAL_NEWLINE } from "./text.ts";
+import { clamp, comparePos, FINAL_NEWLINE, selectionOnRow } from "./text.ts";
 
 /** Marks an editor factory as already wrapped by this extension. */
 const OURS = Symbol.for("vim-surf.editor");
@@ -101,7 +102,16 @@ interface EditorLike {
   cancelAutocomplete?(): void;
   onChange?: (text: string) => void;
   renderedVisibleLineCount?: number;
-  tui?: { terminal?: { rows?: number } };
+  scrollOffset?: number;
+  lastWidth?: number;
+  getPaddingX?(): number;
+  buildVisualLineMap?(
+    width: number,
+  ): Array<{ logicalLine: number; startCol: number; length: number }>;
+  tui?: {
+    terminal?: { rows?: number };
+    requestRender?(): void;
+  };
 }
 
 interface EditorUi {
@@ -389,6 +399,35 @@ class PromptSession {
       this.noteChange(before);
     }
     this.redoing = false;
+  }
+
+  /** Highlight the cells a Visual selection covers on the rendered prompt. */
+  paintVisual(lines: string[], width: number): string[] {
+    if (!isVisual(this.state)) return lines;
+    const bounds = selectionBounds(this.state);
+    const layout = this.editor.buildVisualLineMap?.(
+      this.editor.lastWidth ?? width,
+    );
+    if (bounds === null || layout === undefined) return lines;
+    const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
+    const padding = Math.min(this.editor.getPaddingX?.() ?? 0, maxPadding);
+    const offset = this.editor.scrollOffset ?? 0;
+    const visible = this.editor.renderedVisibleLineCount ?? 0;
+    const out = [...lines];
+    for (let index = 0; index < visible; index++) {
+      const segment = layout[offset + index];
+      if (segment === undefined) continue;
+      const range = selectionColumns(this.state, bounds, segment);
+      if (range === null) continue;
+      out[index + 1] = paintSelection(
+        out[index + 1] ?? "",
+        padding,
+        range.from,
+        range.to,
+        segment.startCol,
+      );
+    }
+    return out;
   }
 
   /** Keep the keys that made a change, or drop the ones a motion left. */
@@ -1687,21 +1726,97 @@ export function installPromptEntry(
       }
       session.handleInput(data);
     };
-    return hideCursor(editor);
+    return hideCursor(editor, session);
   };
   Object.defineProperty(factory, OURS, { value: true });
   setEditorComponent.call(ui, factory);
 }
 
+/** One visible segment of a logical line, as Pi's editor laid it out. */
+interface VisualSegment {
+  readonly logicalLine: number;
+  readonly startCol: number;
+  readonly length: number;
+}
+
+/** The logical columns a selection covers on one visible segment. */
+function selectionColumns(
+  state: State,
+  bounds: Bounds,
+  segment: VisualSegment,
+): { from: number; to: number } | null {
+  const row = segment.logicalLine;
+  if (row < bounds.start.row || row > bounds.end.row) return null;
+  const range = selectionOnRow(state.lines[row] ?? "", row, bounds);
+  const low = Math.max(range.start, segment.startCol);
+  const high = Math.min(range.end, segment.startCol + segment.length);
+  return high > low ? { from: low, to: high } : null;
+}
+
+/**
+ * Paint the selected logical columns of a rendered prompt row.
+ *
+ * @param padding - The row's left padding, which is drawn before the text.
+ * @param from - First selected column of the logical segment, inclusive.
+ * @param to - Column after the selected part, exclusive.
+ * @param startCol - Logical column the segment starts at.
+ */
+function paintSelection(
+  line: string,
+  padding: number,
+  from: number,
+  to: number,
+  startCol: number,
+): string {
+  let out = "";
+  let last = 0;
+  let skip = padding;
+  let source = startCol;
+  let run = "";
+  const flush = (): void => {
+    if (run === "") return;
+    out += DEFAULT_STYLE.selection(run);
+    run = "";
+  };
+  const text = (chunk: string): void => {
+    for (const { segment } of GRAPHEMES.segment(chunk)) {
+      if (skip > 0) {
+        out += segment;
+        skip -= visibleWidth(segment);
+        continue;
+      }
+      const hit = source < to && source + segment.length > from;
+      if (hit) {
+        run += segment;
+      } else {
+        flush();
+        out += segment;
+      }
+      source += segment.length;
+    }
+  };
+  for (const match of line.matchAll(ESCAPE)) {
+    if (match.index > last) text(line.slice(last, match.index));
+    flush();
+    out += match[0];
+    last = match.index + match[0].length;
+  }
+  if (last < line.length) text(line.slice(last));
+  flush();
+  return out;
+}
+
 /** Hide the prompt's cursor while the reader is open, keeping the key handler. */
-function hideCursor(editor: EditorLike): EditorLike {
+function hideCursor(editor: EditorLike, session?: PromptSession): EditorLike {
   const render = editor.render?.bind(editor);
   if (render === undefined) return editor;
-  // While surfing, the marker that positions the hardware cursor and the fake
-  // cursor cell both go: the reader shows the only cursor.
   editor.render = (width: number): string[] => {
-    const lines = render(width);
-    return surfing ? lines.map((line) => line.replace(PI_MARKER, "")) : lines;
+    const painted = session?.paintVisual(render(width), width) ?? render(width);
+    // While surfing, the marker that positions the hardware cursor and the fake
+    // cursor cell both go: the reader shows the only cursor.
+    return surfing
+      ? painted.map((line) => line.replace(PI_MARKER, ""))
+      : painted;
   };
   return editor;
 }

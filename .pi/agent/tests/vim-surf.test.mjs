@@ -5847,6 +5847,21 @@ describe("vim-surf", () => {
       assert.equal(at.text(), "c\nf\ni");
     });
 
+    test("Visual mode paints the cells its selection covers", () => {
+      const at = open();
+      at.type("abc");
+      at.leave();
+      at.press("fileStart");
+      assert.doesNotMatch(at.wrapped.render(30).join("\n"), /\x1b\[48;5;\d+m/);
+      at.press("select");
+      at.press("right");
+      const painted = at.wrapped.render(30).join("\n");
+      assert.match(painted, /\x1b\[48;5;\d+m/);
+      assert.match(painted, /\x1b\[49m/);
+      at.press("cancel");
+      assert.doesNotMatch(at.wrapped.render(30).join("\n"), /\x1b\[48;5;\d+m/);
+    });
+
     test("search walks the prompt", () => {
       const at = open();
       at.type("one two one");
