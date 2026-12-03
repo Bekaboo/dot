@@ -201,6 +201,14 @@ export function nextPos(lines: readonly string[], pos: Pos): Pos | null {
   return null;
 }
 
+/**
+ * The position before `pos`, which steps to the row above when `pos` starts a
+ * row.
+ *
+ * @param lines - Rows the position lives in.
+ * @param pos - Position to step back from.
+ * @returns The previous position, or null at the start of the buffer.
+ */
 export function prevPos(lines: readonly string[], pos: Pos): Pos | null {
   if (pos.col > 0) return { row: pos.row, col: pos.col - 1 };
   if (pos.row > 0)
@@ -208,6 +216,7 @@ export function prevPos(lines: readonly string[], pos: Pos): Pos | null {
   return null;
 }
 
+/** The last character of the buffer, or its start when there are no rows. */
 function lastPos(lines: readonly string[]): Pos {
   const row = Math.max(0, lines.length - 1);
   return { row, col: Math.max(0, (lines[row]?.length ?? 0) - 1) };
@@ -218,15 +227,19 @@ function bigCharClass(ch: string | undefined): number {
   return ch === undefined || /\s/.test(ch) ? 0 : 1;
 }
 
+/** Class of the character at `pos`; the row's end and anything past it read as whitespace. */
 export const classAt: ClassAt = (lines, pos) =>
   charClass(lines[pos.row]?.[pos.col]);
 
+/** Class of the character at `pos` for WORDS, where only blanks separate. */
 export const bigClassAt: ClassAt = (lines, pos) =>
   bigCharClass(lines[pos.row]?.[pos.col]);
 
+/** Whether the row holds no characters at all. */
 const isEmptyRow = (lines: readonly string[], row: number): boolean =>
   (lines[row] ?? "").length === 0;
 
+/** Whether the row holds nothing but whitespace; paragraph motions and block copies stop here. */
 export const isBlankRow = (lines: readonly string[], row: number): boolean =>
   (lines[row] ?? "").trim() === "";
 
@@ -867,6 +880,7 @@ function fenceBody(
     .join("\n");
 }
 
+/** How many times `char` occurs in `text`. */
 export function count(text: string, char: string): number {
   let total = 0;
   for (const current of text) if (current === char) total++;

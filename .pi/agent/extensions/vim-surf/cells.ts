@@ -50,6 +50,14 @@ type Item =
   | { esc: string }
   | { text: string; units: number; offset: number; width: number };
 
+/**
+ * The cells of one row: what each grapheme draws, its length in UTF-16 units
+ * and its width in columns. Printable ASCII takes the fast path; anything else
+ * is segmented so a combining mark stays one cell.
+ *
+ * @param line - Row text, with the chat's escapes already stripped.
+ * @returns One cell per grapheme, in order.
+ */
 export function cells(line: string): Cell[] {
   const out: Cell[] = [];
   if (PRINTABLE_ASCII.test(line)) {
@@ -65,7 +73,16 @@ export function cells(line: string): Cell[] {
   return out;
 }
 
-/** Split a rendered chat line into its escape sequences and its graphemes. */
+/**
+ * Split a rendered chat line into its escape sequences and its graphemes.
+ *
+ * SGR runs and OSC links are kept in order; APC markers are dropped because
+ * they are positional and the painter re-emits its own.
+ *
+ * @param line - Row as the chat drew it, escapes included.
+ * @returns Escapes and cells in drawing order, each cell carrying the offset
+ *   of its text in `line`.
+ */
 export function items(line: string): Item[] {
   const out: Item[] = [];
   let offset = 0;
