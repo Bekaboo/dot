@@ -425,14 +425,17 @@ export function yankSelection(
   return yanked(move(done, cursor), effects, text, wholeLines);
 }
 
-/** Text of a single-row selection, trimmed; null for no selection or a multi-row one. */
+/**
+ * Text of a selection that stays on one row, or of a line selection, which a
+ * wrap may carry onto several rows of the one line it covers; null otherwise.
+ */
 export function selectedText(state: State): string | null {
   const bounds = selectionBounds(state);
-  if (bounds === null || bounds.start.row !== bounds.end.row) return null;
-  const row = bounds.start.row;
-  const line = state.lines[row] ?? "";
-  const range = selectionOnRow(line, row, bounds);
-  const text = line.slice(range.start, range.end).trim();
+  if (bounds === null) return null;
+  const oneRow = bounds.start.row === bounds.end.row;
+  const oneLine = lineAt(state.lines, state.breaks, bounds.start.row).end;
+  if (!oneRow && !(bounds.linewise && bounds.end.row <= oneLine)) return null;
+  const text = selectionText(state, bounds).trim();
   return text === "" ? null : text;
 }
 

@@ -83,6 +83,7 @@ import {
   searchStart,
   sentenceBackward,
   sentenceForward,
+  softBreak,
   targetOf,
   uriAt,
   wordBackward,
@@ -152,7 +153,7 @@ export function motionTarget(
   for (let step = 0; step < Math.max(1, count); step++) {
     // `)` answers with the target itself, which also says whether it ran out.
     if (action === "sentenceNext") {
-      const target = sentenceForward(state.lines, pos);
+      const target = sentenceForward(state.lines, pos, state.breaks);
       pos = target.pos;
       ranOut = target.ranOut;
       continue;
@@ -532,27 +533,38 @@ function motion(
   const { row, col } = state.cursor;
   const line = lines[row] ?? "";
   const here = lineAt(lines, state.breaks, row);
-  const vertical = (target: number): Pos & { want: number } => {
+  const vertical = (target: number): (Pos & { want: number }) | null => {
     const want = state.wantCol ?? col;
-    const targetRow = clamp(target, 0, lines.length - 1);
-    return { row: targetRow, col: clampCol(state, targetRow, want), want };
+    if (target < 0 || target >= lines.length) return null;
+    return { row: target, col: clampCol(state, target, want), want };
   };
   // A line motion aims for the wanted column on the line next to this one, so
   // it lands on the row of that line which holds it.
-  const lineStep = (target: number): Pos & { want: number } => {
+  const lineStep = (target: number): (Pos & { want: number }) | null => {
     const want = state.wantCol ?? col;
-    if (target < 0 || target >= lines.length) {
-      return vertical(clamp(target, 0, lines.length - 1));
-    }
+    if (target < 0 || target >= lines.length) return null;
     const next = lineAt(lines, state.breaks, target);
     const at = Math.min(want, Math.max(0, next.text.length - 1));
     return { ...linePos(lines, next, at), want };
   };
+  // `h` and `l` step a character of the line, which a soft wrap carries onto
+  // the next row and a line break ends.
+  const sideways = (step: 1 | -1): Pos => {
+    const at = clusterStep(line, col, step);
+    if (at !== col) return { row, col: at };
+    if (step > 0 && softBreak(state.breaks, row) && row + 1 < lines.length) {
+      return { row: row + 1, col: 0 };
+    }
+    if (step < 0 && row > 0 && softBreak(state.breaks, row - 1)) {
+      return { row: row - 1, col: lastCluster(lines[row - 1] ?? "") };
+    }
+    return { row, col: at };
+  };
   switch (action) {
     case "left":
-      return { row, col: clusterStep(line, col, -1) };
+      return sideways(-1);
     case "right":
-      return { row, col: clusterStep(line, col, 1) };
+      return sideways(1);
     case "down":
       return lineStep(here.end + 1);
     case "up":
@@ -594,9 +606,9 @@ function motion(
     case "paragraphPrev":
       return paragraphBackward(lines, state.cursor);
     case "sentenceNext":
-      return sentenceForward(lines, state.cursor).pos;
+      return sentenceForward(lines, state.cursor, state.breaks).pos;
     case "sentencePrev":
-      return sentenceBackward(lines, state.cursor);
+      return sentenceBackward(lines, state.cursor, state.breaks);
     case "matchBracket": {
       const at = bracketAhead(lines, state.cursor, state.breaks);
       return at === null ? null : matchingBracket(lines, at);

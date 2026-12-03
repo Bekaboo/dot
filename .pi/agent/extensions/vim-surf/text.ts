@@ -522,9 +522,22 @@ const isSentenceMark = (char: string): boolean =>
 const isSentenceBlank = (char: string): boolean =>
   char === " " || char === "\t";
 
-/** The character at `pos`; a row's newline and an empty row both read as "". */
-const charAt = (lines: readonly string[], pos: Pos): string =>
-  lines[pos.row]?.[pos.col] ?? "";
+/**
+ * The character at `pos`; a row's newline and an empty row both read as "".
+ * A row end followed by a wrap inside one word reads as the next row's first
+ * character, so a sentence runs over it as it does over that word.
+ */
+function charAt(lines: readonly string[], breaks: Breaks, pos: Pos): string {
+  let row = pos.row;
+  let col = pos.col;
+  for (;;) {
+    const line = lines[row] ?? "";
+    if (col < line.length) return line[col] ?? "";
+    if (breaks[row] !== "" || row + 1 >= lines.length) return "";
+    row++;
+    col = 0;
+  }
+}
 
 /** Whether `pos` is a row's newline, one past its last character. */
 const atNewline = (lines: readonly string[], pos: Pos): boolean =>
@@ -551,13 +564,17 @@ function endOfText(lines: readonly string[]): Pos {
 }
 
 /** The position after the sentence mark at `pos` and the closers that follow it. */
-function afterSentenceMarks(lines: readonly string[], pos: Pos): Pos {
+function afterSentenceMarks(
+  lines: readonly string[],
+  breaks: Breaks,
+  pos: Pos,
+): Pos {
   let at = pos;
   for (;;) {
     const next = nextPos(lines, at);
     if (next === null) return at;
     at = next;
-    if (!SENTENCE_CLOSERS.has(charAt(lines, at))) return at;
+    if (!SENTENCE_CLOSERS.has(charAt(lines, breaks, at))) return at;
   }
 }
 
@@ -577,6 +594,7 @@ function afterSentenceMarks(lines: readonly string[], pos: Pos): Pos {
  */
 function sentenceStart(
   lines: readonly string[],
+  breaks: Breaks,
   cur: Pos,
   forward: boolean,
 ): Pos | null {
@@ -589,13 +607,13 @@ function sentenceStart(
     remaining--;
     const start = pos;
     let atSentence = false;
-    if (charAt(lines, pos) === "") {
+    if (charAt(lines, breaks, pos) === "") {
       // On a newline or an empty row: the first real character beyond it.
       for (;;) {
         const next = step(lines, pos);
         if (next === null) break;
         pos = next;
-        if (charAt(lines, pos) !== "") break;
+        if (charAt(lines, breaks, pos) !== "") break;
       }
       atSentence = forward;
     } else if (!forward) {
@@ -605,20 +623,23 @@ function sentenceStart(
       // Back to the previous character that is neither blank nor a mark.
       let seenEnd = false;
       for (;;) {
-        const char = charAt(lines, pos);
+        const char = charAt(lines, breaks, pos);
         if (!isSentenceBlank(char) && !isSentenceMark(char)) break;
         const prev = declPos(lines, pos);
         if (prev === null || (forward && isEmptyRow(lines, prev.row))) break;
         if (seenEnd) break;
         if (SENTENCE_ENDS.has(char)) seenEnd = true;
-        if (SENTENCE_CLOSERS.has(char) && !isSentenceMark(charAt(lines, prev)))
+        if (
+          SENTENCE_CLOSERS.has(char) &&
+          !isSentenceMark(charAt(lines, breaks, prev))
+        )
           break;
         pos = prev;
       }
       // Find the end of the sentence this position sits in.
       const startRow = pos.row;
       for (;;) {
-        const char = charAt(lines, pos);
+        const char = charAt(lines, breaks, pos);
         if (char === "") {
           if (!forward && pos.row !== startRow) {
             pos = { row: pos.row + 1, col: pos.col };
@@ -626,8 +647,8 @@ function sentenceStart(
           break;
         }
         if (SENTENCE_ENDS.has(char)) {
-          const end = afterSentenceMarks(lines, pos);
-          const tail = charAt(lines, end);
+          const end = afterSentenceMarks(lines, breaks, pos);
+          const tail = charAt(lines, breaks, end);
           if (tail === "" || isSentenceBlank(tail)) {
             pos = end;
             if (tail === "") pos = nextPos(lines, pos) ?? pos;
@@ -647,7 +668,7 @@ function sentenceStart(
     }
     if (!noskip) {
       for (;;) {
-        if (!isSentenceBlank(charAt(lines, pos))) break;
+        if (!isSentenceBlank(charAt(lines, breaks, pos))) break;
         const next = inclPos(lines, pos);
         if (next === null) {
           pos = endOfText(lines);
@@ -678,8 +699,9 @@ function sentenceStart(
 export function sentenceForward(
   lines: readonly string[],
   cur: Pos,
+  breaks: Breaks = [],
 ): MotionTarget {
-  const pos = sentenceStart(lines, cur, true);
+  const pos = sentenceStart(lines, breaks, cur, true);
   return pos === null
     ? { pos: lastPos(lines), ranOut: true }
     : { pos, ranOut: false };
@@ -693,8 +715,9 @@ export function sentenceForward(
 export function sentenceBackward(
   lines: readonly string[],
   cur: Pos,
+  breaks: Breaks = [],
 ): Pos | null {
-  return sentenceStart(lines, cur, false);
+  return sentenceStart(lines, breaks, cur, false);
 }
 
 const isBracket = (char: string | undefined): char is string =>
@@ -859,9 +882,11 @@ export function textObject(
   let object = objectAt(lines, breaks, cur, around, key);
   if (object === null) return null;
   for (let step = 1; step < Math.max(1, count); step++) {
+    // The next object starts at the character after this one, which is the
+    // next row's first when a wrap or a line break ends the row.
     const after = object.linewise
       ? { row: object.end.row + 1, col: 0 }
-      : nextPos(lines, object.end);
+      : charAfter(lines, object.end);
     if (after === null || after.row >= lines.length) break;
     const next = objectAt(lines, breaks, after, around, key);
     if (next === null || next.linewise !== object.linewise) break;

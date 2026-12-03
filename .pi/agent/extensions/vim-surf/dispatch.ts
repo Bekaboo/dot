@@ -39,6 +39,7 @@ import type { CharMotion } from "./text.ts";
 import {
   FORWARD_CHAR_MOTIONS,
   isObjectPrefix,
+  lineAt,
   OPPOSITE_CHAR_MOTION,
   searchStart,
   textObject,
@@ -354,7 +355,10 @@ function takeMarkKey(
     return bare;
   }
   const at = markPos(bare, found);
-  const line = firstNonBlank(bare, at.row);
+  // A line jump reaches the first non-blank of the whole line, wherever on it
+  // the mark was set; a soft wrap makes that line several rows.
+  const start = lineAt(bare.lines, bare.breaks, at.row).start;
+  const line = firstNonBlank(bare, start);
   // `` g` `` and `g'` land where `` ` `` and `'` do but leave the jump list
   // alone, as vim's `:keepjumps`.
   switch (waiting) {

@@ -80,6 +80,7 @@ import {
   paragraphForward,
   sentenceBackward,
   sentenceForward,
+  textObject,
   uriAt,
   wordAt,
   wordBackward,
@@ -6146,6 +6147,9 @@ describe("vim-surf", () => {
     /** The text a run of actions copied. */
     const copied = (state, ...actions) => ran(state, ...actions).effect?.text;
 
+    /** Send the character that answers a waiting mark key; characters are not bound. */
+    const mark = (state, char) => hit(state, char, keymap).state;
+
     const PROSE = [
       "The quick brown fox",
       "jumps over the lazy dog",
@@ -6192,10 +6196,10 @@ describe("vim-surf", () => {
         { row: 3, col: 5 },
         "the column carries over to the next line",
       );
-      assert.equal(
-        ran(inside, "up").state.cursor.row,
-        0,
-        "up goes back to the line before, which here is the line itself",
+      assert.deepEqual(
+        ran(inside, "up").state.cursor,
+        { row: 1, col: 5 },
+        "up on the first line stays where it is",
       );
       const next = {
         ...reader(PROSE, PROSE_BREAKS, { row: 3, col: 8 }),
@@ -6226,6 +6230,25 @@ describe("vim-surf", () => {
     const IDENT = ["Call supercalifragilistic", "expialidocious now"];
     const IDENT_BREAKS = ["", " "];
 
+    test("a counted word object carries on across a wrap", () => {
+      const lines = ["one two", "three four"];
+      const three = {
+        start: { row: 0, col: 0 },
+        end: { row: 1, col: 5 },
+        linewise: false,
+      };
+      assert.deepEqual(
+        textObject(lines, [" "], { row: 0, col: 0 }, "a", "w", 3),
+        three,
+        "the count carries on over a wrap",
+      );
+      assert.deepEqual(
+        textObject(lines, [], { row: 0, col: 0 }, "a", "w", 3),
+        three,
+        "and over a line break",
+      );
+    });
+
     test("a word the renderer split is still one word", () => {
       const inside = reader(IDENT, IDENT_BREAKS, { row: 0, col: 5 });
       assert.deepEqual(
@@ -6254,6 +6277,76 @@ describe("vim-surf", () => {
         row: 1,
         col: 1,
       });
+    });
+
+    test("left and right move through a wrap and stop at a line break", () => {
+      const lines = ["abcdef", "ghij", "kl"];
+      const breaks = ["", "\n", "\n"];
+      assert.deepEqual(
+        ran(reader(lines, breaks, { row: 0, col: 5 }), "right").state.cursor,
+        { row: 1, col: 0 },
+        "a wrap inside the word carries on to the row after",
+      );
+      assert.deepEqual(
+        ran(reader(lines, breaks, { row: 1, col: 0 }), "left").state.cursor,
+        { row: 0, col: 5 },
+      );
+      assert.deepEqual(
+        ran(reader(lines, breaks, { row: 1, col: 3 }), "right").state.cursor,
+        { row: 1, col: 3 },
+        "a line break ends the motion",
+      );
+      assert.deepEqual(
+        ran(reader(lines, breaks, { row: 2, col: 0 }), "left").state.cursor,
+        { row: 2, col: 0 },
+      );
+    });
+
+    test("a motion past the end of the buffer does not move", () => {
+      const last = reader(PROSE, PROSE_BREAKS, { row: 3, col: 2 });
+      assert.deepEqual(ran(last, "down").state.cursor, { row: 3, col: 2 });
+      assert.deepEqual(ran(last, "displayDown").state.cursor, {
+        row: 3,
+        col: 2,
+      });
+      const first = reader(PROSE, PROSE_BREAKS, { row: 0, col: 2 });
+      assert.deepEqual(ran(first, "up").state.cursor, { row: 0, col: 2 });
+      assert.deepEqual(ran(first, "displayUp").state.cursor, {
+        row: 0,
+        col: 2,
+      });
+    });
+
+    test("a line mark lands on the first non-blank of the whole line", () => {
+      const lines = ["    an indented line", "that wrapped"];
+      const marked = mark(
+        ran(reader(lines, [" "], { row: 1, col: 3 }), "setMark").state,
+        "a",
+      );
+      assert.deepEqual(mark(ran(marked, "jumpMarkLine").state, "a").cursor, {
+        row: 0,
+        col: 4,
+      });
+    });
+
+    test("a sentence runs over a wrap inside a word", () => {
+      const lines = ["Visit https://example.", "com/a/path today. Done."];
+      assert.deepEqual(
+        ran(reader(lines, ["", " ", "\n"]), "sentenceNext").state.cursor,
+        { row: 1, col: 18 },
+        "the next sentence starts after the period that ends this one",
+      );
+    });
+
+    test("a word search in a line selection takes the whole line", () => {
+      const state = ran(
+        reader(PROSE, PROSE_BREAKS, { row: 1, col: 5 }),
+        "selectLine",
+      ).state;
+      assert.equal(
+        ran(state, "searchWordForward").state.searchQuery,
+        "The quick brown fox jumps over the lazy dog and keeps running.",
+      );
     });
 
     test("a URI or a path the renderer split opens whole", () => {
