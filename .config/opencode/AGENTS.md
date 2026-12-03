@@ -5,13 +5,17 @@
 
 ## Coding
 
-- Read sibling files first and match existing shapes, naming, and doc
-  patterns. If the established shape is wrong, fix it everywhere instead of
+- Read sibling files first and match existing approach, naming, and doc
+  patterns. If the established approach is wrong, fix it everywhere instead of
   adding a competing style.
-- Clarity over cleverness: minimal nesting and indentation. Keep any
-  unavoidable hack narrow, commented with why it exists and when it can go.
-- No speculative abstraction: no layers or flexibility for a single call
-  site or callers that do not exist yet.
+- Solve the general class, not the single instance: express rules and logic by
+  structure rather than hardcoded names, and extend or unify an existing rule
+  instead of bolting on a special case. Keep generality simple -- do not add
+  unused parameters, config knobs, or abstraction layers for hypothetical
+  callers.
+- Clarity over cleverness: minimal nesting and indentation. Avoid hacks and
+  special cases; if one is unavoidable, comment why it exists and when it can
+  go.
 - Delete dead code, unused parameters, debug prints, commented-out blocks.
 - Prefer early returns; no `else` after a branch that unconditionally
   returns; prefer a map/table or `switch` over repeated `if`-`else` chains.
@@ -20,8 +24,8 @@
 - Let unexpected errors crash: no defensive `try`-`catch`, fallbacks, or
   recovery for states that should not occur.
 - No redundant checks: if a library or upstream code already guarantees a
-  property (existence, types, size, content, etc.), you must not not re-assert
-  it. Extra guards cost readability, not safety.
+  property (existence, types, size, content, etc.), you must not re-assert it.
+  Extra guards cost readability, not safety.
 - Doc-comment non-trivial functions, methods, types, and interfaces: purpose
   and contract, `@param`/`@returns` when the signature is not self-explanatory.
 - Name constants that carry domain meaning; no magic numbers, but no trivial
