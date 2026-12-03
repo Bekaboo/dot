@@ -5620,7 +5620,7 @@ describe("vim-surf", () => {
       ]);
     });
 
-    test("a Visual put replaces the selection and tells p from P", async () => {
+    test("a Visual put replaces the selection and distinguishes the two puts", async () => {
       const setup = () => {
         const at = open({ clipboard: undefined });
         at.type("alpha beta");
@@ -5783,7 +5783,7 @@ describe("vim-surf", () => {
       assert.deepEqual(at.cursor(), { line: 0, col: 0 }, "it wraps");
     });
 
-    test("escape enters the reader from NORMAL, not from INSERT", () => {
+    test("the prompt leaves NORMAL for the reader, never INSERT", () => {
       const at = open();
       at.type("alpha");
       at.leave();
