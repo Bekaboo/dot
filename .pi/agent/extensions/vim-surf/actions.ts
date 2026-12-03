@@ -381,6 +381,10 @@ export function runAction(
       return viewportTop(state, Math.floor(state.height / 2));
     case "bottomLine":
       return viewportTop(state, state.height - 1);
+    case "screenTop":
+    case "screenMiddle":
+    case "screenBottom":
+      return move(state, screenRow(state, SCREEN_EDGES[action], times));
     case "userMessageNext":
       return jumped(state, messageStart(state, true));
     case "userMessagePrev":
@@ -587,6 +591,46 @@ function viewportTop(state: State, offset: number): State {
     state.cursor.row - keep,
   );
   return clampTop({ ...state, top });
+}
+
+/** The viewport edge a screen motion aims for. */
+export type ScreenEdge = "top" | "middle" | "bottom";
+
+/** The screen motions: vim's `H`, `M` and `L`. */
+export type ScreenAction = "screenTop" | "screenMiddle" | "screenBottom";
+
+export const SCREEN_EDGES: Record<ScreenAction, ScreenEdge> = {
+  screenTop: "top",
+  screenMiddle: "middle",
+  screenBottom: "bottom",
+};
+
+export const isScreenAction = (action: Action): action is ScreenAction =>
+  action in SCREEN_EDGES;
+
+/**
+ * Where `H`, `M` and `L` put the cursor: the viewport's first, middle or last
+ * row, `scrolloff` aside, on the row's first non-blank. `count` steps further
+ * in from its edge for `H` and `L`; `M` ignores it, as vim's does.
+ *
+ * A margin gives way only where the buffer does -- nothing keeps the cursor
+ * from the first row with the buffer's top in view, nor from the last with its
+ * end in view -- which is what vim's `cursor_correct()` does.
+ */
+export function screenRow(state: State, edge: ScreenEdge, count = 1): Pos {
+  const keep = scrollMargin(state);
+  const top = state.top;
+  const last = lastRow(state);
+  const bottom = Math.min(top + state.height - 1, last);
+  const first = top + (top === 0 ? 0 : keep);
+  const band = bottom - (bottom === last ? 0 : keep);
+  const base =
+    edge === "top"
+      ? top + count - 1
+      : edge === "middle"
+        ? top + Math.floor((bottom - top) / 2)
+        : bottom - (count - 1);
+  return firstNonBlank(state, clamp(base, first, band));
 }
 
 interface OpenDeps {

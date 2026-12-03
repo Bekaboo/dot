@@ -142,6 +142,12 @@ const hyperlink = (url, text) => `\x1b]8;;${url}\x07${text}\x1b]8;;\x07`;
 
 const keymap = compileKeys();
 
+/**
+ * The key tokens of `action`'s first default binding, so a behavior test names
+ * actions while the bindings stay free to change.
+ */
+const tokensOf = (action) => parseKeySpec(DEFAULT_KEYS[action][0]);
+
 /** pi-tui key decoding, as the extension's entry wires it. */
 const KEY_OPTIONS = { parseKey, decodePrintable: decodeKittyPrintable };
 
@@ -1304,7 +1310,7 @@ describe("vim-surf", () => {
     });
 
     test("digits repeat the next motion and are used up by it", () => {
-      const keys = compileKeys({ down: ["J"], right: ["L"] });
+      const keys = compileKeys({ down: ["J"], right: ["R"] });
       const start = createState(numbered(30), { height: 30, follow: false });
       assert.equal(press(keys, start, "5", "J").cursor.row, 5);
       assert.equal(press(keys, start, "1", "0", "J").cursor.row, 10);
@@ -1313,7 +1319,7 @@ describe("vim-surf", () => {
         29,
         "a count clamps at the end",
       );
-      assert.equal(press(keys, start, "3", "L").cursor.col, 3);
+      assert.equal(press(keys, start, "3", "R").cursor.col, 3);
       assert.equal(
         press(keys, start, "5", "J").count,
         null,
@@ -1413,7 +1419,7 @@ describe("vim-surf", () => {
       const keys = compileKeys({
         putBefore: [],
         topLine: ["P"],
-        centerLine: ["M"],
+        centerLine: ["C"],
         bottomLine: ["X"],
       });
       const start = runAll(
@@ -1423,10 +1429,57 @@ describe("vim-surf", () => {
       );
       assert.equal(start.cursor.row, 8);
       assert.equal(press(keys, start, "P").top, 8);
-      assert.equal(press(keys, start, "M").top, 3);
+      assert.equal(press(keys, start, "C").top, 3);
       assert.equal(press(keys, start, "X").top, 0, "a row near the top clamps");
       const later = runAll(start, "fileEnd");
       assert.equal(press(keys, later, "X").top, later.cursor.row - 9);
+    });
+
+    test("screenTop, screenMiddle and screenBottom keep scrolloff, a count stepping in", () => {
+      const start = createState(numbered(40), {
+        height: 10,
+        scrolloff: 2,
+        follow: false,
+      });
+      // Land on the last row of the window, step in one, then back up two: the
+      // cursor sits mid-window with four rows above and below it.
+      const low = runAll(start, "fileEnd", 26);
+      const mid = runAll(runAll(low, "down", 3), "up", 2);
+      assert.deepEqual(
+        [mid.cursor.row, mid.top],
+        [26, 21],
+        "the fixture starts mid-window",
+      );
+      assert.deepEqual(
+        [
+          runAll(mid, "screenTop").cursor.row,
+          runAll(mid, "screenMiddle").cursor.row,
+          runAll(mid, "screenBottom").cursor.row,
+        ],
+        [23, 25, 28],
+        "scrolloff keeps the cursor two rows clear of the window's edges",
+      );
+      assert.deepEqual(
+        [
+          runAll(mid, "screenTop", 4).cursor.row,
+          runAll(mid, "screenBottom", 4).cursor.row,
+          runAll(mid, "screenMiddle", 4).cursor.row,
+        ],
+        [24, 27, 25],
+        "a count steps in from the edge, and M ignores it",
+      );
+      const top = runAll(mid, "fileStart");
+      assert.equal(
+        runAll(top, "screenTop").cursor.row,
+        0,
+        "nothing keeps the cursor from the buffer's first row",
+      );
+      const end = runAll(mid, "fileEnd");
+      assert.equal(
+        runAll(end, "screenBottom").cursor.row,
+        end.cursor.row,
+        "nothing keeps the cursor from the buffer's last row",
+      );
     });
 
     test("the wheel scrolls without moving a visible cursor, and follows at the end", () => {
@@ -3188,6 +3241,29 @@ describe("vim-surf", () => {
         copied(["a", "b", "c"], { row: 0, col: 0 }, "y", "2", "y"),
         "a\nb\n",
       );
+    });
+
+    test("screenTop, screenMiddle and screenBottom copy whole rows from the viewport, a count stepping in", () => {
+      const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
+      // Cursor mid-window: four rows above it and below it.
+      const state = {
+        ...reader(buffer, { row: 26, col: 0 }, { scrolloff: 2 }),
+        top: 21,
+      };
+      const yanked = (action, count) => {
+        const run = pressState(
+          state,
+          ...tokensOf("yank"),
+          ...(count === undefined ? [] : [String(count)]),
+          ...tokensOf(action),
+        );
+        assert.equal(run.effect?.type, "copy");
+        return run.effect.text;
+      };
+      assert.equal(yanked("screenTop"), "row 23\nrow 24\nrow 25\nrow 26\n");
+      assert.equal(yanked("screenMiddle"), "row 25\nrow 26\n");
+      assert.equal(yanked("screenBottom"), "row 26\nrow 27\nrow 28\n");
+      assert.equal(yanked("screenTop", 4), "row 24\nrow 25\nrow 26\n");
     });
 
     test("textObject takes the word and the WORD, inside and around", () => {

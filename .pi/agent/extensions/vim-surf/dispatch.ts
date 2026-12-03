@@ -7,10 +7,13 @@
  */
 
 import {
+  isScreenAction,
   motionTarget,
   percentRow,
   runAction,
   runCharSearch,
+  SCREEN_EDGES,
+  screenRow,
 } from "./actions.ts";
 import type { Action, Keymap } from "./config.ts";
 import { resolveKeys, typedChar } from "./config.ts";
@@ -258,6 +261,12 @@ function handleOperatorKey(
   // The percent jump is absolute, so a repeated motion would not scale it.
   if (action === "percentJump") {
     return copyRows(moved, effects, state.cursor.row, percentRow(moved, times));
+  }
+  // The screen motions measure from the viewport, so a count steps in from
+  // their edge rather than repeating the motion; they copy whole rows.
+  if (isScreenAction(action)) {
+    const pos = screenRow(moved, SCREEN_EDGES[action], times);
+    return copyRows(moved, effects, state.cursor.row, pos.row);
   }
   if (!MOTIONS.has(action)) return clearOperator(moved);
   const target = motionTarget(moved, action, times);

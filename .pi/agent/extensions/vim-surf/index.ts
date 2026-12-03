@@ -21,6 +21,8 @@
  *   - `w`, `b`, `e`, the WORDS `W`, `B`, `E`, and `ge`/`gE` back
  *   - `0` and `$` within one, `gg`/`G` to the ends of the buffer or, given a
  *     count, to that line, `{`/`}` between paragraphs
+ *   - `H`, `M` and `L` to the top, middle and bottom of the view, `scrolloff`
+ *     aside; a count steps in from that edge
  *   - `f`/`F`/`t`/`T` and then a character; `;` and `,` repeat that search,
  *     the second one the other way
  *   - `%` to the matching bracket
