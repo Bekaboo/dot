@@ -176,6 +176,11 @@ class PromptSession {
     }>;
     readonly original: readonly string[];
   } | null = null;
+  /** Where INSERT last stopped, which `gi` returns to. */
+  private lastInsertPos: Pos | null = null;
+  /** The cells a change was made at, oldest first, and the one last reached. */
+  private changes: Pos[] = [];
+  private changeIndex = -1;
 
   constructor(
     editor: EditorLike,
@@ -197,6 +202,8 @@ class PromptSession {
       redo: () => this.redo(),
       repeat: (_state, count) => this.replay(count),
       insertBlock: (state, left) => this.beginBlockInsert(state, left),
+      lastInsert: () => this.lastInsertPos,
+      changeJump: (state, step, count) => this.changeJump(state, step, count),
     };
     this.runner = promptRunner(hooks);
   }
@@ -288,6 +295,10 @@ class PromptSession {
       ? applyBlockInsert(state, this.blockInsert)
       : state;
     this.blockInsert = null;
+    if (!this.replaying) {
+      this.lastInsertPos = finished.cursor;
+      this.recordChange(finished.cursor);
+    }
     const line = finished.lines[finished.cursor.row] ?? "";
     const col = finished.cursor.col > 0 ? finished.cursor.col - 1 : 0;
     this.state = move(finished, {
@@ -422,6 +433,7 @@ class PromptSession {
     if (this.editor.getText() !== before) {
       this.lastChange = this.pendingRecord;
       this.pendingRecord = [];
+      this.recordChange(this.state.cursor);
       return;
     }
     const state = this.state;
@@ -625,6 +637,48 @@ class PromptSession {
     return Math.max(1, Math.floor(rows * 0.3));
   }
 
+  /** Keep the cell a change was made at, dropping any newer ones. */
+  private recordChange(at: Pos): void {
+    if (this.replaying) return;
+    const current = this.changes[this.changeIndex];
+    if (
+      current !== undefined &&
+      current.row === at.row &&
+      current.col === at.col
+    ) {
+      return;
+    }
+    this.changes.splice(this.changeIndex + 1);
+    this.changes.push(at);
+    if (this.changes.length > 100) this.changes.shift();
+    this.changeIndex = this.changes.length - 1;
+  }
+
+  /** `g;` and `g,`: step the change list older or newer, `count` times. */
+  private changeJump(state: State, step: 1 | -1, count: number): State {
+    if (this.changes.length === 0) {
+      this.options.notify("Change list is empty", "warning");
+      return state;
+    }
+    let index = this.changeIndex;
+    for (let done = 0; done < count; done++) {
+      const next = index + step;
+      if (next < 0 || next >= this.changes.length) {
+        this.options.notify(
+          step < 0 ? "At start of change list" : "At end of change list",
+          "warning",
+        );
+        break;
+      }
+      index = next;
+    }
+    this.changeIndex = index;
+    const at = this.changes[index];
+    const row = clamp(at.row, 0, lastRow(state));
+    const col = clampCol(state, row, at.col);
+    return move(state, { row, col });
+  }
+
   /** Take back the last change, keeping it for redo. */
   private undo(): State {
     this.redoStack.push({
@@ -705,6 +759,7 @@ class PromptSession {
     }
     this.state = next;
     this.writeState(next);
+    if (!this.replaying) this.recordChange(next.cursor);
   }
 
   /** A paste from the transcript lands where this prompt's cursor stands. */
@@ -763,6 +818,10 @@ interface PromptHooks {
   repeat(state: State, count: number): State;
   /** Start a Visual-block insert, left of the block or right of it. */
   insertBlock(state: State, left: boolean): State;
+  /** Where INSERT last stopped, or null before the first one. */
+  lastInsert(): Pos | null;
+  /** Go `count` entries older or newer in the change list. */
+  changeJump(state: State, step: 1 | -1, count: number): State;
 }
 
 /** Put the range on the prompt's register, as a delete or change does. */
@@ -842,6 +901,18 @@ function runEdit(
       return state.mode === "visual-block"
         ? hooks.insertBlock(state, true)
         : insertAt(state, firstNonBlank(state, state.cursor.row), "insert");
+    case "insertLineBeginning":
+      return insertAt(state, { row: state.cursor.row, col: 0 }, "insert");
+    case "insertLast": {
+      const last = hooks.lastInsert();
+      if (last === null) return insertAt(state, state.cursor, "insert");
+      const row = clamp(last.row, 0, lastRow(state));
+      return insertAt(
+        state,
+        { row, col: clamp(last.col, 0, lineLength(state, row)) },
+        "insert",
+      );
+    }
     case "insertLineEnd":
       return state.mode === "visual-block"
         ? hooks.insertBlock(state, false)
@@ -936,6 +1007,10 @@ function runEdit(
       return hooks.redo();
     case "repeatChange":
       return hooks.repeat(state, Math.max(1, count));
+    case "changeOlder":
+      return hooks.changeJump(state, -1, Math.max(1, count));
+    case "changeNewer":
+      return hooks.changeJump(state, 1, Math.max(1, count));
     case "cancel":
       return isVisual(state)
         ? leaveVisual(state)

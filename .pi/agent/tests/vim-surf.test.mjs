@@ -5770,6 +5770,50 @@ describe("vim-surf", () => {
       assert.equal(at.text(), "X X three");
     });
 
+    test("the change list walks back and forward between edits", () => {
+      const at = open();
+      at.type("one two three");
+      at.leave();
+      at.press("fileStart");
+      at.press("delete");
+      at.press("wordNext");
+      assert.equal(at.text(), "two three");
+      at.press("wordNext");
+      at.press("delete");
+      at.press("wordNext");
+      assert.equal(at.text(), "two ");
+      at.press("changeOlder");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+      at.press("changeNewer");
+      assert.deepEqual(at.cursor(), { line: 0, col: 3 });
+    });
+
+    test("INSERT remembers where it stopped for the next insert", () => {
+      const at = open();
+      at.type("alpha beta");
+      at.leave();
+      at.press("fileStart");
+      at.press("wordNext");
+      at.press("insertBefore");
+      at.type("X");
+      at.leave();
+      at.press("fileStart");
+      at.press("insertLast");
+      at.type("Y");
+      at.leave();
+      assert.equal(at.text(), "alpha XYbeta");
+    });
+
+    test("the line-beginning insert goes before the indent", () => {
+      const at = open();
+      at.type("  alpha");
+      at.leave();
+      at.press("insertLineBeginning");
+      at.type("X");
+      at.leave();
+      assert.equal(at.text(), "X  alpha");
+    });
+
     test("search walks the prompt", () => {
       const at = open();
       at.type("one two one");

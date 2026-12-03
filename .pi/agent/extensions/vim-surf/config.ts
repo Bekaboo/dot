@@ -128,6 +128,8 @@ export const EDIT_KEYS = {
   insertBefore: ["i"],
   insertAfter: ["a"],
   insertLineStart: ["I"],
+  insertLineBeginning: ["gI"],
+  insertLast: ["gi"],
   insertLineEnd: ["A"],
   openBelow: ["o"],
   openAbove: ["O"],
@@ -152,6 +154,8 @@ export const EDIT_KEYS = {
   undo: ["u"],
   redo: ["ctrl+r"],
   repeatChange: ["."],
+  changeOlder: ["g;"],
+  changeNewer: ["g,"],
 } as const satisfies Record<string, readonly string[]>;
 
 /**
