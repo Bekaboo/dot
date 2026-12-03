@@ -124,9 +124,6 @@ const OVERLAY: Record<string, unknown> = {
   anchor: "top-left",
 };
 
-const readIfExists = (path: string): string | undefined =>
-  existsSync(path) ? readFileSync(path, "utf8") : undefined;
-
 /** The reader across sessions: Pi's API, the settings, and the session to reopen on. */
 class Surf {
   private readonly pi: ExtensionAPI;
@@ -377,7 +374,12 @@ class Surf {
  * @param pi - Extension API used to register the shortcut and the command.
  */
 export default function vimSurf(pi: ExtensionAPI): void {
-  const surf = new Surf(pi, loadConfig(getAgentDir(), readIfExists));
+  const surf = new Surf(
+    pi,
+    loadConfig(getAgentDir(), (path) =>
+      existsSync(path) ? readFileSync(path, "utf8") : undefined,
+    ),
+  );
 
   pi.on("session_start", (_event, ctx) => surf.remember(ctx));
   pi.on("session_tree", (_event, ctx) => surf.followBranch(ctx));
