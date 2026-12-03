@@ -229,6 +229,16 @@ export function counted(
   return undefined;
 }
 
+/**
+ * Run one action against the reader state.
+ *
+ * @param state - Current reader state.
+ * @param action - Action to run, as the keymap names it.
+ * @param count - Digits typed before the key; undefined when none.
+ * @param styled - The chat's own rendering per transcript row, which the
+ * `openUri` action reads a link's target from; empty when it is unknown.
+ * @returns The next state and the side effect expected, if any.
+ */
 export function runAction(
   state: State,
   action: Action,
@@ -467,6 +477,10 @@ function repeatCharSearch(
     : { state: move(run.state, run.hit.pos) };
 }
 
+/**
+ * Row `count` percent into the transcript, by vim's `{count}%` formula
+ * `(count * rows + 99) / 100`, in whole rows and clipped to the buffer.
+ */
 export function percentRow(state: Pick<State, "lines">, count: number): number {
   const rows = state.lines.length;
   const line = Math.floor((count * rows + 99) / 100);

@@ -379,8 +379,6 @@ interface ChatScroll {
   scrollTo(top: number, options?: { disableFollow?: boolean }): void;
 }
 
-/** What a fold key asks for. */
-
 /** What one chat block folds: a tool output's body, or thinking. */
 type FoldKind = "block" | "thinking";
 
@@ -606,13 +604,6 @@ interface OverlayMount {
   /** Where to open, when `/marks` chose a mark; undefined opens where the reader left. */
   readonly startMark?: string;
 }
-
-/**
- * Start a reader on `lines`.
- *
- * @param lines - Transcript rows.
- * @param options - Buffer metadata, viewport height and whether to open following.
- */
 
 /**
  * The rows on screen with their cursor, selection and match columns.
@@ -888,17 +879,6 @@ function repeatOperatorCharSearch(
     : copyTo(run.state, run.hit.pos, forward, forward);
 }
 
-/**
- * The characters between two positions. An inclusive motion keeps both ends; an
- * exclusive one keeps the start and drops the far end, as vim does both ways. A
- * forward exclusive motion that cannot move still keeps the cursor's character,
- * which is how vim's `yl` behaves at the end of a row.
- */
-/**
- * Open the search prompt, remembering the mode to return to, the direction,
- * the rows it may match in, and the search it is about to replace.
- */
-
 /** Whether `token` is a digit of a count: `0` only extends one already typed. */
 function isCountDigit(token: string, count: number | null): boolean {
   if (!/^[0-9]$/.test(token)) return false;
@@ -910,17 +890,6 @@ function extendCount(count: number | null, digit: string): number {
 }
 
 /**
- * Run one action against the reader state.
- *
- * @param state - Current reader state.
- * @param action - Action to run, as the keymap names it.
- * @param count - Digits typed before the key; undefined when none.
- * @param styled - The chat's own rendering per transcript row, which the
- * `openUri` action reads a link's target from; empty when it is unknown.
- * @returns The next state and the side effect expected, if any.
- */
-
-/**
  * The action a key runs, given the count typed before it: `%` doubles as the
  * percent jump, and the two are separate actions here.
  *
@@ -930,18 +899,6 @@ function extendCount(count: number | null, digit: string): number {
 function countedAction(action: Action, counted: boolean): Action {
   return counted && action === "matchBracket" ? "percentJump" : action;
 }
-
-/**
- * Row `count` percent into the transcript, by vim's `{count}%` formula
- * `(count * rows + 99) / 100`, in whole rows and clipped to the buffer.
- */
-
-/**
- * Mouse wheel and `ctrl+e`/`ctrl+y`: scroll the viewport by `delta` rows
- * (negative scrolls up). The cursor stays where it is while `scrolloff` rows
- * remain around it and moves to the nearest row that keeps them otherwise;
- * scrolling past the last row follows live output again.
- */
 
 /**
  * The key after `i` or `a` in a selection: the object it names becomes the

@@ -250,6 +250,7 @@ interface CreateOptions {
   record?: ReaderRecord;
 }
 
+/** What a fold key asks for. */
 export type FoldMode = "open" | "toggle" | "close";
 
 export const FOLD_MODES: Record<
@@ -272,6 +273,12 @@ export const FOLD_ALL_MODES: Record<
   closeAllFolds: "close",
 };
 
+/**
+ * Start a reader on `lines`.
+ *
+ * @param lines - Transcript rows.
+ * @param options - Buffer metadata, viewport height and whether to open following.
+ */
 export function createState(
   lines: readonly string[],
   options: CreateOptions = {},
@@ -460,6 +467,12 @@ export function marksOf(
   return marks;
 }
 
+/**
+ * Mouse wheel and `ctrl+e`/`ctrl+y`: scroll the viewport by `delta` rows
+ * (negative scrolls up). The cursor stays where it is while `scrolloff` rows
+ * remain around it and moves to the nearest row that keeps them otherwise;
+ * scrolling past the last row follows live output again.
+ */
 export function scrollBy(state: State, delta: number): State {
   if (delta === 0) return state;
   const top = clamp(state.top + Math.trunc(delta), 0, maxTop(state));

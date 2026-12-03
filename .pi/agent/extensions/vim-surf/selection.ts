@@ -39,6 +39,12 @@ export const SELECT_MODES: Record<
   selectBlock: "visual-block",
 };
 
+/**
+ * The characters between two positions. An inclusive motion keeps both ends; an
+ * exclusive one keeps the start and drops the far end, as vim does both ways. A
+ * forward exclusive motion that cannot move still keeps the cursor's character,
+ * which is how vim's `yl` behaves at the end of a row.
+ */
 function charRange(
   lines: readonly string[],
   from: Pos,

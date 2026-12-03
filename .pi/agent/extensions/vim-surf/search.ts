@@ -196,6 +196,10 @@ function searchFrom(
   return null;
 }
 
+/**
+ * Open the search prompt, remembering the mode to return to, the direction,
+ * the rows it may match in, and the search it is about to replace.
+ */
 export function openSearch(
   state: State,
   forward: boolean,
