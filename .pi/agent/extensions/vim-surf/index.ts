@@ -18,10 +18,11 @@
  *   - `i` returns and keeps typing (INSERT)
  *   - `esc` or `ctrl+c` closes or leaves a selection
  * - Move:
+ *   - `j`/`k` by a line of the message, `gj`/`gk` by a row of the screen
  *   - `w`, `b`, `e`, the WORDS `W`, `B`, `E`, and `ge`/`gE` back
- *   - `0` and `$` within one line, `gg`/`G` to the ends of the buffer or, given a
- *     count, to that line, `{`/`}` between paragraphs, `(`/`)` between
- *     sentences
+ *   - `0` and `$` within one line, `g0` and `g$` within one row; `gg`/`G` to
+ *     the ends of the buffer or, given a count, to that line, `{`/`}` between
+ *     paragraphs, `(`/`)` between sentences
  *   - `H`, `M` and `L` to the top, middle and bottom of the view, `scrolloff`
  *     aside; a count steps in from that edge
  *   - `f`/`F`/`t`/`T` and then a character; `;` and `,` repeat that search,

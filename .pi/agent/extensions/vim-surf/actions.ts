@@ -195,6 +195,8 @@ function counted(
   switch (action) {
     case "down":
     case "up":
+    case "displayDown":
+    case "displayUp":
     case "left":
     case "right":
     case "wordNext":
@@ -207,6 +209,8 @@ function counted(
     case "bigWordEndBack":
     case "lineStart":
     case "lineEnd":
+    case "displayLineStart":
+    case "displayLineEnd":
       return repeatMotion(state, action, count);
     case "paragraphNext":
     case "paragraphPrev":
@@ -561,6 +565,14 @@ function motion(
         col: lastCluster(lines[here.end] ?? ""),
         want: MAX_COL,
       };
+    case "displayDown":
+      return vertical(row + 1);
+    case "displayUp":
+      return vertical(row - 1);
+    case "displayLineStart":
+      return { row, col: 0 };
+    case "displayLineEnd":
+      return { row, col: lastCluster(line), want: MAX_COL };
     case "wordNext":
       return wordForward(lines, state.cursor, classAt, state.breaks);
     case "wordPrev":

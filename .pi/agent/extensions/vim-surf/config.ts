@@ -31,6 +31,8 @@ export const DEFAULT_SCROLLOFF = 0;
 export const DEFAULT_KEYS = {
   down: ["j", "down"],
   up: ["k", "up"],
+  displayDown: ["gj"],
+  displayUp: ["gk"],
   left: ["h", "left"],
   right: ["l", "right"],
   wordNext: ["w"],
@@ -49,6 +51,8 @@ export const DEFAULT_KEYS = {
   charPrevRepeat: [","],
   lineStart: ["0", "home"],
   lineEnd: ["$", "end"],
+  displayLineStart: ["g0"],
+  displayLineEnd: ["g$"],
   fileStart: ["gg"],
   fileEnd: ["G"],
   screenTop: ["H"],

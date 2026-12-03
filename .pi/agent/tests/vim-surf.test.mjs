@@ -703,7 +703,7 @@ describe("vim-surf", () => {
 
     test("a false start drops the held keys and the new key starts over", () => {
       assert.deepEqual(resolveKeys(keymap, ["g"], "j"), {
-        action: "down",
+        action: "displayDown",
         pending: [],
       });
       assert.deepEqual(resolveKeys(keymap, ["g"], "Q"), { pending: [] });
@@ -6320,6 +6320,47 @@ describe("vim-surf", () => {
           IDENT_BREAKS,
         ).count,
         1,
+      );
+    });
+
+    test("a display motion moves a row where a line motion moves a line", () => {
+      const inside = reader(PROSE, PROSE_BREAKS, { row: 1, col: 5 });
+      assert.deepEqual(ran(inside, "displayDown").state.cursor, {
+        row: 2,
+        col: 5,
+      });
+      assert.deepEqual(ran(inside, "down").state.cursor, { row: 3, col: 5 });
+      assert.deepEqual(run(inside, "displayDown", 2).state.cursor, {
+        row: 3,
+        col: 5,
+      });
+      assert.deepEqual(ran(inside, "displayUp").state.cursor, {
+        row: 0,
+        col: 5,
+      });
+    });
+
+    test("a display line start and end stay on their own row", () => {
+      const inside = reader(PROSE, PROSE_BREAKS, { row: 1, col: 5 });
+      assert.deepEqual(ran(inside, "displayLineStart").state.cursor, {
+        row: 1,
+        col: 0,
+      });
+      assert.deepEqual(ran(inside, "displayLineEnd").state.cursor, {
+        row: 1,
+        col: PROSE[1].length - 1,
+      });
+    });
+
+    test("a linewise selection over rows takes the whole lines they belong to", () => {
+      assert.equal(
+        copied(
+          reader(PROSE, PROSE_BREAKS, { row: 3, col: 0 }),
+          "selectLine",
+          "displayUp",
+          "yank",
+        ),
+        "The quick brown fox jumps over the lazy dog and keeps running.\nA second line.\n",
       );
     });
 
