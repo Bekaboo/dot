@@ -8,10 +8,6 @@
  *
  * Esc in the prompt's vim NORMAL mode enters the reader too (`vimSurf.fromPrompt`);
  * overlays keep their own Esc, because the prompt editor never sees their keys.
- * The prompt runs the same motions, objects, search and marks in NORMAL, plus
- * the editing keys: insert commands, `d`/`c`/`y`, `x`, `s`, `r`, `~`, `D`, `J`,
- * indent, case and reflow operators, `p`/`P`, undo, redo and repeat. INSERT is
- * Pi's own editor, so every key it has keeps working there.
  *
  * Default keys, all replaceable in `vimSurf.keys`, count are supported, e.g.
  * `5j`, `3gg`, `2ctrl+d`, `5yy`:
@@ -34,6 +30,14 @@
  *   - `%` to the matching bracket
  *   - `[count]%` that far down the transcript, the `percentJump` action
  *   - `[[`/`]]` to go to the previous/next user message
+ * - Edit (the prompt's NORMAL mode; INSERT is Pi's own editor):
+ *   - `i`/`a`/`I`/`A` insert, `o`/`O` open a line, `R` overtypes
+ *   - `d`/`c` with motions and text objects, `dd`/`cc` whole lines
+ *   - `x`/`X`, `s`/`S`, `r<char>`, `~`, `D`/`C`, `J`, `>>`/`<<`
+ *   - `gu`/`gU` case operators, `gq`/`gw` reflow
+ *   - `u`/`ctrl+r` undo and redo, `.` repeats the last change, `g;`/`g,` walk
+ *     the change list
+ *   - `gi` resumes at the last insert, `gI` inserts before the line's indent
  * - Scrolling:
  *   - `ctrl+d`/`ctrl+u` half of one, `ctrl+f`/`ctrl+b` a whole one
  *   - `ctrl+e`/`ctrl+y` a single one
