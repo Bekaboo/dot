@@ -85,6 +85,7 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import type { KeyId, TUI } from "@earendil-works/pi-tui";
+import { openTarget } from "./actions.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Config } from "./config.ts";
 import {
@@ -93,7 +94,6 @@ import {
   loadConfig,
   normalizeKey,
 } from "./config.ts";
-import { openTarget } from "./open.ts";
 import {
   enterInsert,
   installPromptEntry,
