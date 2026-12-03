@@ -22,7 +22,9 @@ import {
   codeBlockAt,
   comparePos,
   FINAL_NEWLINE,
+  HARD_BREAK,
   isBlankRow,
+  lineAt,
   MAX_COL,
   type Pos,
   prevPos,
@@ -61,13 +63,26 @@ function charRange(
   return forward ? { start: low, end: low } : null;
 }
 
-/** The text of a range of characters, with newlines between the rows it spans. */
-function rangeText(lines: readonly string[], start: Pos, end: Pos): string {
-  const rows = lines.slice(start.row, end.row + 1);
-  const first = (rows[0] ?? "").slice(start.col);
-  if (rows.length === 1) return first.slice(0, end.col - start.col + 1);
-  const last = (rows[rows.length - 1] ?? "").slice(0, end.col + 1);
-  return [first, ...rows.slice(1, -1), last].join("\n");
+/**
+ * The text between two positions, with the breaks the chat rendered it with: a
+ * wrap inside a sentence adds the space it dropped, a line of the message adds
+ * a newline.
+ */
+function rangeText(
+  lines: readonly string[],
+  breaks: readonly string[],
+  start: Pos,
+  end: Pos,
+): string {
+  let text = "";
+  for (let row = start.row; row <= end.row; row++) {
+    if (row > start.row) text += breaks[row - 1] ?? HARD_BREAK;
+    const line = lines[row] ?? "";
+    const from = row === start.row ? start.col : 0;
+    const to = row === end.row ? end.col + 1 : line.length;
+    text += line.slice(from, to);
+  }
+  return text;
 }
 
 /**
@@ -113,7 +128,6 @@ export function copyTo(
     ? nothingToYank(state, effects)
     : copyRange(state, effects, range.start, range.end);
 }
-
 /**
  * A yank: `next` is the state it leaves, and the text it copied goes to the
  * system clipboard and stays as the reader's own register, which `p` and `P`
@@ -144,12 +158,46 @@ export function copyRange(
   return yanked(
     move(clearOperator(state), start),
     effects,
-    rangeText(state.lines, start, end),
+    rangeText(state.lines, state.breaks, start, end),
     false,
   );
 }
 
-/** Copy whole rows and put the cursor on the first one. */
+/**
+ * The whole lines rows `start` through `end` belong to, with the breaks between
+ * them: a linewise text covers every row a soft wrap carries it onto.
+ */
+export function rowsText(state: State, start: number, end: number): string {
+  const low = lineAt(
+    state.lines,
+    state.breaks,
+    clamp(Math.min(start, end), 0, lastRow(state)),
+  ).start;
+  const high = lineAt(
+    state.lines,
+    state.breaks,
+    clamp(Math.max(start, end), 0, lastRow(state)),
+  ).end;
+  let text = "";
+  for (let row = low; row <= high; row++) {
+    if (row > low) text += state.breaks[row - 1] ?? HARD_BREAK;
+    text += state.lines[row] ?? "";
+  }
+  return text;
+}
+
+/** From the cursor to the end of its line, as `Y` copies it. */
+export function toLineEnd(state: State): string {
+  const line = lineAt(state.lines, state.breaks, state.cursor.row);
+  let text = (state.lines[state.cursor.row] ?? "").slice(state.cursor.col);
+  for (let row = state.cursor.row + 1; row <= line.end; row++) {
+    text += state.breaks[row - 1] ?? HARD_BREAK;
+    text += state.lines[row] ?? "";
+  }
+  return text;
+}
+
+/** Copy whole lines and put the cursor on the first one. */
 export function copyRows(
   state: State,
   effects: ActionEffects,
@@ -159,9 +207,12 @@ export function copyRows(
   const low = clamp(Math.min(start, end), 0, lastRow(state));
   const high = clamp(Math.max(start, end), 0, lastRow(state));
   return yanked(
-    move(clearOperator(state), { row: low, col: 0 }),
+    move(clearOperator(state), {
+      row: lineAt(state.lines, state.breaks, low).start,
+      col: 0,
+    }),
     effects,
-    state.lines.slice(low, high + 1).join("\n"),
+    rowsText(state, low, high),
     true,
   );
 }
@@ -179,12 +230,10 @@ export function nothingToYank(state: State, effects: ActionEffects): State {
  * @returns The block's text, or null when the block holds nothing at all.
  */
 export function blockText(state: State): string | null {
-  const code = codeBlockAt(state.lines, state.cursor.row);
+  const code = codeBlockAt(state.lines, state.cursor.row, state.breaks);
   if (code !== null) return code;
   const range = blockRange(state);
-  return range === null
-    ? null
-    : state.lines.slice(range.start, range.end + 1).join("\n");
+  return range === null ? null : rowsText(state, range.start, range.end);
 }
 
 /**
@@ -329,15 +378,16 @@ export function selectionBounds(state: State): Bounds | null {
   };
 }
 
-/** The selection's characters, joined by newlines, one run per row it covers. */
+/** The selection's characters, joined by the breaks the chat rendered, one run per row it covers. */
 function selectionText(state: State, bounds: Bounds): string {
-  return state.lines
-    .slice(bounds.start.row, bounds.end.row + 1)
-    .map((line, index) => {
-      const range = selectionOnRow(line, bounds.start.row + index, bounds);
-      return line.slice(range.start, range.end);
-    })
-    .join("\n");
+  let text = "";
+  for (let row = bounds.start.row; row <= bounds.end.row; row++) {
+    if (row > bounds.start.row) text += state.breaks[row - 1] ?? HARD_BREAK;
+    const line = state.lines[row] ?? "";
+    const range = selectionOnRow(line, row, bounds);
+    text += line.slice(range.start, range.end);
+  }
+  return text;
 }
 
 /** `y`: copy the selection, drop it and put the cursor on its first character. */
@@ -351,9 +401,11 @@ export function yankSelection(
   if (bounds === null) return done;
   const wholeLines = asLines ?? bounds.linewise;
   const text = wholeLines
-    ? state.lines.slice(bounds.start.row, bounds.end.row + 1).join("\n")
+    ? rowsText(state, bounds.start.row, bounds.end.row)
     : selectionText(state, bounds);
-  const cursor = wholeLines ? { row: bounds.start.row, col: 0 } : bounds.start;
+  const cursor = wholeLines
+    ? { row: lineAt(state.lines, state.breaks, bounds.start.row).start, col: 0 }
+    : bounds.start;
   return yanked(move(done, cursor), effects, text, wholeLines);
 }
 

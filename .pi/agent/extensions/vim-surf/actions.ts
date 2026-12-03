@@ -25,10 +25,12 @@ import {
   leaveVisual,
   nothingToYank,
   reselect,
+  rowsText,
   SELECT_MODES,
   select,
   selectedContent,
   swapEnds,
+  toLineEnd,
   yanked,
   yankSelection,
 } from "./selection.ts";
@@ -67,6 +69,9 @@ import {
   FORWARD_CHAR_MOTIONS,
   fileAt,
   isUri,
+  lineAt,
+  lineOffset,
+  linePos,
   linkAt,
   MAX_COL,
   matchingBracket,
@@ -86,14 +91,13 @@ import {
   wordForward,
 } from "./text.ts";
 
-/** The target under the cursor: the link the chat drew, else the text the row shows. */
+/** The target under the cursor: the link the chat drew, else the text of its line. */
 function uriUnder(state: State, styled: readonly string[]): string | null {
   const row = state.cursor.row;
   const linked = linkAt(styled[row] ?? "", state.pad, state.cursor.col);
-  return (
-    (linked === null ? null : targetOf(linked)) ??
-    uriAt(state.lines[row] ?? "", state.cursor.col)
-  );
+  if (linked !== null) return targetOf(linked);
+  const line = lineAt(state.lines, state.breaks, row);
+  return uriAt(line.text, lineOffset(line, state.cursor));
 }
 
 /**
@@ -109,7 +113,14 @@ export function runCharSearch(
   from: Pos,
   remembered: CharMotion = kind,
 ): { state: State; hit: CharHit | null } {
-  const hit = charMotionTarget(state.lines, from, kind, char, count);
+  const hit = charMotionTarget(
+    state.lines,
+    from,
+    kind,
+    char,
+    count,
+    state.breaks,
+  );
   return {
     state: {
       ...state,
@@ -242,7 +253,7 @@ function counted(
       return yanked(
         state,
         effects,
-        state.lines.slice(row, row + count).join("\n"),
+        rowsText(state, row, row + count - 1),
         true,
       );
     }
@@ -310,21 +321,21 @@ export function runAction(
     case "yank":
       return yankSelection(state, effects);
     case "yankLine":
-      return yanked(state, effects, state.lines[state.cursor.row] ?? "", true);
+      return yanked(
+        state,
+        effects,
+        rowsText(state, state.cursor.row, state.cursor.row),
+        true,
+      );
     case "putAfter":
     case "putBefore":
       effects.paste(state.register, action === "putAfter");
       return state;
     case "yankToEnd":
-      // `Y` copies to the end of the row, except in a selection, where vim
+      // `Y` copies to the end of the line, except in a selection, where vim
       // copies the lines it covers.
       if (state.mode !== "normal") return yankSelection(state, effects, true);
-      return yanked(
-        state,
-        effects,
-        (state.lines[state.cursor.row] ?? "").slice(state.cursor.col),
-        false,
-      );
+      return yanked(state, effects, toLineEnd(state), false);
     case "swapEnds":
       return swapEnds(state);
     case "swapSides":
@@ -361,9 +372,10 @@ export function runAction(
       return state;
     case "openFile": {
       const selection = selectedContent(state);
+      const line = lineAt(state.lines, state.breaks, state.cursor.row);
       const ref =
         selection === null
-          ? fileAt(state.lines[state.cursor.row] ?? "", state.cursor.col)
+          ? fileAt(line.text, lineOffset(line, state.cursor))
           : parseFileRef(selection);
       if (ref === null) {
         const text =
@@ -515,10 +527,22 @@ function motion(
   const lines = state.lines.length > 0 ? state.lines : [""];
   const { row, col } = state.cursor;
   const line = lines[row] ?? "";
+  const here = lineAt(lines, state.breaks, row);
   const vertical = (target: number): Pos & { want: number } => {
     const want = state.wantCol ?? col;
     const targetRow = clamp(target, 0, lines.length - 1);
     return { row: targetRow, col: clampCol(state, targetRow, want), want };
+  };
+  // A line motion aims for the wanted column on the line next to this one, so
+  // it lands on the row of that line which holds it.
+  const lineStep = (target: number): Pos & { want: number } => {
+    const want = state.wantCol ?? col;
+    if (target < 0 || target >= lines.length) {
+      return vertical(clamp(target, 0, lines.length - 1));
+    }
+    const next = lineAt(lines, state.breaks, target);
+    const at = Math.min(want, Math.max(0, next.text.length - 1));
+    return { ...linePos(lines, next, at), want };
   };
   switch (action) {
     case "left":
@@ -526,29 +550,33 @@ function motion(
     case "right":
       return { row, col: clusterStep(line, col, 1) };
     case "down":
-      return vertical(row + 1);
+      return lineStep(here.end + 1);
     case "up":
-      return vertical(row - 1);
+      return lineStep(here.start - 1);
     case "lineStart":
-      return { row, col: 0 };
+      return { row: here.start, col: 0 };
     case "lineEnd":
-      return { row, col: lastCluster(line), want: MAX_COL };
+      return {
+        row: here.end,
+        col: lastCluster(lines[here.end] ?? ""),
+        want: MAX_COL,
+      };
     case "wordNext":
-      return wordForward(lines, state.cursor);
+      return wordForward(lines, state.cursor, classAt, state.breaks);
     case "wordPrev":
-      return wordBackward(lines, state.cursor);
+      return wordBackward(lines, state.cursor, classAt, state.breaks);
     case "wordEnd":
-      return wordEnd(lines, state.cursor);
+      return wordEnd(lines, state.cursor, classAt, state.breaks);
     case "bigWordNext":
-      return wordForward(lines, state.cursor, bigClassAt);
+      return wordForward(lines, state.cursor, bigClassAt, state.breaks);
     case "bigWordPrev":
-      return wordBackward(lines, state.cursor, bigClassAt);
+      return wordBackward(lines, state.cursor, bigClassAt, state.breaks);
     case "bigWordEnd":
-      return wordEnd(lines, state.cursor, bigClassAt);
+      return wordEnd(lines, state.cursor, bigClassAt, state.breaks);
     case "wordEndBack":
-      return wordEndBackward(lines, state.cursor);
+      return wordEndBackward(lines, state.cursor, classAt, state.breaks);
     case "bigWordEndBack":
-      return wordEndBackward(lines, state.cursor, bigClassAt);
+      return wordEndBackward(lines, state.cursor, bigClassAt, state.breaks);
     case "paragraphNext":
       return paragraphForward(lines, state.cursor);
     case "paragraphPrev":
@@ -558,7 +586,7 @@ function motion(
     case "sentencePrev":
       return sentenceBackward(lines, state.cursor);
     case "matchBracket": {
-      const at = bracketAhead(lines, state.cursor);
+      const at = bracketAhead(lines, state.cursor, state.breaks);
       return at === null ? null : matchingBracket(lines, at);
     }
     case "userMessageNext":

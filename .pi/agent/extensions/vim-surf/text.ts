@@ -22,6 +22,88 @@ export interface Range {
   end: number;
 }
 
+/**
+ * What joins each row to the next in the text a block was rendered from: `\n`
+ * for a line the message itself broke, `" "` for a wrap that dropped a space,
+ * and `""` for a wrap inside one word. A row past the end of the list is a
+ * hard break, so a buffer without them reads as vim's own lines.
+ */
+export type Breaks = readonly string[];
+
+/** The break nothing joins softly: vim's own line end. */
+export const HARD_BREAK = "\n";
+
+/**
+ * One line of a block: the rows it wrapped onto, and its text with those wraps
+ * joined back into the breaks the message held.
+ */
+export interface Line {
+  /** First row of the line. */
+  readonly start: number;
+  /** Last row of the line, inclusive. */
+  readonly end: number;
+  /** The rows' text with each break between them. */
+  readonly text: string;
+  /** Offset in `text` each row starts at, by row from `start`. */
+  readonly starts: readonly number[];
+}
+
+/** Whether rows `row` and `row + 1` are two rows of one line. */
+export const softBreak = (breaks: Breaks, row: number): boolean =>
+  row < breaks.length && breaks[row] !== HARD_BREAK;
+
+/**
+ * The line `row` belongs to: the run of rows joined to it by soft breaks.
+ *
+ * @param lines - Rows of the buffer.
+ * @param breaks - What joins each row to the next.
+ * @param row - Any row of the line.
+ */
+export function lineAt(
+  lines: readonly string[],
+  breaks: Breaks,
+  row: number,
+): Line {
+  let start = row;
+  while (start > 0 && softBreak(breaks, start - 1)) start--;
+  let end = row;
+  while (end + 1 < lines.length && softBreak(breaks, end)) end++;
+  const starts: number[] = [];
+  let text = "";
+  for (let at = start; at <= end; at++) {
+    starts.push(text.length);
+    text += lines[at] ?? "";
+    if (at < end) text += breaks[at] ?? HARD_BREAK;
+  }
+  return { start, end, text, starts };
+}
+
+/** Where `pos` falls in the text of its line. */
+export function lineOffset(line: Line, pos: Pos): number {
+  return (line.starts[pos.row - line.start] ?? 0) + pos.col;
+}
+
+/**
+ * The position of character `offset` of a line's text, clipped to a character
+ * of the row it falls on: an offset inside a dropped space lands on the last
+ * character before it.
+ */
+export function linePos(
+  lines: readonly string[],
+  line: Line,
+  offset: number,
+): Pos {
+  const at = clamp(offset, 0, Math.max(0, line.text.length - 1));
+  let index = line.starts.length - 1;
+  while (index > 0 && (line.starts[index] ?? 0) > at) index--;
+  const row = line.start + index;
+  const col = at - (line.starts[index] ?? 0);
+  return {
+    row,
+    col: Math.min(col, Math.max(0, (lines[row]?.length ?? 0) - 1)),
+  };
+}
+
 /** Class of the character at a position, for small words or for WORDS. */
 export type ClassAt = (lines: readonly string[], pos: Pos) => number;
 
@@ -232,6 +314,25 @@ function bigCharClass(ch: string | undefined): number {
 export const classAt: ClassAt = (lines, pos) =>
   charClass(lines[pos.row]?.[pos.col]);
 
+/**
+ * Class of the character at `pos` as the word motions read it: a wrap inside
+ * one word is no separator, so the word carries on at the next row's first
+ * character, while any other break or the buffer's end reads as whitespace.
+ */
+function wrappedClassAt(
+  classOf: ClassAt,
+  lines: readonly string[],
+  breaks: Breaks,
+  pos: Pos,
+): number {
+  let at = pos;
+  while (at.col >= (lines[at.row]?.length ?? 0)) {
+    if (breaks[at.row] !== "" || at.row + 1 >= lines.length) return 0;
+    at = { row: at.row + 1, col: 0 };
+  }
+  return classOf(lines, at);
+}
+
 /** Class of the character at `pos` for WORDS, where only blanks separate. */
 export const bigClassAt: ClassAt = (lines, pos) =>
   bigCharClass(lines[pos.row]?.[pos.col]);
@@ -249,23 +350,29 @@ export const isBlankRow = (lines: readonly string[], row: number): boolean =>
  * one the cursor moves on to the next word instead of staying put.
  *
  * @param classOf - Word classes; `bigClassAt` makes this vim's `W`.
+ * @param breaks - What joins each row to the next.
  */
 export function wordForward(
   lines: readonly string[],
   cur: Pos,
   classOf: ClassAt = classAt,
+  breaks: Breaks = [],
 ): Pos {
   let pos: Pos | null = cur;
-  const cls = classOf(lines, cur);
+  const cls = wrappedClassAt(classOf, lines, breaks, cur);
   if (cls !== 0) {
-    while (pos !== null && classOf(lines, pos) === cls)
+    while (pos !== null && wrappedClassAt(classOf, lines, breaks, pos) === cls)
       pos = nextPos(lines, pos);
   } else if (isEmptyRow(lines, cur.row)) {
     pos = nextPos(lines, cur);
   }
   for (;;) {
     if (pos === null) return lastPos(lines);
-    if (isEmptyRow(lines, pos.row) || classOf(lines, pos) !== 0) return pos;
+    if (
+      isEmptyRow(lines, pos.row) ||
+      wrappedClassAt(classOf, lines, breaks, pos) !== 0
+    )
+      return pos;
     pos = nextPos(lines, pos);
   }
 }
@@ -275,20 +382,27 @@ export function wordForward(
  * it.
  *
  * @param classOf - Word classes; `bigClassAt` makes this vim's `E`.
+ * @param breaks - What joins each row to the next.
  */
 export function wordEnd(
   lines: readonly string[],
   cur: Pos,
   classOf: ClassAt = classAt,
+  breaks: Breaks = [],
 ): Pos {
   let pos = nextPos(lines, cur);
   if (pos === null) return cur;
-  while (pos !== null && classOf(lines, pos) === 0) pos = nextPos(lines, pos);
+  while (pos !== null && wrappedClassAt(classOf, lines, breaks, pos) === 0)
+    pos = nextPos(lines, pos);
   if (pos === null) return lastPos(lines);
-  const cls = classOf(lines, pos);
+  const cls = wrappedClassAt(classOf, lines, breaks, pos);
   for (;;) {
     const next = nextPos(lines, pos);
-    if (next === null || next.row !== pos.row || classOf(lines, next) !== cls) {
+    if (
+      next === null ||
+      (next.row !== pos.row && !softBreak(breaks, pos.row)) ||
+      wrappedClassAt(classOf, lines, breaks, next) !== cls
+    ) {
       return pos;
     }
     pos = next;
@@ -305,26 +419,32 @@ function firstCharacter(cur: Pos): Pos | null {
  * Start of the word before the cursor, skipping the whitespace in between.
  *
  * @param classOf - Word classes; `bigClassAt` makes this vim's `B`.
+ * @param breaks - What joins each row to the next.
  */
 export function wordBackward(
   lines: readonly string[],
   cur: Pos,
   classOf: ClassAt = classAt,
+  breaks: Breaks = [],
 ): Pos {
   let pos = prevPos(lines, cur);
   while (
     pos !== null &&
-    classOf(lines, pos) === 0 &&
+    wrappedClassAt(classOf, lines, breaks, pos) === 0 &&
     !isEmptyRow(lines, pos.row)
   ) {
     pos = prevPos(lines, pos);
   }
   if (pos === null) return { row: 0, col: 0 };
   if (isEmptyRow(lines, pos.row)) return { row: pos.row, col: 0 };
-  const cls = classOf(lines, pos);
+  const cls = wrappedClassAt(classOf, lines, breaks, pos);
   for (;;) {
     const prev = prevPos(lines, pos);
-    if (prev === null || prev.row !== pos.row || classOf(lines, prev) !== cls) {
+    if (
+      prev === null ||
+      (prev.row !== pos.row && !softBreak(breaks, prev.row)) ||
+      wrappedClassAt(classOf, lines, breaks, prev) !== cls
+    ) {
       return pos;
     }
     pos = prev;
@@ -336,6 +456,7 @@ export function wordBackward(
  * cursor sits in is skipped first, so the motion always goes backward.
  *
  * @param classOf - Word classes; `bigClassAt` makes this vim's `gE`.
+ * @param breaks - What joins each row to the next.
  * @returns The first character of the buffer when there is no word before the
  *   cursor, and null when the cursor already sits there, where vim fails.
  */
@@ -343,22 +464,28 @@ export function wordEndBackward(
   lines: readonly string[],
   cur: Pos,
   classOf: ClassAt = classAt,
+  breaks: Breaks = [],
 ): Pos | null {
   let pos = prevPos(lines, cur);
-  const cls = classOf(lines, cur);
-  while (pos !== null && cls !== 0 && classOf(lines, pos) === cls) {
+  const cls = wrappedClassAt(classOf, lines, breaks, cur);
+  while (
+    pos !== null &&
+    cls !== 0 &&
+    wrappedClassAt(classOf, lines, breaks, pos) === cls
+  ) {
     pos = prevPos(lines, pos);
   }
-  while (pos !== null && classOf(lines, pos) === 0) pos = prevPos(lines, pos);
+  while (pos !== null && wrappedClassAt(classOf, lines, breaks, pos) === 0)
+    pos = prevPos(lines, pos);
   if (pos === null) return firstCharacter(cur);
   if (isEmptyRow(lines, pos.row)) return { row: pos.row, col: 0 };
-  const target = classOf(lines, pos);
+  const target = wrappedClassAt(classOf, lines, breaks, pos);
   for (;;) {
     const next = nextPos(lines, pos);
     if (
       next === null ||
-      next.row !== pos.row ||
-      classOf(lines, next) !== target
+      (next.row !== pos.row && !softBreak(breaks, pos.row)) ||
+      wrappedClassAt(classOf, lines, breaks, next) !== target
     )
       return pos;
     pos = next;
@@ -599,23 +726,32 @@ export function matchingBracket(
 }
 
 /** The first bracket on the row at or after `cur`; `%` uses it when the cursor is not on one. */
-export function bracketAhead(lines: readonly string[], cur: Pos): Pos | null {
-  const line = lines[cur.row] ?? "";
-  for (let col = cur.col; col < line.length; col++) {
-    if (isBracket(line[col])) return { row: cur.row, col };
+export function bracketAhead(
+  lines: readonly string[],
+  cur: Pos,
+  breaks: Breaks = [],
+): Pos | null {
+  const line = lineAt(lines, breaks, cur.row);
+  for (let at = lineOffset(line, cur); at < line.text.length; at++) {
+    if (isBracket(line.text[at])) return linePos(lines, line, at);
   }
   return null;
 }
 
-/** The word at or after the cursor on its row (letters, digits and underscore), or null. */
-export function wordAt(lines: readonly string[], cur: Pos): string | null {
-  const line = lines[cur.row] ?? "";
-  let start = cur.col;
-  while (start < line.length && !isWordChar(line[start])) start++;
-  if (start >= line.length) return null;
+/** The word at or after the cursor on its line (letters, digits and underscore), or null. */
+export function wordAt(
+  lines: readonly string[],
+  cur: Pos,
+  breaks: Breaks = [],
+): string | null {
+  const line = lineAt(lines, breaks, cur.row);
+  const text = line.text;
+  let start = lineOffset(line, cur);
+  while (start < text.length && !isWordChar(text[start])) start++;
+  if (start >= text.length) return null;
   let end = start;
-  while (end < line.length && isWordChar(line[end])) end++;
-  return line.slice(start, end);
+  while (end < text.length && isWordChar(text[end])) end++;
+  return text.slice(start, end);
 }
 
 export const isWordChar = (char: string | undefined): boolean =>
@@ -626,11 +762,13 @@ export const comparePos = (a: Pos, b: Pos): number =>
 
 /**
  * Where a character motion lands, or null when the character is not on the
- * cursor's row. Character motions stay on their row, as vim's do.
+ * cursor's line. Character motions stay on their line, as vim's do, which a
+ * soft wrap carries across rows.
  *
  * @param from - Position to search from; the search starts next to it.
  * @param char - The character to look for.
  * @param count - Occurrences to pass, at least one.
+ * @param breaks - What joins each row to the next.
  */
 export function charMotionTarget(
   lines: readonly string[],
@@ -638,29 +776,32 @@ export function charMotionTarget(
   kind: CharMotion,
   char: string,
   count = 1,
+  breaks: Breaks = [],
 ): CharHit | null {
-  const line = lines[from.row] ?? "";
+  const line = lineAt(lines, breaks, from.row);
+  const text = line.text;
   const forward = kind === "f" || kind === "t";
-  const last = line.length - 1;
+  const last = text.length - 1;
+  const cursor = lineOffset(line, from);
   let found = -1;
   for (let step = 0; step < Math.max(1, count); step++) {
     // The first search starts next to `from`, later ones past the last hit.
     const start =
       step === 0
         ? forward
-          ? from.col + 1
-          : from.col - 1
+          ? cursor + 1
+          : cursor - 1
         : forward
           ? found + 1
           : found - 1;
     if (start < 0 || start > last) return null;
-    found = forward ? line.indexOf(char, start) : line.lastIndexOf(char, start);
+    found = forward ? text.indexOf(char, start) : text.lastIndexOf(char, start);
     if (found < 0) return null;
   }
   const col = kind === "t" ? found - 1 : kind === "T" ? found + 1 : found;
   return {
-    pos: { row: from.row, col: clamp(col, 0, Math.max(0, last)) },
-    at: { row: from.row, col: found },
+    pos: linePos(lines, line, clamp(col, 0, last)),
+    at: linePos(lines, line, found),
   };
 }
 
@@ -703,9 +844,11 @@ export const isObjectPrefix = (token: string): token is "i" | "a" =>
  *
  * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
  * @param key - The character typed after the prefix.
+ * @param breaks - What joins each row to the next.
  */
 export function textObject(
   lines: readonly string[],
+  breaks: Breaks,
   cur: Pos,
   prefix: "i" | "a",
   key: string,
@@ -713,14 +856,14 @@ export function textObject(
 ): TextObject | null {
   const around = prefix === "a";
   if (key === "t") return tagObject(lines, cur, around, count);
-  let object = objectAt(lines, cur, around, key);
+  let object = objectAt(lines, breaks, cur, around, key);
   if (object === null) return null;
   for (let step = 1; step < Math.max(1, count); step++) {
     const after = object.linewise
       ? { row: object.end.row + 1, col: 0 }
       : nextPos(lines, object.end);
     if (after === null || after.row >= lines.length) break;
-    const next = objectAt(lines, after, around, key);
+    const next = objectAt(lines, breaks, after, around, key);
     if (next === null || next.linewise !== object.linewise) break;
     object = { start: object.start, end: next.end, linewise: object.linewise };
   }
@@ -730,12 +873,13 @@ export function textObject(
 /** One text object, without the count a repeated `2aw` adds. */
 function objectAt(
   lines: readonly string[],
+  breaks: Breaks,
   cur: Pos,
   around: boolean,
   key: string,
 ): TextObject | null {
-  if (key === "w") return wordObject(lines, cur, false, around);
-  if (key === "W") return wordObject(lines, cur, true, around);
+  if (key === "w") return wordObject(lines, breaks, cur, false, around);
+  if (key === "W") return wordObject(lines, breaks, cur, true, around);
   if (key === "p") return paragraphObject(lines, cur, around);
   const open = objectBracket(key);
   if (open !== undefined) return bracketObject(lines, cur, open, around);
@@ -857,43 +1001,46 @@ function tagBlocks(lines: readonly string[]): TagBlock[] {
 }
 
 /**
- * The word or WORD around the cursor. With `around` the blanks after it are
- * included, or the blanks before it when the word ends its row.
+ * The word or WORD around the cursor, which a soft wrap extends across rows.
+ * With `around` the blanks after it are included, or the blanks before it when
+ * the word ends its line.
  */
 function wordObject(
   lines: readonly string[],
+  breaks: Breaks,
   cur: Pos,
   big: boolean,
   around: boolean,
 ): TextObject | null {
-  const line = lines[cur.row] ?? "";
-  if (line === "") return null;
+  const line = lineAt(lines, breaks, cur.row);
+  const text = line.text;
+  if (text === "") return null;
   const classOf = big ? bigCharClass : charClass;
-  const col = Math.min(cur.col, line.length - 1);
-  const own = classOf(line[col]);
+  const col = Math.min(lineOffset(line, cur), text.length - 1);
+  const own = classOf(text[col]);
   let start = col;
-  while (start > 0 && classOf(line[start - 1]) === own) start--;
+  while (start > 0 && classOf(text[start - 1]) === own) start--;
   let end = col;
-  while (end + 1 < line.length && classOf(line[end + 1]) === own) end++;
+  while (end + 1 < text.length && classOf(text[end + 1]) === own) end++;
   const range = (first: number, last: number): TextObject => ({
-    start: { row: cur.row, col: first },
-    end: { row: cur.row, col: last },
+    start: linePos(lines, line, first),
+    end: linePos(lines, line, last),
     linewise: false,
   });
   if (!around) return range(start, end);
   if (own === 0) {
     // On blanks, `aw` takes the word after them, as vim's does.
-    if (end + 1 >= line.length) return range(start, end);
-    const word = classOf(line[end + 1]);
+    if (end + 1 >= text.length) return range(start, end);
+    const word = classOf(text[end + 1]);
     let last = end + 1;
-    while (last + 1 < line.length && classOf(line[last + 1]) === word) last++;
+    while (last + 1 < text.length && classOf(text[last + 1]) === word) last++;
     return range(start, last);
   }
   let after = end + 1;
-  while (after < line.length && classOf(line[after]) === 0) after++;
+  while (after < text.length && classOf(text[after]) === 0) after++;
   if (after > end + 1) return range(start, after - 1);
   let before = start;
-  while (before > 0 && classOf(line[before - 1]) === 0) before--;
+  while (before > 0 && classOf(text[before - 1]) === 0) before--;
   return range(before, end);
 }
 
@@ -1032,6 +1179,7 @@ function isEscaped(line: string, col: number): boolean {
 export function codeBlockAt(
   lines: readonly string[],
   row: number,
+  breaks: Breaks = [],
 ): string | null {
   let open = -1;
   let marker = "";
@@ -1048,26 +1196,30 @@ export function codeBlockAt(
     }
     if (match[1] !== marker) continue;
     if (row >= open && row <= index)
-      return fenceBody(lines, open, index, indent);
+      return fenceBody(lines, breaks, open, index, indent);
     open = -1;
   }
   // An unterminated block runs to the end of the buffer.
   return open >= 0 && row >= open
-    ? fenceBody(lines, open, lines.length, indent)
+    ? fenceBody(lines, breaks, open, lines.length, indent)
     : null;
 }
 
 /** The rows between two fences without the fence's own indentation, so pasted code keeps its columns. */
 function fenceBody(
   lines: readonly string[],
+  breaks: Breaks,
   open: number,
   close: number,
   indent: string,
 ): string {
-  return lines
-    .slice(open + 1, close)
-    .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
-    .join("\n");
+  let text = "";
+  for (let row = open + 1; row < close; row++) {
+    if (row > open + 1) text += breaks[row - 1] ?? HARD_BREAK;
+    const line = lines[row] ?? "";
+    text += line.startsWith(indent) ? line.slice(indent.length) : line;
+  }
+  return text;
 }
 
 /** How many times `char` occurs in `text`. */

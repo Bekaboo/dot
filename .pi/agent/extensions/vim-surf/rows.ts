@@ -13,6 +13,7 @@ import {
   compositeTuiLine,
   sliceByColumn,
   visibleWidth,
+  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 
 import {
@@ -26,11 +27,11 @@ import {
   SGR_RESET,
   TAB,
 } from "./cells.ts";
-import { compileSearch, findMatches, scopeHolds } from "./search.ts";
+import { compileSearch, matchesOnRow, scopeHolds } from "./search.ts";
 import { selectionBounds } from "./selection.ts";
 import type { FoldAllMode, FoldMode, State } from "./state.ts";
 import type { Range } from "./text.ts";
-import { clamp, selectionOnRow } from "./text.ts";
+import { clamp, HARD_BREAK, isBlankRow, selectionOnRow } from "./text.ts";
 
 interface SliceRow {
   row: number;
@@ -56,6 +57,12 @@ interface Slice {
 export interface ChatTranscript {
   /** Text of each row, trimmed: motions, search and copies work on it. */
   lines: string[];
+  /**
+   * What joins each row to the next: `"\n"` for a line the message itself
+   * broke, and the whitespace a soft wrap dropped otherwise, `""` inside one
+   * word. A row past the end of the list is a line break.
+   */
+  breaks: string[];
   /** Each row as the chat drew it, colors and all; the reader paints over it. */
   styled: string[];
   /** Message index per row; a change between two rows marks a new message. */
@@ -89,6 +96,8 @@ interface BlockCache {
   readonly rows: readonly string[];
   /** Corresponding plain, dedented lines. */
   readonly lines: readonly string[];
+  /** What joins each row to the next; every break is hard when it is unknown. */
+  readonly breaks: readonly string[];
   /** Whether any row in the block has non-whitespace content. */
   readonly nonBlank: boolean;
   /** The part of the block each row came from; empty when the block is one part. */
@@ -382,11 +391,169 @@ function readBlock(
     pad,
     rows: [...rows],
     lines,
+    breaks: readBreaks(child, lines, width, pad),
     nonBlank,
     parts: readParts(child, width, rows.length),
   };
   blockCache.set(child, entry);
   return entry;
+}
+
+/** A leaf that renders its rows from one text, as pi's `Markdown` and `Text` do. */
+interface TextLeaf {
+  readonly text: string;
+  readonly paddingX: number;
+  render(width: number): string[];
+}
+
+/** Whether `owner` is a leaf that wraps one text, whose soft wraps are knowable. */
+function isTextLeaf(owner: object): owner is TextLeaf {
+  const value = owner as { text?: unknown; paddingX?: unknown };
+  return typeof value.text === "string" && typeof value.paddingX === "number";
+}
+
+/**
+ * The text leaf `owner` draws, following the wrappers that only forward
+ * rendering, as pi's `MouseRegion` does around a thinking block.
+ */
+function textLeafOf(owner: object): TextLeaf | undefined {
+  let at: unknown = owner;
+  while (typeof at === "object" && at !== null) {
+    if (isTextLeaf(at)) return at;
+    at = (at as { child?: unknown }).child;
+  }
+  return undefined;
+}
+
+/**
+ * Room a wide render leaves ahead of a line for the indentation a nested list,
+ * a quote border or a code block adds to it.
+ */
+const WIDE_INDENT = 16;
+
+/**
+ * Read the breaks of `narrow` into `breaks` from `offset`, one wrapped `wide`
+ * row at a time.
+ *
+ * @returns How many `wide` rows the rows came from, or 0, with `breaks`
+ *   untouched, when the two do not line up.
+ */
+function wrappedBreaks(
+  breaks: string[],
+  offset: number,
+  narrow: readonly string[],
+  wide: readonly string[],
+  contentWidth: number,
+): number {
+  const found: string[] = [];
+  let at = 0;
+  let used = 0;
+  for (const row of wide) {
+    // The segments the chat drew for this row, and the whitespace between them
+    // that its wrap dropped: that whitespace is what joins them back up.
+    const segments = wrapTextWithAnsi(row, contentWidth);
+    const gaps: string[] = [];
+    let end = 0;
+    for (let index = 0; index < segments.length; index++) {
+      // A segment after the first one lost the whitespace its wrap dropped;
+      // the first starts the row, indentation and all.
+      let start = end;
+      if (index > 0) {
+        while (start < row.length && /\s/.test(row[start] ?? "")) start++;
+      }
+      const segment = segments[index] ?? "";
+      if (!row.startsWith(segment, start)) return 0;
+      gaps.push(row.slice(end, start));
+      end = start + segment.length;
+    }
+    if (row.slice(end).trim() !== "") return 0;
+    if (at + segments.length > narrow.length) return 0;
+    for (let index = 0; index < segments.length; index++) {
+      if (narrow[at + index] !== segments[index]) return 0;
+      if (index > 0) found[at + index - 1] = gaps[index] ?? HARD_BREAK;
+    }
+    at += segments.length;
+    used++;
+    if (at === narrow.length) break;
+  }
+  if (at !== narrow.length) return 0;
+  for (let index = 0; index < found.length; index++) {
+    const join = found[index];
+    if (join !== undefined) breaks[offset + index] = join;
+  }
+  return used;
+}
+
+/**
+ * What joins each pair of `lines`, the rows one leaf rendered and dedented.
+ *
+ * Pi wraps every line of a leaf's own text as many times as the width needs, so
+ * the wraps are not visible in the rows. The leaf is rendered once more at a
+ * width its longest source line fits in, where each source line is one row, and
+ * each of those rows is wrapped again at the chat's content width: the rows that
+ * come back are the rows the chat shows, and the whitespace the wrap dropped is
+ * what joins them.
+ *
+ * The rows are checked between the blank rows that separate them, so a table
+ * laid out by width, or a list whose wrapped rows carry its continuation
+ * indent, keeps only its own run of rows hard. A leaf that does not wrap one
+ * text at all, or whose rows do not come back, keeps every break hard, which
+ * reads exactly as it did before the reader knew about wraps.
+ *
+ * @param owner - The leaf that rendered `lines`.
+ * @param lines - Its rows, dedented by `pad`.
+ * @param width - Width the chat renders at.
+ * @param pad - Columns of Pi's padding `lines` leaves out.
+ */
+function readBreaks(
+  owner: object,
+  lines: readonly string[],
+  width: number,
+  pad: number,
+): readonly string[] {
+  const breaks = new Array<string>(lines.length).fill(HARD_BREAK);
+  const leaf = textLeafOf(owner);
+  if (leaf === undefined || leaf.text.trim() === "") return breaks;
+  const margin = Math.max(0, Math.floor(leaf.paddingX));
+  const contentWidth = Math.max(1, width - margin * 2);
+  const source = leaf.text.replace(/\t/g, "   ");
+  const longest = Math.max(0, ...source.split("\n").map(visibleWidth));
+  const wideWidth = Math.max(width, longest + margin * 2 + WIDE_INDENT);
+  const wide = leaf.render(wideWidth).map((row) => dedent(plain(row), margin));
+  // The chat's own rows come from a render at its width; put that render back
+  // so the next frame reads it from the leaf's cache instead of wrapping twice.
+  leaf.render(width);
+  const narrow = lines.map((line) => dedent(line, Math.max(0, margin - pad)));
+  let wideAt = 0;
+  let row = 0;
+  while (row < narrow.length) {
+    if (isBlankRow(narrow, row)) {
+      row++;
+      continue;
+    }
+    while (wideAt < wide.length && isBlankRow(wide, wideAt)) wideAt++;
+    let end = row;
+    while (end + 1 < narrow.length && !isBlankRow(narrow, end + 1)) end++;
+    const used = wrappedBreaks(
+      breaks,
+      row,
+      narrow.slice(row, end + 1),
+      wide.slice(wideAt),
+      contentWidth,
+    );
+    // A run of rows that does not come back has no counterpart to stay in step
+    // with; the next blank row is where both renders agree again.
+    wideAt = used > 0 ? wideAt + used : nextBlank(wide, wideAt);
+    row = end + 1;
+  }
+  return breaks;
+}
+
+/** The first blank row at or after `from`, or the end of the list. */
+function nextBlank(rows: readonly string[], from: number): number {
+  let at = from;
+  while (at < rows.length && !isBlankRow(rows, at)) at++;
+  return at;
 }
 
 /**
@@ -403,6 +570,7 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
   let total = 0;
   for (const leaf of leaves) total += leaf.block.lines.length;
   const lines = new Array<string>(total);
+  const breaks = new Array<string>(total);
   const styled = new Array<string>(total);
   const meta = new Array<number>(total);
   const block = new Array<unknown>(total);
@@ -426,6 +594,7 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
     for (let index = 0; index < count; index++) {
       styled[at] = cached.rows[index];
       lines[at] = cached.lines[index];
+      breaks[at] = cached.breaks[index] ?? HARD_BREAK;
       meta[at] = message;
       block[at] = activeBlock;
       part[at] = cached.parts[index] ?? message;
@@ -433,7 +602,7 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
       at++;
     }
   }
-  return { lines, styled, meta, user, block, part, anchors };
+  return { lines, breaks, styled, meta, user, block, part, anchors };
 }
 
 /**
@@ -522,6 +691,7 @@ export function readChat(
   return (
     snapshot?.transcript ?? {
       lines: [],
+      breaks: [],
       styled: [],
       meta: [],
       user: [],
@@ -555,7 +725,15 @@ export function visibleSlice(state: State): Slice {
   for (let row = state.top; row < end; row++) {
     const text = state.lines[row] ?? "";
     const found =
-      matcher === null ? [] : findMatches(text, matcher, state.searchWholeWord);
+      matcher === null
+        ? []
+        : matchesOnRow(
+            state.lines,
+            state.breaks,
+            row,
+            matcher,
+            state.searchWholeWord,
+          );
     const slice: SliceRow = {
       row,
       text,

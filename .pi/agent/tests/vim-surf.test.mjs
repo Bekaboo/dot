@@ -9,13 +9,19 @@ import {
   CURSOR_MARKER,
   decodeKittyPrintable,
   KeybindingsManager,
+  Markdown,
   parseKey,
   renderFakeCursor,
   TUI_KEYBINDINGS,
   visibleWidth,
+  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 
-import { resolveTarget, runAction } from "../extensions/vim-surf/actions.ts";
+import {
+  resolveTarget,
+  runAction,
+  runCharSearch,
+} from "../extensions/vim-surf/actions.ts";
 import {
   canonicalKeyId,
   compileKeys,
@@ -53,7 +59,12 @@ import {
   searchBox,
   visibleSlice,
 } from "../extensions/vim-surf/rows.ts";
-import { findInLine, searchCount } from "../extensions/vim-surf/search.ts";
+import {
+  compileSearch,
+  findInLine,
+  searchCount,
+  searchPositions,
+} from "../extensions/vim-surf/search.ts";
 import {
   createState,
   scrollBy,
@@ -152,6 +163,24 @@ const tokensOf = (action) => parseKeySpec(DEFAULT_KEYS[action][0]);
 
 /** pi-tui key decoding, as the extension's entry wires it. */
 const KEY_OPTIONS = { parseKey, decodePrintable: decodeKittyPrintable };
+
+/** Identity colors, so a markdown block's rows are its text and nothing else. */
+const PLAIN_MARKDOWN = {
+  heading: (text) => text,
+  link: (text) => text,
+  linkUrl: (text) => text,
+  code: (text) => text,
+  codeBlock: (text) => text,
+  codeBlockBorder: (text) => text,
+  quote: (text) => text,
+  quoteBorder: (text) => text,
+  hr: (text) => text,
+  listBullet: (text) => text,
+  bold: (text) => text,
+  italic: (text) => text,
+  strikethrough: (text) => text,
+  underline: (text) => text,
+};
 
 /** Styles that mark a run with brackets, so paint tests never pin escape bytes. */
 const MARK_STYLE = {
@@ -3659,6 +3688,22 @@ describe("vim-surf", () => {
       markdownTheme: {},
       render: () => rendered,
     });
+    /**
+     * A leaf that wraps like pi's markdown renderer: its own text, split at the
+     * source's line breaks and wrapped again at the width it has, then padded.
+     */
+    const wrapping = (source, paddingX = 1) => ({
+      text: source,
+      paddingX,
+      paddingY: 0,
+      render(width) {
+        const inner = Math.max(1, width - paddingX * 2);
+        return wrapTextWithAnsi(source, inner).map((row) => {
+          const line = " ".repeat(paddingX) + row + " ".repeat(paddingX);
+          return line + " ".repeat(Math.max(0, width - visibleWidth(line)));
+        });
+      },
+    });
     const expandable = (rendered, expanded) => {
       const block = {
         expanded,
@@ -3783,6 +3828,124 @@ describe("vim-surf", () => {
         [" a", "  b", "", "c"],
         "the chat still draws its own columns",
       );
+    });
+
+    test("rows know which breaks the renderer wrapped and which the message wrote", () => {
+      const source =
+        "The quick brown fox jumps over the lazy dog and keeps running.\nA line the message broke itself.";
+      const transcript = readChat(container([wrapping(source)]), 40, 1);
+      assert.deepEqual(transcript.lines, [
+        "The quick brown fox jumps over the",
+        "lazy dog and keeps running.",
+        "A line the message broke itself.",
+      ]);
+      assert.deepEqual(
+        transcript.breaks,
+        [" ", "\n", "\n"],
+        "a wrap drops the space it broke at, a line break stays",
+      );
+    });
+
+    test("a wrap inside one word leaves no separator to put back", () => {
+      const source =
+        "See https://example.com/a/path/that/cannot/fit/one/row/anywhere today.";
+      const transcript = readChat(container([wrapping(source)]), 30, 1);
+      const url = transcript.lines
+        .map((line, index) => line + (transcript.breaks[index] ?? "\n"))
+        .join("");
+      assert.equal(
+        url,
+        `${source}\n`,
+        "joining the rows by their breaks gives the message back",
+      );
+      assert.ok(
+        transcript.breaks.includes(""),
+        "the URL was broken inside itself, not at a space",
+      );
+    });
+
+    test("a copy over the rows the chat wrapped reads as the message wrote it", () => {
+      const source =
+        "The quick brown fox jumps over the lazy dog and keeps on running.";
+      const transcript = readChat(container([wrapping(source)]), 30, 1);
+      assert.ok(transcript.lines.length > 1, "the chat wrapped the sentence");
+      const state = createState(transcript.lines, {
+        breaks: transcript.breaks,
+        follow: false,
+      });
+      const yanked = runAction(state, "yankToEnd", recordingEffects());
+      assert.equal(yanked.register, source);
+    });
+
+    test("a leaf that only forwards rendering is followed to its text", () => {
+      const leaf = wrapping("one two three four five six seven eight nine");
+      const wrapped = {
+        child: leaf,
+        render: (width) => leaf.render(width),
+      };
+      const transcript = readChat(container([wrapped]), 20, 1);
+      assert.equal(transcript.lines.length, 3);
+      assert.deepEqual(transcript.breaks, [" ", " ", "\n"]);
+    });
+
+    test("a block the chat lays out by width keeps its own rows hard", () => {
+      const source = [
+        "A paragraph the model wrote on one line long enough that the chat has to wrap it again.",
+        "",
+        "| left | right |",
+        "| --- | --- |",
+        "| a table cell that is long | another one |",
+      ].join("\n");
+      const transcript = readChat(
+        container([new Markdown(source, 1, 0, PLAIN_MARKDOWN)]),
+        40,
+        1,
+      );
+      assert.deepEqual(transcript.breaks.slice(0, 3), [" ", " ", "\n"]);
+      const table = transcript.lines.findIndex((line) => line.startsWith("┌"));
+      assert.ok(table > 0, "the table is drawn");
+      assert.deepEqual(
+        transcript.breaks.slice(table, -1),
+        new Array(transcript.breaks.length - 1 - table).fill("\n"),
+        "the table's own layout is no wrap the reader can rejoin",
+      );
+    });
+
+    test("a code line the chat wrapped rejoins to the line the model wrote", () => {
+      const code =
+        "const long = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';";
+      const source = ["```js", code, "```"].join("\n");
+      const transcript = readChat(
+        container([new Markdown(source, 1, 0, PLAIN_MARKDOWN)]),
+        40,
+        1,
+      );
+      const body = transcript.lines.slice(1, -1);
+      const joined = body
+        .map((line, index) => line + (transcript.breaks[index + 1] ?? "\n"))
+        .join("");
+      assert.ok(body.length > 1, "the code line wrapped");
+      assert.equal(
+        joined.slice(0, -1),
+        `  ${code}`,
+        "joining the rows by their breaks gives the code back, in the indent the chat drew",
+      );
+    });
+
+    test("rows that a wider render does not give back keep every break hard", () => {
+      const laidOut = {
+        text: "alpha beta",
+        paddingX: 0,
+        render: () => ["alpha", "beta"],
+      };
+      const transcript = readChat(container([laidOut]), 20, 0);
+      assert.deepEqual(transcript.lines, ["alpha", "beta"]);
+      assert.deepEqual(transcript.breaks, ["\n", "\n"]);
+    });
+
+    test("a leaf without a source of its own keeps every break hard", () => {
+      const transcript = readChat(container([text(["alpha", "beta"])]), 20);
+      assert.deepEqual(transcript.breaks, ["\n", "\n"]);
     });
 
     test("blank rows join the message before them", () => {
@@ -5960,6 +6123,215 @@ describe("vim-surf", () => {
         else process.env.PI_CODING_AGENT_DIR = previous;
         rmSync(agentDir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("soft wraps", () => {
+    /**
+     * A reader on rows joined by `breaks`, as the chat rendered them, with the
+     * cursor where the test needs it.
+     */
+    const reader = (lines, breaks, cursor = { row: 0, col: 0 }) => ({
+      ...createState(lines, { breaks, height: 12, follow: false }),
+      cursor,
+    });
+
+    /** The last effect `actions` left, run one after the other. */
+    const ran = (state, ...actions) => {
+      let current = withViews(state, []);
+      for (const action of actions) current = run(current, action);
+      return current;
+    };
+
+    /** The text a run of actions copied. */
+    const copied = (state, ...actions) => ran(state, ...actions).effect?.text;
+
+    const PROSE = [
+      "The quick brown fox",
+      "jumps over the lazy dog",
+      "and keeps running.",
+      "A second line.",
+    ];
+    const PROSE_BREAKS = [" ", " ", "\n", "\n"];
+
+    test("a yank to the end of a line puts the wrapped spaces back", () => {
+      assert.equal(
+        copied(reader(PROSE, PROSE_BREAKS), "yankToEnd"),
+        "The quick brown fox jumps over the lazy dog and keeps running.",
+      );
+    });
+
+    test("a selection across a wrap copies its prose as one run", () => {
+      const from = { row: 1, col: PROSE[1].indexOf("lazy") };
+      assert.equal(
+        copied(reader(PROSE, PROSE_BREAKS, from), "select", "lineEnd", "yank"),
+        "lazy dog and keeps running.",
+      );
+    });
+
+    test("a linewise yank takes every row the line wrapped onto", () => {
+      const yanked = ran(
+        reader(PROSE, PROSE_BREAKS, { row: 1, col: 3 }),
+        "yankLine",
+      );
+      assert.equal(
+        yanked.effect.text,
+        "The quick brown fox jumps over the lazy dog and keeps running.\n",
+      );
+      assert.equal(
+        yanked.state.cursor.row,
+        1,
+        "the yank leaves the cursor where it was",
+      );
+    });
+
+    test("down and up move by line, not by row", () => {
+      const inside = reader(PROSE, PROSE_BREAKS, { row: 1, col: 5 });
+      assert.deepEqual(
+        ran(inside, "down").state.cursor,
+        { row: 3, col: 5 },
+        "the column carries over to the next line",
+      );
+      assert.equal(
+        ran(inside, "up").state.cursor.row,
+        0,
+        "up goes back to the line before, which here is the line itself",
+      );
+      const next = {
+        ...reader(PROSE, PROSE_BREAKS, { row: 3, col: 8 }),
+        wantCol: 50,
+      };
+      assert.deepEqual(
+        ran(next, "up").state.cursor,
+        { row: 2, col: 6 },
+        "up lands on the row of the previous line that holds the column",
+      );
+    });
+
+    test("lineStart and lineEnd reach the ends of the whole line", () => {
+      const inside = reader(PROSE, PROSE_BREAKS, { row: 1, col: 5 });
+      assert.deepEqual(ran(inside, "lineStart").state.cursor, {
+        row: 0,
+        col: 0,
+      });
+      const end = ran(inside, "lineEnd");
+      assert.deepEqual(end.state.cursor, { row: 2, col: 17 });
+      assert.deepEqual(
+        ran(end.state, "down").state.cursor,
+        { row: 3, col: 13 },
+        "the column a line end asked for carries on to the next line",
+      );
+    });
+
+    const IDENT = ["Call supercalifragilistic", "expialidocious now"];
+    const IDENT_BREAKS = ["", " "];
+
+    test("a word the renderer split is still one word", () => {
+      const inside = reader(IDENT, IDENT_BREAKS, { row: 0, col: 5 });
+      assert.deepEqual(
+        ran(inside, "wordEnd").state.cursor,
+        { row: 1, col: 13 },
+        "the word ends where the identifier does, on the row it wrapped onto",
+      );
+      assert.deepEqual(
+        ran(inside, "wordNext").state.cursor,
+        { row: 1, col: 15 },
+        "the motion skips the whole identifier",
+      );
+    });
+
+    test("a character motion reaches a character on a later row of the line", () => {
+      const found = runCharSearch(reader(IDENT, IDENT_BREAKS), "f", "x", 1, {
+        row: 0,
+        col: 0,
+      });
+      assert.deepEqual(found.hit?.pos, { row: 1, col: 1 });
+    });
+
+    test("a bracket motion finds a bracket on a wrapped part of the line", () => {
+      const state = reader(["f(", "x)"], ["", "\n"]);
+      assert.deepEqual(ran(state, "matchBracket").state.cursor, {
+        row: 1,
+        col: 1,
+      });
+    });
+
+    test("a URI or a path the renderer split opens whole", () => {
+      const address = [
+        "See https://example.com/a/very/l",
+        "ong/path for details",
+      ];
+      assert.deepEqual(
+        ran(reader(address, ["", " "], { row: 1, col: 2 }), "openUri").effect,
+        {
+          type: "open-uri",
+          uri: "https://example.com/a/very/long/path",
+        },
+      );
+      const file = ["Open src/very/long", "path.ts:42 now"];
+      assert.deepEqual(
+        ran(reader(file, ["", " "], { row: 1, col: 2 }), "openFile").effect,
+        {
+          type: "open-file",
+          path: "src/very/longpath.ts",
+          line: 42,
+        },
+      );
+    });
+
+    test("a search matches across a wrap and paints each row it covers", () => {
+      const lines = ["alpha", "beta gamma"];
+      const breaks = [" ", "\n"];
+      assert.deepEqual(
+        searchPositions(lines, breaks, compileSearch("alpha beta")),
+        [{ row: 0, col: 0 }],
+        "one match, starting on the first row",
+      );
+      const state = {
+        ...reader(lines, breaks),
+        searchQuery: "alpha beta",
+        searchHighlight: true,
+      };
+      const rows = visibleSlice(state).rows;
+      assert.deepEqual(rows[0].matches, [{ start: 0, end: 5 }]);
+      assert.deepEqual(rows[1].matches, [{ start: 0, end: 4 }]);
+      assert.deepEqual(
+        ran(state, "searchNext").state.cursor,
+        { row: 0, col: 0 },
+        "the match is where the motion lands",
+      );
+    });
+
+    test("a word search takes a word the renderer split whole", () => {
+      const state = ran(
+        reader(IDENT, IDENT_BREAKS, { row: 0, col: 5 }),
+        "searchWordForward",
+      );
+      assert.equal(
+        state.state.searchQuery,
+        "supercalifragilisticexpialidocious",
+      );
+      assert.equal(
+        searchCount(
+          IDENT,
+          { row: 1, col: 2 },
+          state.state.searchQuery,
+          false,
+          IDENT_BREAKS,
+        ).count,
+        1,
+      );
+    });
+
+    test("a buffer that names no breaks reads as one line per row", () => {
+      assert.equal(
+        copied(reader(PROSE.slice(0, 3), []), "yankToEnd"),
+        PROSE[0],
+      );
+      assert.equal(
+        copied(reader(PROSE.slice(0, 3), []), "yankLine"),
+        `${PROSE[0]}\n`,
+      );
     });
   });
 });

@@ -13,9 +13,13 @@ import type { ActionEffects, SearchPrompt, State } from "./state.ts";
 import { clusterStarts, jumped, jumpedFrom, move } from "./state.ts";
 import type { Bounds, Pos, Range } from "./text.ts";
 import {
+  type Breaks,
   clamp,
   comparePos,
   isWordChar,
+  type Line,
+  lineAt,
+  linePos,
   selectionOnRow,
   wordAt,
 } from "./text.ts";
@@ -114,24 +118,81 @@ export function findPosIndex(positions: readonly Pos[], target: Pos): number {
  * (1-based, or 0 when it sits on none).
  *
  * @param wholeWord - Count only whole-word matches, as `*` and `#` do.
+ * @param breaks - What joins each row to the next.
  */
 export function searchCount(
   lines: readonly string[],
   cursor: Pos,
   query: string,
   wholeWord = false,
+  breaks: Breaks = [],
 ): { readonly index: number; readonly count: number } {
   if (query === "") return { index: 0, count: 0 };
-  const matcher = compileSearch(query);
-  let count = 0;
-  let index = 0;
-  for (let row = 0; row < lines.length; row++) {
-    for (const hit of findMatches(lines[row] ?? "", matcher, wholeWord)) {
-      count++;
-      if (row === cursor.row && hit.start === cursor.col) index = count;
-    }
+  const hits = searchPositions(lines, breaks, compileSearch(query), wholeWord);
+  const found = hits.findIndex(
+    (hit) => hit.row === cursor.row && hit.col === cursor.col,
+  );
+  return { index: found < 0 ? 0 : found + 1, count: hits.length };
+}
+
+/**
+ * The columns of each row a match of a line's text covers: a match that runs
+ * across a soft wrap covers the end of one row and the start of the next.
+ */
+export function matchRows(
+  lines: readonly string[],
+  line: Line,
+  hit: Range,
+): Array<{ row: number; range: Range }> {
+  const rows: Array<{ row: number; range: Range }> = [];
+  for (let row = line.start; row <= line.end; row++) {
+    const start = line.starts[row - line.start] ?? 0;
+    const length = (lines[row] ?? "").length;
+    const from = Math.max(hit.start, start);
+    const to = Math.min(hit.end, start + length);
+    if (to > from)
+      rows.push({ row, range: { start: from - start, end: to - start } });
   }
-  return { index, count };
+  return rows;
+}
+
+/** Whether every row a match covers keeps its columns inside `scope`. */
+function matchInScope(
+  lines: readonly string[],
+  line: Line,
+  hit: Range,
+  scope: Bounds,
+): boolean {
+  return matchRows(lines, line, hit).every(({ row, range }) => {
+    const allowed = selectionOnRow(lines[row] ?? "", row, scope);
+    return range.start >= allowed.start && range.end <= allowed.end;
+  });
+}
+
+/**
+ * Every match of `matcher` in the buffer or in `scope`, as the position its
+ * text starts at, left to right.
+ */
+export function searchPositions(
+  lines: readonly string[],
+  breaks: Breaks,
+  matcher: SearchMatcher,
+  wholeWord = false,
+  scope: Bounds | null = null,
+): Pos[] {
+  const first = clamp(scope?.start.row ?? 0, 0, lines.length - 1);
+  const last = clamp(scope?.end.row ?? lines.length - 1, 0, lines.length - 1);
+  const hits: Pos[] = [];
+  for (let row = first; row <= last; ) {
+    const line = lineAt(lines, breaks, row);
+    for (const hit of findMatches(line.text, matcher, wholeWord)) {
+      if (scope !== null && !matchInScope(lines, line, hit, scope)) continue;
+      const start = linePos(lines, line, hit.start);
+      if (start.row >= first && start.row <= last) hits.push(start);
+    }
+    row = line.end + 1;
+  }
+  return hits;
 }
 
 /** A query is literal text, so its regex metacharacters must not act. */
@@ -156,6 +217,28 @@ export function scopeHolds(
 }
 
 /**
+ * The columns of `row` that matches of `matcher` cover, left to right.
+ *
+ * @param wholeWord - Count only whole-word matches, as `*` and `#` do.
+ */
+export function matchesOnRow(
+  lines: readonly string[],
+  breaks: Breaks,
+  row: number,
+  matcher: SearchMatcher,
+  wholeWord: boolean,
+): Range[] {
+  const line = lineAt(lines, breaks, row);
+  const ranges: Range[] = [];
+  for (const hit of findMatches(line.text, matcher, wholeWord)) {
+    for (const piece of matchRows(lines, line, hit)) {
+      if (piece.row === row) ranges.push(piece.range);
+    }
+  }
+  return ranges;
+}
+
+/**
  * First match after (or before) the cursor, wrapping around the buffer or,
  * with a `scope`, the rows and columns it selects.
  *
@@ -163,6 +246,7 @@ export function scopeHolds(
  */
 function searchFrom(
   lines: readonly string[],
+  breaks: Breaks,
   cur: Pos,
   query: string,
   forward: boolean,
@@ -170,30 +254,19 @@ function searchFrom(
   scope: Bounds | null = null,
 ): Pos | null {
   if (query === "" || lines.length === 0) return null;
-  const first = clamp(scope?.start.row ?? 0, 0, lines.length - 1);
-  const last = clamp(scope?.end.row ?? lines.length - 1, 0, lines.length - 1);
-  const rowCount = last - first + 1;
-  // A cursor outside the scope has no column to start after, so the scan just
-  // covers the scope's rows from its top.
-  const from = cur.row >= first && cur.row <= last ? cur.row : null;
-  const origin = from ?? first;
-  const matcher = compileSearch(query);
-  // One step past the last row revisits the origin row, where a match before
-  // the cursor is found when nothing else follows the cursor.
-  for (let step = 0; step <= rowCount; step++) {
-    const offset = forward ? step : -step;
-    const row =
-      first + ((((origin - first + offset) % rowCount) + rowCount) % rowCount);
-    const text = lines[row] ?? "";
-    const hits = findMatches(text, matcher, wholeWord).filter((hit) => {
-      if (scope !== null && !scopeHolds(scope, row, text, hit)) return false;
-      if (step !== 0 || from === null) return true;
-      return forward ? hit.start > cur.col : hit.start < cur.col;
-    });
-    const hit = forward ? hits[0] : hits[hits.length - 1];
-    if (hit !== undefined) return { row, col: hit.start };
+  const hits = searchPositions(
+    lines,
+    breaks,
+    compileSearch(query),
+    wholeWord,
+    scope,
+  );
+  if (hits.length === 0) return null;
+  if (forward) {
+    return hits.find((hit) => comparePos(hit, cur) > 0) ?? (hits[0] as Pos);
   }
-  return null;
+  const before = hits.filter((hit) => comparePos(hit, cur) < 0);
+  return before[before.length - 1] ?? (hits[hits.length - 1] as Pos);
 }
 
 /**
@@ -411,6 +484,7 @@ function stepMatch(state: State, forward: boolean): State {
   if (query === "" || state.lines.length === 0) return state;
   const hit = searchFrom(
     state.lines,
+    state.breaks,
     state.cursor,
     query,
     forward,
@@ -438,6 +512,7 @@ function applyQuery(state: State, prompt: SearchPrompt, input: string): State {
       ? null
       : searchFrom(
           state.lines,
+          state.breaks,
           prompt.anchor,
           query,
           state.searchForward,
@@ -463,6 +538,7 @@ function finishPrompt(
   // matched nothing at all.
   const hit = searchFrom(
     state.lines,
+    state.breaks,
     prompt.anchor,
     state.searchInput,
     state.searchForward,
@@ -517,7 +593,7 @@ export function searchWord(
   forward: boolean,
 ): State {
   const selected = selectedText(state);
-  const query = selected ?? wordAt(state.lines, state.cursor);
+  const query = selected ?? wordAt(state.lines, state.cursor, state.breaks);
   if (query === null) return state;
   const started: State = {
     ...leaveVisual(state),
@@ -567,6 +643,7 @@ function runSearch(
     state.lines.length > 0
       ? searchFrom(
           state.lines,
+          state.breaks,
           state.cursor,
           query,
           forward,

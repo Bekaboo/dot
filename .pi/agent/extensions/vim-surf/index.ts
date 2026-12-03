@@ -19,7 +19,7 @@
  *   - `esc` or `ctrl+c` closes or leaves a selection
  * - Move:
  *   - `w`, `b`, `e`, the WORDS `W`, `B`, `E`, and `ge`/`gE` back
- *   - `0` and `$` within one, `gg`/`G` to the ends of the buffer or, given a
+ *   - `0` and `$` within one line, `gg`/`G` to the ends of the buffer or, given a
  *     count, to that line, `{`/`}` between paragraphs, `(`/`)` between
  *     sentences
  *   - `H`, `M` and `L` to the top, middle and bottom of the view, `scrolloff`
@@ -37,7 +37,9 @@
  *   - `v`/`V`/`ctrl+v` enters visual mode
  *   - `gv` reselects the last selection, its mode and ends kept
  *   - `viw`, `vip`, `vi(`, `va"` and the rest of the objects select text
- *   - `y` in visual mode copies the selected text
+ *   - `y` in visual mode copies the selected text, as the message wrote it:
+ *     a row the chat wrapped joins the one after it, a line it broke starts a
+ *     new one
  *   - `o`/`O` swap ends in visual mode
  *   - `yiw`/`yaw` and `yiW`/`yaW`, paragraphs: `yip`/`yap`
  *   - `y(`/`y)` copy from the cursor to the previous/next sentence
@@ -45,7 +47,7 @@
  *   - `yi"`/`ya"`, and the same with `'` and `` ` ``
  *   - `yit`/`yat`: the tag block around the cursor, its count stepping out to
  *     the enclosing ones
- *   - `Y` copies to the end of the row
+ *   - `Y` copies to the end of the line
  *   - `y.` copies the code block under the cursor, else the chat block it is
  *     in: a user message, a tool block, a thinking block or a response
  *   - `p` puts the system clipboard in the prompt after the cursor, and `P`

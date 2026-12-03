@@ -37,12 +37,7 @@ import {
   visibleSlice,
   withCursorMarker,
 } from "./rows.ts";
-import {
-  compileSearch,
-  findMatches,
-  findPosIndex,
-  scopeHolds,
-} from "./search.ts";
+import { compileSearch, findPosIndex, searchPositions } from "./search.ts";
 import type {
   ActionEffects,
   FoldAllMode,
@@ -166,6 +161,7 @@ export class SurfView implements Component {
   /** Cached match positions for the live search box's `index/count` label. */
   private searchHits: {
     readonly lines: readonly string[];
+    readonly breaks: readonly string[];
     readonly query: string;
     readonly scope: Bounds | null;
     readonly positions: readonly Pos[];
@@ -356,28 +352,32 @@ export class SurfView implements Component {
     return index < 0 ? "" : `${index + 1}/${positions.length}`;
   }
 
-  /** Match start positions for the live search prompt, cached per `(lines, query, scope)`. */
+  /** Match start positions for the live search prompt, cached per `(lines, breaks, query, scope)`. */
   private liveMatches(query: string): readonly Pos[] {
     const scope = this.state.searchScope;
     if (
       this.searchHits !== null &&
       this.searchHits.lines === this.state.lines &&
+      this.searchHits.breaks === this.state.breaks &&
       this.searchHits.query === query &&
       this.searchHits.scope === scope
     ) {
       return this.searchHits.positions;
     }
-    const matcher = compileSearch(query);
-    const positions: Pos[] = [];
-    for (let row = 0; row < this.state.lines.length; row++) {
-      const text = this.state.lines[row] ?? "";
-      for (const hit of findMatches(text, matcher, false)) {
-        if (scope === null || scopeHolds(scope, row, text, hit)) {
-          positions.push({ row, col: hit.start });
-        }
-      }
-    }
-    this.searchHits = { lines: this.state.lines, query, scope, positions };
+    const positions = searchPositions(
+      this.state.lines,
+      this.state.breaks,
+      compileSearch(query),
+      false,
+      scope,
+    );
+    this.searchHits = {
+      lines: this.state.lines,
+      breaks: this.state.breaks,
+      query,
+      scope,
+      positions,
+    };
     return positions;
   }
 
@@ -428,6 +428,7 @@ export class SurfView implements Component {
           transcript?.user ?? [],
           transcript?.anchors ?? [],
           transcript?.part ?? [],
+          transcript?.breaks ?? [],
         )
       : this.open(lines, transcript, height);
     // A toggled block keeps the cursor where it was in that block, as far as the
@@ -456,6 +457,7 @@ export class SurfView implements Component {
   ): State {
     const at = this.deps.position();
     const state = createState(lines, {
+      breaks: transcript?.breaks,
       lineMeta: transcript?.meta,
       userMessages: transcript?.user,
       lineAnchors: transcript?.anchors,

@@ -215,6 +215,7 @@ function handleOperatorKey(
   if (operator.object !== null) {
     const object = textObject(
       state.lines,
+      state.breaks,
       state.cursor,
       operator.object,
       token,
@@ -423,6 +424,7 @@ function selectObject(state: State, prefix: "i" | "a", token: string): State {
   }
   const object = textObject(
     state.lines,
+    state.breaks,
     state.cursor,
     prefix,
     token,

@@ -152,6 +152,12 @@ export interface ActionEffects {
 
 export interface State {
   readonly lines: readonly string[];
+  /**
+   * What joins each row to the next in the text the chat rendered: `"\n"` for
+   * a line the message itself broke and a soft wrap's own separator otherwise.
+   * Empty when the reader does not know, which reads as every row a line.
+   */
+  readonly breaks: readonly string[];
   /** Message index per row; a change between two rows marks a new message. */
   readonly lineMeta: readonly number[];
   /** Per message index: true when the user sent it. */
@@ -239,6 +245,8 @@ export interface State {
 }
 
 interface CreateOptions {
+  /** What joins each row to the next; empty reads as a line break between every pair. */
+  breaks?: readonly string[];
   lineMeta?: readonly number[];
   userMessages?: readonly boolean[];
   /** Session entry id per row, which marks anchor to; empty without the chat. */
@@ -291,6 +299,7 @@ export function createState(
 ): State {
   const state: State = {
     lines: [...lines],
+    breaks: [...(options.breaks ?? [])],
     lineMeta: [...(options.lineMeta ?? [])],
     userMessages: [...(options.userMessages ?? [])],
     lineAnchors: [...(options.lineAnchors ?? [])],
@@ -341,10 +350,12 @@ export function setLines(
   userMessages: readonly boolean[],
   lineAnchors: readonly (string | null)[] = [],
   lineParts: readonly unknown[] = [],
+  breaks: readonly string[] = [],
 ): State {
   const next: State = {
     ...state,
     lines: [...lines],
+    breaks: [...breaks],
     lineMeta: [...lineMeta],
     userMessages: [...userMessages],
     lineAnchors: [...lineAnchors],
