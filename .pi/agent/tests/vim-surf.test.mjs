@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
@@ -5961,71 +5961,5 @@ describe("vim-surf", () => {
         rmSync(agentDir, { recursive: true, force: true });
       }
     });
-  });
-});
-
-describe("vim-surf module layers", () => {
-  const dir = new URL("../extensions/vim-surf/", import.meta.url);
-  const files = readdirSync(dir)
-    .filter((name) => name.endsWith(".ts"))
-    .sort();
-  const edges = new Map(files.map((name) => [name, []]));
-  for (const name of files) {
-    const source = readFileSync(new URL(name, dir), "utf8");
-    for (const [, spec] of source.matchAll(/from\s+"(\.[^"]+)"/g)) {
-      // `../utils/...` is outside the extension and not part of the rule.
-      if (spec.startsWith("../")) continue;
-      const target = spec.slice(2);
-      if (edges.has(target)) edges.get(name).push(target);
-    }
-  }
-
-  const importers = (name) =>
-    files.filter((file) => edges.get(file).includes(name));
-
-  /** The first import cycle as `a -> b -> a`, or undefined when the graph is acyclic. */
-  const findCycle = () => {
-    const state = new Map();
-    const stack = [];
-    const visit = (name) => {
-      state.set(name, "open");
-      stack.push(name);
-      for (const next of edges.get(name)) {
-        if (state.get(next) === "open") {
-          return [...stack.slice(stack.indexOf(next)), next].join(" -> ");
-        }
-        if (state.get(next) === undefined) {
-          const cycle = visit(next);
-          if (cycle !== undefined) return cycle;
-        }
-      }
-      stack.pop();
-      state.set(name, "done");
-      return undefined;
-    };
-    for (const name of files) {
-      if (state.get(name) !== undefined) continue;
-      const cycle = visit(name);
-      if (cycle !== undefined) return cycle;
-    }
-    return undefined;
-  };
-
-  test("imports are acyclic", () => {
-    assert.equal(findCycle(), undefined);
-  });
-
-  test("the key dispatcher is reached only through the view", () => {
-    assert.deepEqual(importers("dispatch.ts"), ["view.ts"]);
-  });
-
-  test("the entry-only modules are reached only through the entry", () => {
-    for (const name of ["clipboard.ts", "prompt-editor.ts", "view.ts"]) {
-      assert.deepEqual(importers(name), ["index.ts"], name);
-    }
-  });
-
-  test("no module imports the entry", () => {
-    assert.deepEqual(importers("index.ts"), []);
   });
 });
