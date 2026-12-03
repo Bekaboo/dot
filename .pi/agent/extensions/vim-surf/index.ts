@@ -95,16 +95,12 @@ import {
   type Component,
   CURSOR_MARKER,
   compositeTuiLine,
-  decodeKittyPrintable,
   fuzzyFilter,
-  getKeybindings,
   getNativeClipboard,
   Input,
-  type Keybinding,
   type KeybindingsManager,
   type KeyId,
   matchesKey,
-  parseKey,
   sliceByColumn,
   type TUI,
   type TuiMouseEvent,
@@ -128,6 +124,23 @@ import {
   SGR_RESET,
   TAB,
 } from "./cells.ts";
+import type {
+  Action,
+  Config,
+  Keymap,
+  PromptControl,
+  PromptEdit,
+} from "./config.ts";
+import {
+  compilePromptKeys,
+  DEFAULT_SCROLLOFF,
+  isRecord,
+  KEY_OPTIONS,
+  loadConfig,
+  normalizeKey,
+  resolveKeys,
+  typedChar,
+} from "./config.ts";
 import type {
   Bounds,
   CharHit,
@@ -173,6 +186,7 @@ import {
   wordForward,
 } from "./text.ts";
 
+export * from "./config.ts";
 // The test surface: module exports stay reachable from the extension entry.
 export * from "./text.ts";
 
@@ -183,278 +197,6 @@ const OVERLAY: Record<string, unknown> = {
   margin: { top: 0, right: 0, bottom: 0, left: 0 },
   anchor: "top-left",
 };
-
-/** Settings object that holds the reader's configuration. */
-const SETTINGS_KEY = "vimSurf";
-
-const SETTINGS_FILE = "settings.json";
-
-/** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
-export const DEFAULT_SCROLLOFF = 0;
-
-/**
- * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
- * `vimSurf.keys` are this object's keys.
- */
-export const DEFAULT_KEYS = {
-  down: ["j", "down"],
-  up: ["k", "up"],
-  left: ["h", "left"],
-  right: ["l", "right"],
-  wordNext: ["w"],
-  wordPrev: ["b"],
-  wordEnd: ["e"],
-  bigWordNext: ["W"],
-  bigWordPrev: ["B"],
-  bigWordEnd: ["E"],
-  wordEndBack: ["ge"],
-  bigWordEndBack: ["gE"],
-  charNext: ["f"],
-  charPrev: ["F"],
-  tillNext: ["t"],
-  tillPrev: ["T"],
-  charNextRepeat: [";"],
-  charPrevRepeat: [","],
-  lineStart: ["0", "home"],
-  lineEnd: ["$", "end"],
-  fileStart: ["gg"],
-  fileEnd: ["G"],
-  halfPageDown: ["ctrl+d"],
-  halfPageUp: ["ctrl+u"],
-  pageDown: ["ctrl+f", "pageDown"],
-  pageUp: ["ctrl+b", "pageUp"],
-  scrollDown: ["ctrl+e"],
-  scrollUp: ["ctrl+y"],
-  topLine: ["zt"],
-  centerLine: ["zz"],
-  bottomLine: ["zb"],
-  paragraphNext: ["}"],
-  paragraphPrev: ["{"],
-  matchBracket: ["%"],
-  percentJump: [],
-  userMessageNext: ["]]"],
-  userMessagePrev: ["[["],
-  searchForward: ["/"],
-  searchBackward: ["?"],
-  searchNext: ["n"],
-  searchPrev: ["N"],
-  searchPreviewNext: ["ctrl+g"],
-  searchPreviewPrev: ["ctrl+t"],
-  searchWordForward: ["*"],
-  searchWordBackward: ["#"],
-  jumpBackward: ["ctrl+o"],
-  jumpForward: ["ctrl+i", "tab"],
-  setMark: ["m"],
-  jumpMark: ["`"],
-  jumpMarkKeepJumps: ["g`"],
-  jumpMarkLine: ["'"],
-  jumpMarkLineKeepJumps: ["g'"],
-  searchForwardWithinSelection: ["alt+/"],
-  searchBackwardWithinSelection: ["alt+?"],
-  clearSearch: ["ctrl+l"],
-  select: ["v"],
-  selectLine: ["V"],
-  selectBlock: ["ctrl+v"],
-  reselect: ["gv"],
-  yank: ["y"],
-  yankLine: ["yy"],
-  yankToEnd: ["Y"],
-  swapEnds: ["o"],
-  swapSides: ["O"],
-  yankCode: ["y."],
-  putAfter: ["p"],
-  putBefore: ["P"],
-  openUri: ["gx"],
-  openFile: ["gf", "]f"],
-  openFold: ["zo"],
-  toggleFold: ["za"],
-  closeFold: ["zc"],
-  openAllFolds: ["zR"],
-  closeAllFolds: ["zM"],
-  close: ["q"],
-  closeInsert: ["i"],
-  quit: ["ZZ"],
-  quitForce: ["ZQ"],
-  restart: ["ZR"],
-  cancel: ["escape", "ctrl+c"],
-} as const satisfies Record<string, readonly string[]>;
-
-/**
- * Pi's own bindings, not the reader's: the shortcut that opens the reader, and
- * the key that leaves the prompt for it. They sit outside `DEFAULT_KEYS` because
- * the reader never dispatches them -- Pi takes one, the prompt editor the other.
- */
-export const ENTRY_KEYS = {
-  open: ["ctrl+q"],
-  fromPrompt: ["escape"],
-} as const satisfies Record<string, readonly string[]>;
-
-/** Everything the reader can do, in settings order. */
-export type Action = keyof typeof DEFAULT_KEYS;
-
-const ACTIONS = Object.keys(DEFAULT_KEYS) as Action[];
-
-/** Token sequences are joined with a separator no key can contain. */
-const SEP = "\u0000";
-
-interface Keymap {
-  /** Whole key sequences, keyed by their joined tokens. */
-  readonly actions: ReadonlyMap<string, Action>;
-  /** Every proper prefix of a longer sequence. */
-  readonly prefixes: ReadonlySet<string>;
-  /** Single-key sequences: `y` starts its operator without waiting for `yy`. */
-  readonly single: ReadonlyMap<string, Action>;
-  /** Keys the search prompt runs itself, before its editing keys see them. */
-  readonly promptControls: ReadonlyMap<string, PromptControl>;
-  /** The search prompt's editing keys, from Pi's editor bindings rather than `vimSurf.keys`. */
-  readonly promptEdits: ReadonlyMap<string, PromptEdit>;
-}
-
-/** What the prompt itself does with a key: vim's command-line keys. */
-type PromptControl =
-  | "abort"
-  | "finish"
-  | "searchPreviewNext"
-  | "searchPreviewPrev";
-
-/** A readline edit the search prompt performs, named by what it does, not by a key. */
-type PromptEdit =
-  | "left"
-  | "right"
-  | "wordLeft"
-  | "wordRight"
-  | "lineStart"
-  | "lineEnd"
-  | "deleteCharBackward"
-  | "deleteCharForward"
-  | "deleteWordBackward"
-  | "deleteWordForward"
-  | "deleteToStart"
-  | "deleteToEnd"
-  | "yank";
-
-/**
- * The prompt edits, each with the Pi keybinding it follows, in the order Pi's
- * input tries them: a key two actions share keeps the first.
- */
-const PROMPT_EDIT_ACTIONS: ReadonlyArray<readonly [PromptEdit, Keybinding]> = [
-  ["deleteCharBackward", "tui.editor.deleteCharBackward"],
-  ["deleteCharForward", "tui.editor.deleteCharForward"],
-  ["deleteWordBackward", "tui.editor.deleteWordBackward"],
-  ["deleteWordForward", "tui.editor.deleteWordForward"],
-  ["deleteToStart", "tui.editor.deleteToLineStart"],
-  ["deleteToEnd", "tui.editor.deleteToLineEnd"],
-  ["yank", "tui.editor.yank"],
-  ["left", "tui.editor.cursorLeft"],
-  ["right", "tui.editor.cursorRight"],
-  ["lineStart", "tui.editor.cursorLineStart"],
-  ["lineEnd", "tui.editor.cursorLineEnd"],
-  ["wordLeft", "tui.editor.cursorWordLeft"],
-  ["wordRight", "tui.editor.cursorWordRight"],
-];
-
-/** The tokens Pi's keybindings give `action`, in the reader's spelling. */
-function piKeys(
-  keybindings: KeybindingsManager,
-  action: Keybinding,
-): readonly string[] {
-  const tokens: string[] = [];
-  for (const key of keybindings.getKeys(action)) {
-    const token = canonicalKeyId(key);
-    if (token !== undefined) tokens.push(token);
-  }
-  return tokens;
-}
-
-/**
- * The prompt's keys: Pi's cancel and submit, then the reader's preview steps,
- * then Pi's editing keys. They are claimed in that order, as Pi's own input
- * tries them, so a key two of them name does the first. A preview step needs a
- * single key: a sequence would be typed into the query one key at a time.
- */
-function compilePromptKeys(
-  single: ReadonlyMap<string, Action>,
-  keybindings: KeybindingsManager,
-): Pick<Keymap, "promptControls" | "promptEdits"> {
-  const controls = new Map<string, PromptControl>();
-  const claim = (tokens: readonly string[], control: PromptControl): void => {
-    for (const token of tokens) {
-      if (!controls.has(token)) controls.set(token, control);
-    }
-  };
-  claim(piKeys(keybindings, "tui.select.cancel"), "abort");
-  claim(piKeys(keybindings, "tui.input.submit"), "finish");
-  for (const [token, action] of single) {
-    if (action === "searchPreviewNext" || action === "searchPreviewPrev") {
-      claim([token], action);
-    }
-  }
-  const edits = new Map<string, PromptEdit>();
-  for (const [edit, action] of PROMPT_EDIT_ACTIONS) {
-    for (const token of piKeys(keybindings, action)) {
-      if (!controls.has(token) && !edits.has(token)) edits.set(token, edit);
-    }
-  }
-  return { promptControls: controls, promptEdits: edits };
-}
-
-interface Resolution {
-  readonly action?: Action;
-  /** Keys held back while a longer sequence is still possible. */
-  readonly pending: readonly string[];
-}
-
-const MODIFIER_PREFIX = /^(ctrl|shift|alt|super)\+/i;
-
-const MODIFIERS = ["ctrl", "shift", "alt", "super"] as const;
-
-/** Named keys, keyed by lowercase spelling, valued by the token they produce. */
-const NAMED_KEYS: ReadonlyMap<string, string> = new Map([
-  ["escape", "escape"],
-  ["esc", "escape"],
-  ["enter", "enter"],
-  ["return", "enter"],
-  ["tab", "tab"],
-  ["space", "space"],
-  ["backspace", "backspace"],
-  ["delete", "delete"],
-  ["home", "home"],
-  ["end", "end"],
-  ["pageup", "pageUp"],
-  ["pagedown", "pageDown"],
-  ["up", "up"],
-  ["down", "down"],
-  ["left", "left"],
-  ["right", "right"],
-  ...Array.from(
-    { length: 12 },
-    (_, index) => [`f${index + 1}`, `f${index + 1}`] as const,
-  ),
-]);
-
-interface KeyOptions {
-  /** pi-tui `parseKey`: a key id such as "ctrl+d" or "escape". */
-  parseKey?(data: string): string | undefined;
-  /** pi-tui `decodeKittyPrintable`: the character of a Kitty CSI-u sequence. */
-  decodePrintable?(data: string): string | undefined;
-}
-
-interface Config {
-  /** Key ids registered with Pi to open the reader; empty leaves only `/surf`. */
-  readonly open: readonly string[];
-  /**
-   * Key that leaves the prompt for the reader while the prompt editor is in vim
-   * NORMAL mode; null turns the prompt entry off.
-   */
-  readonly fromPrompt: string | null;
-  /** Whether Pi's `hideThinkingBlock` starts thinking folded. */
-  readonly thinkingHidden: boolean;
-  /** Rows kept above and below the cursor; vim's `scrolloff`. */
-  readonly scrolloff: number;
-  /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
-  readonly pad: number;
-  readonly keys: Keymap;
-}
 
 type Mode = "normal" | "search" | "visual" | "visual-line" | "visual-block";
 
@@ -1086,11 +828,6 @@ const PI_MARKER = new RegExp(
   "g",
 );
 
-const KEY_OPTIONS: KeyOptions = {
-  parseKey,
-  decodePrintable: decodeKittyPrintable,
-};
-
 /** One open of the reader: Pi's overlay slot, the TUI it draws on, and its end. */
 interface OverlayMount {
   readonly ctx: ExtensionContext;
@@ -1291,290 +1028,6 @@ function uriUnder(state: State, styled: readonly string[]): string | null {
     (linked === null ? null : targetOf(linked)) ??
     uriAt(state.lines[row] ?? "", state.cursor.col)
   );
-}
-
-/** One character the user can see: a single grapheme that is not a control character. */
-const isPrintable = (text: string): boolean =>
-  [...text].length === 1 && !/\p{C}/u.test(text);
-
-/** The token a printable character arrives as: a space types as `space`. */
-const charToken = (char: string): string => (char === " " ? "space" : char);
-
-/** The character a token types, or null for a key that types none. */
-function typedChar(token: string): string | null {
-  const char = token === "space" ? " " : token;
-  return [...char].length === 1 ? char : null;
-}
-
-/**
- * Canonical key id for a settings value, or undefined when no key matches.
- * Single uppercase characters stay as they are: vim's `G` and `V` are
- * shift+letter, and the reader's tokens keep that spelling.
- */
-export function canonicalKeyId(raw: string): string | undefined {
-  const text = raw.trim();
-  if (text === "") return undefined;
-  if (isPrintable(text)) return charToken(text);
-  let rest = text;
-  const seen = new Set<string>();
-  for (
-    let match = MODIFIER_PREFIX.exec(rest);
-    match;
-    match = MODIFIER_PREFIX.exec(rest)
-  ) {
-    const modifier = match[1].toLowerCase();
-    if (seen.has(modifier)) return undefined;
-    seen.add(modifier);
-    rest = rest.slice(match[0].length);
-  }
-  const base =
-    rest.length === 1
-      ? charToken(rest.toLowerCase())
-      : NAMED_KEYS.get(rest.toLowerCase());
-  if (base === undefined) return undefined;
-  // Vim spells shift+letter as the uppercase letter, and so does the token set.
-  if (seen.size === 1 && seen.has("shift") && /^[a-z]$/.test(base)) {
-    return base.toUpperCase();
-  }
-  return [...MODIFIERS.filter((modifier) => seen.has(modifier)), base].join(
-    "+",
-  );
-}
-
-/**
- * Tokens one key spec stands for: `"ctrl+d"` and `"G"` are one token, `"gg"`
- * two. Undefined when a character or a name is not a key.
- */
-export function parseKeySpec(spec: string): readonly string[] | undefined {
-  const key = canonicalKeyId(spec);
-  if (key !== undefined) return [key];
-  const chars = [...spec.trim()];
-  // `+` is a modifier separator, so a sequence never contains one:
-  // `ctrl+ctrld` is a typo, not eight keys.
-  if (chars.length < 2 || chars.includes("+")) return undefined;
-  return chars.every(isPrintable) ? chars : undefined;
-}
-
-/**
- * Compile `vimSurf.keys` over the defaults.
- *
- * @param overrides - The `vimSurf.keys` object; each entry replaces that action's keys.
- * @param keybindings - Pi's keybindings, which the search prompt edits, submits
- *   and aborts by; defaults to the bindings Pi installed for this session.
- * @throws Error naming the offending property: unknown action, invalid key, or
- *   two actions on one sequence.
- */
-export function compileKeys(
-  overrides: Record<string, unknown> = {},
-  keybindings: KeybindingsManager = getKeybindings(),
-): Keymap {
-  for (const name of Object.keys(overrides)) {
-    if (!ACTIONS.includes(name as Action)) {
-      throw new Error(
-        `vimSurf.keys.${name}: not an action (${ACTIONS.join(", ")})`,
-      );
-    }
-  }
-  const sequences = new Map<string, Action>();
-  const prefixes = new Set<string>();
-  const single = new Map<string, Action>();
-  for (const action of ACTIONS) {
-    const value =
-      overrides[action] === undefined
-        ? DEFAULT_KEYS[action]
-        : overrides[action];
-    for (const spec of specsOf(value, `vimSurf.keys.${action}`)) {
-      const tokens = parseKeySpec(spec);
-      if (tokens === undefined) {
-        throw new Error(
-          `vimSurf.keys.${action}: ${JSON.stringify(spec)} is not a key`,
-        );
-      }
-      const joined = tokens.join(SEP);
-      const owner = sequences.get(joined);
-      if (owner === action) continue;
-      if (owner !== undefined) {
-        throw new Error(
-          `vimSurf.keys.${action}: ${JSON.stringify(spec)} is already bound to ${owner}`,
-        );
-      }
-      sequences.set(joined, action);
-      if (tokens.length === 1) single.set(joined, action);
-      for (let length = 1; length < tokens.length; length++) {
-        prefixes.add(tokens.slice(0, length).join(SEP));
-      }
-    }
-  }
-  return {
-    actions: sequences,
-    prefixes,
-    single,
-    ...compilePromptKeys(single, keybindings),
-  };
-}
-
-/** A settings value: one key spec, or a list of them for the same action. */
-function specsOf(value: unknown, name: string): readonly string[] {
-  if (typeof value === "string") return [value];
-  if (
-    Array.isArray(value) &&
-    value.every((entry) => typeof entry === "string")
-  ) {
-    return value;
-  }
-  throw new Error(`${name}: expected a key or a list of keys`);
-}
-
-/**
- * Feed one key token to the keymap: complete an action, hold the keys for a
- * longer sequence, or drop them. Keys that matched nothing start over, so `gg`
- * typed first and then `j` still moves down.
- *
- * @param immediate - Run a complete key at once even though a longer sequence
- *   starts with it. Visual modes set this so `y` yanks instead of waiting.
- */
-export function resolveKeys(
-  keymap: Keymap,
-  pending: readonly string[],
-  token: string,
-  immediate = false,
-): Resolution {
-  const tokens = [...pending, token];
-  const joined = tokens.join(SEP);
-  const action = keymap.actions.get(joined);
-  if (action !== undefined && (immediate || !keymap.prefixes.has(joined))) {
-    return { action, pending: [] };
-  }
-  if (keymap.prefixes.has(joined)) return { pending: tokens };
-  if (pending.length > 0) return resolveKeys(keymap, [], token);
-  return { pending: [] };
-}
-
-/** One chunk of terminal input as reader tokens; pasted text is one token per character. */
-export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
-  if (data === "") return [];
-  const key = options.decodePrintable?.(data) ?? options.parseKey?.(data);
-  // pi-tui's ids and the settings' ids meet in one canonical spelling.
-  if (key !== undefined) return [canonicalKeyId(key) ?? key];
-  // A single character pi-tui does not name (non-ASCII) and pasted text: one
-  // token per code point. Escape sequences fail `isPrintable` and stay dropped.
-  const chars = [...data];
-  return chars.every(isPrintable) ? chars.map(charToken) : [];
-}
-
-/**
- * Read and validate the `vimSurf` settings.
- *
- * @param settings - Parsed `settings.json`.
- * @throws Error naming the offending property when a value is not a key id.
- */
-export function readConfig(settings: unknown): Config {
-  const thinkingHidden =
-    isRecord(settings) && settings.hideThinkingBlock === true;
-  // Pi pads the transcript by its `outputPad` setting, 0 or 1; its own
-  // `getOutputPad` treats anything but 0 as 1.
-  const pad = isRecord(settings) && settings.outputPad === 0 ? 0 : 1;
-  const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
-  if (raw === undefined) {
-    return {
-      open: [...ENTRY_KEYS.open],
-      fromPrompt: ENTRY_KEYS.fromPrompt[0],
-      thinkingHidden,
-      scrolloff: DEFAULT_SCROLLOFF,
-      pad,
-      keys: compileKeys(),
-    };
-  }
-  if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
-  for (const name of Object.keys(raw)) {
-    if (
-      name !== "open" &&
-      name !== "fromPrompt" &&
-      name !== "scrolloff" &&
-      name !== "keys"
-    ) {
-      throw new Error(
-        `${SETTINGS_KEY}.${name}: not a setting (open, fromPrompt, scrolloff, keys)`,
-      );
-    }
-  }
-  const keys = raw.keys ?? {};
-  if (!isRecord(keys))
-    throw new Error(`${SETTINGS_KEY}.keys must be an object`);
-  return {
-    open: openKeys(raw.open),
-    fromPrompt: promptKey(raw.fromPrompt),
-    thinkingHidden,
-    scrolloff: scrolloffSetting(raw.scrolloff),
-    pad,
-    keys: compileKeys(keys),
-  };
-}
-
-/**
- * Read `<agentDir>/settings.json`. The file is read directly because Pi refuses
- * action calls while extensions load, and the open keys must be known before
- * the shortcut is registered.
- *
- * @param agentDir - Pi's agent directory, normally `~/.pi/agent`.
- * @param readFile - Reads a file, or returns undefined when there is none.
- */
-export function loadConfig(
-  agentDir: string,
-  readFile: (path: string) => string | undefined,
-): Config {
-  const raw = readFile(join(agentDir, SETTINGS_FILE));
-  if (raw === undefined) return readConfig({});
-  let settings: unknown;
-  try {
-    settings = JSON.parse(raw);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${SETTINGS_FILE} is not valid JSON: ${reason}`);
-  }
-  return readConfig(settings);
-}
-
-/** `vimSurf.scrolloff`: rows kept above and below the cursor. */
-function scrolloffSetting(value: unknown): number {
-  if (value === undefined) return DEFAULT_SCROLLOFF;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new Error(
-      `${SETTINGS_KEY}.scrolloff: ${JSON.stringify(value)} is not a whole number of rows`,
-    );
-  }
-  return value;
-}
-
-/** `vimSurf.fromPrompt`: a key id, null to turn the prompt entry off. */
-function promptKey(value: unknown): string | null {
-  if (value === undefined) return ENTRY_KEYS.fromPrompt[0];
-  if (value === null || value === false) return null;
-  const key = typeof value === "string" ? canonicalKeyId(value) : undefined;
-  if (key === undefined) {
-    throw new Error(
-      `${SETTINGS_KEY}.fromPrompt: ${JSON.stringify(value)} is not a key or null`,
-    );
-  }
-  return key;
-}
-
-function openKeys(value: unknown): readonly string[] {
-  if (value === undefined) return [...ENTRY_KEYS.open];
-  const list = Array.isArray(value) ? value : [value];
-  return list.map((entry) => {
-    const key = typeof entry === "string" ? canonicalKeyId(entry) : undefined;
-    if (key === undefined) {
-      throw new Error(
-        `${SETTINGS_KEY}.open: ${JSON.stringify(entry)} is not a key`,
-      );
-    }
-    return key;
-  });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
