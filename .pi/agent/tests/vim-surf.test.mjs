@@ -29,7 +29,8 @@ import {
   resolveKeys,
 } from "../extensions/vim-surf/config.ts";
 import { handleKey } from "../extensions/vim-surf/dispatch.ts";
-import vimSurf, { resolveTarget } from "../extensions/vim-surf/index.ts";
+import vimSurf from "../extensions/vim-surf/index.ts";
+import { resolveTarget } from "../extensions/vim-surf/open.ts";
 import {
   enterInsert,
   entersReader,
@@ -5719,7 +5720,12 @@ describe("vim-surf module layers", () => {
   });
 
   test("the entry-only modules are reached only through the entry", () => {
-    for (const name of ["clipboard.ts", "prompt-editor.ts", "view.ts"]) {
+    for (const name of [
+      "clipboard.ts",
+      "open.ts",
+      "prompt-editor.ts",
+      "view.ts",
+    ]) {
       assert.deepEqual(importers(name), ["index.ts"], name);
     }
   });
