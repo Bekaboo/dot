@@ -4060,6 +4060,7 @@ describe("vim-surf", () => {
         position: () => ({ top: 0, following: true }),
         lastCursor: () => undefined,
         chat: () => chat,
+        showHardwareCursor: () => false,
         keymap,
         normalize: (data) => normalizeKey(data, KEY_OPTIONS),
         copy: async () => {},
@@ -4088,6 +4089,41 @@ describe("vim-surf", () => {
         "the cursor starts on the last row",
       );
       assert.equal(rows[2].trim(), "");
+    });
+
+    test("the hardware cursor setting leaves the cursor cell to the terminal", () => {
+      const off = mount(["one", "two"]);
+      const painted = off.view.render(20);
+      assert.doesNotMatch(painted.join(""), /\x1b_pi:/, "no marker by default");
+      assert.match(text(painted)[1], /^\[t\]wo/, "the cell is painted");
+
+      const on = mount(["one", "two"], { showHardwareCursor: () => true });
+      const rows = on.view.render(20);
+      const marked = rows.filter((row) => row.includes(CURSOR_MARKER));
+      assert.equal(marked.length, 1, "one row carries the cursor marker");
+      assert.match(
+        plain(marked[0]),
+        /^two/,
+        "the marked cell keeps its colours",
+      );
+      assert.equal(
+        visibleWidth(marked[0].slice(0, marked[0].indexOf(CURSOR_MARKER))),
+        0,
+        "the marker sits on the cursor cell",
+      );
+    });
+
+    test("the query takes the hardware cursor while the box is up", () => {
+      const { view } = mount(["one", "two", "one", "zzz"], {
+        showHardwareCursor: () => true,
+      });
+      view.perform("searchForward");
+      view.handleInput("o");
+      const rows = view.render(20);
+      assert.match(text(rows)[0], /^\[o\]ne/, "the preview keeps a drawn cell");
+      const marked = rows.filter((row) => row.includes(CURSOR_MARKER));
+      assert.equal(marked.length, 1, "the transcript cursor is not marked");
+      assert.match(plain(marked[0]), /^│\/o /, "the query's cell is marked");
     });
 
     test("actions move the cursor and close the overlay", () => {
@@ -5334,6 +5370,7 @@ describe("vim-surf", () => {
           terminal: { rows: 6, columns: 30 },
           requestRender: () => {},
           getPrimaryScrollView: () => scrollView,
+          getShowHardwareCursor: () => false,
           currentLayout: {
             root: {
               children: [
@@ -5490,6 +5527,7 @@ describe("vim-surf", () => {
           terminal: { rows: 6, columns: 30 },
           requestRender: () => {},
           getPrimaryScrollView: () => scrollView,
+          getShowHardwareCursor: () => false,
           currentLayout: {
             root: {
               children: [

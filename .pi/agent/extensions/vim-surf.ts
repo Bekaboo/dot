@@ -93,6 +93,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
+  CURSOR_MARKER,
   compositeTuiLine,
   decodeKittyPrintable,
   fuzzyFilter,
@@ -1037,6 +1038,15 @@ export const DEFAULT_STYLE: PaintStyle = {
   dim: (text) => `\x1b[2m${text}\x1b[22m`,
 };
 
+/**
+ * The reader's paint with its cursor cell left to the terminal: a zero-width
+ * marker moves Pi's hardware cursor onto the cell, and the cell keeps the
+ * chat's own colours, as Pi's editor does when `showHardwareCursor` is on.
+ */
+function withCursorMarker(style: PaintStyle): PaintStyle {
+  return { ...style, cursor: (text) => `${CURSOR_MARKER}${text}` };
+}
+
 /** pi-tui lays cards out counting a tab as 3 columns, so the reader draws it that way. */
 const TAB = "   ";
 
@@ -1116,6 +1126,8 @@ interface SurfDeps {
   beforeRender?(): void;
   /** Pi's chat container, or undefined when its layout is unknown. */
   chat(): ChatLike | undefined;
+  /** Pi's `showHardwareCursor`: the terminal draws the cursor, not a painted cell. */
+  showHardwareCursor(): boolean;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   scrolloff: number;
   /**
@@ -5472,9 +5484,20 @@ export class SurfView implements Component {
     this.state = this.read(width, this.height(), this.state);
     const slice = visibleSlice(this.state);
     for (const row of slice.rows) row.styled = this.styled[row.row];
-    const rows = paintRows(slice, width, this.state.height, this.style);
+    // The terminal cursor goes to the frame's lowest marked row, so while the
+    // search box is up the marker belongs to the query, not to the transcript.
+    const searching = this.state.mode === "search";
+    const cursorStyle = this.deps.showHardwareCursor()
+      ? withCursorMarker(this.style)
+      : this.style;
+    const rows = paintRows(
+      slice,
+      width,
+      this.state.height,
+      searching ? this.style : cursorStyle,
+    );
     this.sync();
-    if (this.state.mode !== "search") {
+    if (!searching) {
       this.searchHits = null;
       return rows;
     }
@@ -5484,7 +5507,7 @@ export class SurfView implements Component {
       width,
       prompt,
       1 + this.state.searchCursor,
-      this.style,
+      cursorStyle,
       this.result(),
     );
   }
@@ -6463,6 +6486,7 @@ class Surf {
         if (applyMargin(options, region)) tui.requestRender();
       },
       chat: () => findChat(tui),
+      showHardwareCursor: () => tui.getShowHardwareCursor(),
       scrolloff: this.config.scrolloff,
       pad: this.config.pad,
       sync: (top, following) =>
