@@ -181,6 +181,7 @@ class Surf {
           readClipboard,
           copy: writeClipboard,
           notify: (text, level) => ctx.ui.notify(text, level),
+          style: themed(ctx.ui.theme),
           open: (target, tui) =>
             openTarget(target, {
               cwd: ctx.cwd,

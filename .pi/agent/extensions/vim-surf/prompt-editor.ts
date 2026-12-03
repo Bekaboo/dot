@@ -21,7 +21,7 @@ import {
 } from "./config.ts";
 import { handleKey } from "./dispatch.ts";
 import { keepRegister, lastRegister } from "./register.ts";
-import { DEFAULT_STYLE } from "./rows.ts";
+import { DEFAULT_STYLE, type PaintStyle } from "./rows.ts";
 import {
   copyRange,
   copyRows,
@@ -164,6 +164,7 @@ class PromptSession {
   private readonly editor: EditorLike;
   private readonly forwardKey: (data: string) => void;
   private readonly options: Required<PromptOptions>;
+  private readonly style: PaintStyle;
   private readonly runner: ReturnType<typeof promptRunner>;
   private state: State;
   private redoStack: Snapshot[] = [];
@@ -203,7 +204,9 @@ class PromptSession {
       copy: options.copy ?? writeClipboard,
       notify: options.notify ?? (() => {}),
       open: options.open ?? (async () => {}),
+      style: options.style ?? DEFAULT_STYLE,
     };
+    this.style = this.options.style;
     this.state = this.readState("insert");
     const hooks: PromptHooks = {
       undo: () => this.undo(),
@@ -425,6 +428,7 @@ class PromptSession {
         range.from,
         range.to,
         segment.startCol,
+        this.style,
       );
     }
     return out;
@@ -1767,6 +1771,7 @@ function paintSelection(
   from: number,
   to: number,
   startCol: number,
+  style: PaintStyle,
 ): string {
   let out = "";
   let last = 0;
@@ -1775,7 +1780,7 @@ function paintSelection(
   let run = "";
   const flush = (): void => {
     if (run === "") return;
-    out += DEFAULT_STYLE.selection(run);
+    out += style.selection(run);
     run = "";
   };
   const text = (chunk: string): void => {
