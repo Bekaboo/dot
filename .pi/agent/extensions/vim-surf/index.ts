@@ -8,6 +8,10 @@
  *
  * Esc in the prompt's vim NORMAL mode enters the reader too (`vimSurf.fromPrompt`);
  * overlays keep their own Esc, because the prompt editor never sees their keys.
+ * The prompt runs the same motions, objects, search and marks in NORMAL, plus
+ * the editing keys: insert commands, `d`/`c`/`y`, `x`, `s`, `r`, `~`, `D`, `J`,
+ * indent, case and reflow operators, `p`/`P`, undo, redo and repeat. INSERT is
+ * Pi's own editor, so every key it has keeps working there.
  *
  * Default keys, all replaceable in `vimSurf.keys`, count are supported, e.g.
  * `5j`, `3gg`, `2ctrl+d`, `5yy`:
