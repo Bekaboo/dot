@@ -113,8 +113,8 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 
-import { listRow, padLeft } from "./utils/overlay.ts";
-import { PAGE_PADDING_X, windowStart } from "./utils/page.ts";
+import { listRow, padLeft } from "../utils/overlay.ts";
+import { PAGE_PADDING_X, windowStart } from "../utils/page.ts";
 
 /** Starting overlay box; the chat's own region replaces it once the TUI is known. */
 const OVERLAY: Record<string, unknown> = {

@@ -67,7 +67,7 @@ import vimSurf, {
   wordBackward,
   wordEnd,
   wordForward,
-} from "../extensions/vim-surf.ts";
+} from "../extensions/vim-surf/index.ts";
 
 // The hint helpers in Pi's finders paint with Pi's global theme, so a test that
 // renders one needs the theme the app would have initialized.
