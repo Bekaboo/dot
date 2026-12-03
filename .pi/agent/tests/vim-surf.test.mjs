@@ -6352,6 +6352,25 @@ describe("vim-surf", () => {
       });
     });
 
+    test("a linewise selection takes the whole line from wherever it starts", () => {
+      const state = reader(PROSE, PROSE_BREAKS, { row: 1, col: 5 });
+      const rows = visibleSlice(ran(state, "selectLine").state).rows;
+      assert.deepEqual(
+        rows.slice(0, 4).map((row) => row.selection),
+        [
+          { start: 0, end: PROSE[0].length },
+          { start: 0, end: PROSE[1].length },
+          { start: 0, end: PROSE[2].length },
+          undefined,
+        ],
+        "every row the line wrapped onto is selected, and the next line is not",
+      );
+      assert.equal(
+        copied(state, "selectLine", "yank"),
+        "The quick brown fox jumps over the lazy dog and keeps running.\n",
+      );
+    });
+
     test("a linewise selection over rows takes the whole lines they belong to", () => {
       assert.equal(
         copied(

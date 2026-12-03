@@ -369,10 +369,26 @@ export function selectionBounds(state: State): Bounds | null {
   const anchorFirst =
     anchor.row < cursor.row ||
     (anchor.row === cursor.row && anchor.col <= cursor.col);
+  const start = anchorFirst ? anchor : cursor;
+  const end = anchorFirst ? cursor : anchor;
+  if (mode === "visual-line") {
+    // A line selection covers whole lines, so it reaches every row the lines of
+    // its ends wrapped onto, wherever on them the cursor stands.
+    return {
+      start: {
+        row: lineAt(state.lines, state.breaks, start.row).start,
+        col: 0,
+      },
+      end: { row: lineAt(state.lines, state.breaks, end.row).end, col: 0 },
+      linewise: true,
+      block: false,
+      toLineEnd: false,
+    };
+  }
   return {
-    start: anchorFirst ? anchor : cursor,
-    end: anchorFirst ? cursor : anchor,
-    linewise: mode === "visual-line",
+    start,
+    end,
+    linewise: false,
     block: false,
     toLineEnd: false,
   };
