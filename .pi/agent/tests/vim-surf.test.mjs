@@ -5811,6 +5811,24 @@ describe("vim-surf", () => {
       assert.equal(at.text(), "X  alpha");
     });
 
+    test("screen-row motions follow a wrapped prompt line", () => {
+      const at = open();
+      at.type("abcdefghijklmnopqrstuvwxyz");
+      at.leave();
+      at.press("fileStart");
+      at.wrapped.render(10);
+      at.press("displayDown");
+      assert.equal(at.cursor().line, 0);
+      assert.ok(at.cursor().col > 0, "gj moves within the wrapped line");
+      const down = at.cursor().col;
+      at.press("displayUp");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+      at.press("displayDown");
+      assert.equal(at.cursor().col, down);
+      at.press("displayLineEnd");
+      assert.ok(at.cursor().col < 25, "g$ stops at the end of its screen row");
+    });
+
     test("a search query keeps the spaces it types", () => {
       const at = open();
       at.type("alpha beta alpha beta");

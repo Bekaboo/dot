@@ -215,6 +215,8 @@ class PromptSession {
       insertBlock: (state, left) => this.beginBlockInsert(state, left),
       lastInsert: () => this.lastInsertPos,
       changeJump: (state, step, count) => this.changeJump(state, step, count),
+      displayMove: (state, action, count) =>
+        this.displayMove(state, action, count),
     };
     this.runner = promptRunner(hooks);
   }
@@ -642,6 +644,43 @@ class PromptSession {
     return Math.max(1, Math.floor(rows * 0.3));
   }
 
+  /** `gj`/`gk` and `g0`/`g$`: move by screen row, not logical line. */
+  private displayMove(
+    state: State,
+    action: "displayDown" | "displayUp" | "displayLineStart" | "displayLineEnd",
+    count: number,
+  ): State | null {
+    const layout = this.editor.buildVisualLineMap?.(
+      this.editor.lastWidth ?? 80,
+    );
+    if (layout === undefined) return null;
+    const index = visualIndex(layout, state.cursor);
+    if (index < 0) return null;
+    const segment = layout[index];
+    if (action === "displayLineStart") {
+      return move(state, {
+        row: segment.logicalLine,
+        col: segment.startCol,
+      });
+    }
+    if (action === "displayLineEnd") {
+      return move(state, {
+        row: segment.logicalLine,
+        col: segment.startCol + Math.max(0, segment.length - 1),
+      });
+    }
+    const step = action === "displayDown" ? count : -count;
+    const targetIndex = clamp(index + step, 0, layout.length - 1);
+    if (targetIndex === index) return state;
+    const target = layout[targetIndex];
+    const offset = state.cursor.col - segment.startCol;
+    const last = Math.max(0, target.length - 1);
+    return move(state, {
+      row: target.logicalLine,
+      col: target.startCol + clamp(offset, 0, last),
+    });
+  }
+
   /** Keep the cell a change was made at, dropping any newer ones. */
   private recordChange(at: Pos): void {
     if (this.replaying) return;
@@ -851,6 +890,12 @@ interface PromptHooks {
   lastInsert(): Pos | null;
   /** Go `count` entries older or newer in the change list. */
   changeJump(state: State, step: 1 | -1, count: number): State;
+  /** A screen-row motion; null when Pi's layout is unknown. */
+  displayMove(
+    state: State,
+    action: "displayDown" | "displayUp" | "displayLineStart" | "displayLineEnd",
+    count: number,
+  ): State | null;
 }
 
 /** Remember the characters a plain edit takes, before taking them. */
@@ -953,6 +998,14 @@ function runEdit(
   hooks: PromptHooks,
 ): State | undefined {
   switch (action) {
+    case "displayDown":
+    case "displayUp":
+    case "displayLineStart":
+    case "displayLineEnd": {
+      const moved = hooks.displayMove(state, action, count);
+      if (moved !== null) return moved;
+      return runAction(state, action, effects, count);
+    }
     case "insertBefore":
       return insertAt(state, state.cursor);
     case "insertAfter":
@@ -1734,6 +1787,22 @@ export function installPromptEntry(
   };
   Object.defineProperty(factory, OURS, { value: true });
   setEditorComponent.call(ui, factory);
+}
+
+/** The visible segment a logical position sits in, or -1 when none does. */
+function visualIndex(layout: readonly VisualSegment[], at: Pos): number {
+  for (let index = 0; index < layout.length; index++) {
+    const segment = layout[index];
+    if (segment.logicalLine !== at.row) continue;
+    const end = segment.startCol + segment.length;
+    if (at.col < end) return index;
+    const next = layout[index + 1];
+    if (at.col === end && next?.logicalLine !== at.row) return index;
+  }
+  const last = layout.findLastIndex(
+    (segment) => segment.logicalLine === at.row,
+  );
+  return last;
 }
 
 /** One visible segment of a logical line, as Pi's editor laid it out. */
