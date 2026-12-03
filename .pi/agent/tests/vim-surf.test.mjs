@@ -5718,9 +5718,9 @@ describe("vim-surf module layers", () => {
     assert.deepEqual(importers("dispatch.ts"), ["view.ts"]);
   });
 
-  test("the overlay component is reached only through the entry", () => {
-    for (const file of importers("view.ts")) {
-      assert.equal(file, "index.ts", `${file} imports view.ts`);
+  test("the entry-only modules are reached only through the entry", () => {
+    for (const name of ["clipboard.ts", "view.ts"]) {
+      assert.deepEqual(importers(name), ["index.ts"], name);
     }
   });
 

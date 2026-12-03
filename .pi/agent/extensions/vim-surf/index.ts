@@ -81,19 +81,14 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
 import {
-  copyToClipboard,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ExtensionContext,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import {
-  getNativeClipboard,
-  type KeyId,
-  matchesKey,
-  type TUI,
-} from "@earendil-works/pi-tui";
+import { type KeyId, matchesKey, type TUI } from "@earendil-works/pi-tui";
 import { ESC } from "./cells.ts";
+import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Config } from "./config.ts";
 import {
   compilePromptKeys,
@@ -310,14 +305,6 @@ export function enterInsert(): void {
   if (editor === undefined) return;
   const status = vimStatus(editor);
   if (status !== undefined && status.mode !== "insert") editor.handleInput("i");
-}
-
-/**
- * The system clipboard's text: null when it holds none, undefined where there
- * is no clipboard to read.
- */
-async function clipboardText(): Promise<string | null | undefined> {
-  return await getNativeClipboard()?.getText();
 }
 
 /**
@@ -699,8 +686,8 @@ class Surf {
         ...compilePromptKeys(this.config.keys.single, keybindings),
       },
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
-      copy: (text) => copyToClipboard(text),
-      readClipboard: clipboardText,
+      copy: writeClipboard,
+      readClipboard,
       open: (target) =>
         openTarget(target, { cwd: ctx.cwd, home: homedir(), tui }),
       fold: (block, mode) => foldBlock(block, mode, this.config.thinkingHidden),
