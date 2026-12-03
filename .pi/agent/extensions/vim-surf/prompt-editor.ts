@@ -1383,7 +1383,7 @@ function startPromptOperator(
 ): State {
   return {
     ...state,
-    operator: { count, key: "g", action, object: null },
+    operator: { count, key: "g", action, object: null, force: false },
     count: null,
     pending: [],
   };

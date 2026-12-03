@@ -223,7 +223,13 @@ export function handleKey(
 function startOperator(state: State, key: string, action: Action): State {
   return {
     ...state,
-    operator: { count: state.count ?? 1, key, action, object: null },
+    operator: {
+      count: state.count ?? 1,
+      key,
+      action,
+      object: null,
+      force: false,
+    },
     operatorKeys: [],
     count: null,
     pending: [],
@@ -256,7 +262,7 @@ function handleOperatorKey(
     return operate(clearOperator(state), effects, operator.action, {
       start: object.start,
       end: object.end,
-      linewise: object.linewise,
+      linewise: object.linewise && !operator.force,
     });
   }
   if (state.operatorKeys.length === 0 && isObjectPrefix(token)) {
@@ -269,7 +275,11 @@ function handleOperatorKey(
   // The operator's own key is still a prefix, so `yy` and `y.` resolve as the
   // sequences the settings bind; a key that starts no sequence resolves alone.
   const held =
-    state.operatorKeys.length > 0 ? state.operatorKeys : [operator.key];
+    state.operatorKeys.length > 0
+      ? state.operatorKeys
+      : operator.force
+        ? []
+        : [operator.key];
   const resolution = resolveKeys(keymap, held, token, false);
   if (resolution.action === undefined) {
     return { ...state, operatorKeys: resolution.pending };
@@ -278,6 +288,10 @@ function handleOperatorKey(
     resolution.action,
     state.count !== null || operator.count > 1,
   );
+  // `v` after an operator forces its motion characterwise and inclusive.
+  if (action === "select" && !operator.force) {
+    return { ...state, operator: { ...operator, force: true } };
+  }
   const moved: State = {
     ...state,
     operator,
@@ -331,7 +345,7 @@ function handleOperatorKey(
   if (target === null) {
     return operate(clearOperator(moved), effects, operator.action, null);
   }
-  if (LINEWISE_MOTIONS.has(action)) {
+  if (LINEWISE_MOTIONS.has(action) && !operator.force) {
     const [start, end] = linewiseRows(
       moved.lines,
       action,
@@ -352,7 +366,7 @@ function handleOperatorKey(
     charOperatorRange(
       moved,
       target,
-      !EXCLUSIVE_MOTIONS.has(motion) || target.ranOut,
+      operator.force || !EXCLUSIVE_MOTIONS.has(motion) || target.ranOut,
       FORWARD_MOTIONS.has(motion),
     ),
   );
@@ -454,7 +468,7 @@ function takeCharArgument(
     charOperatorRange(
       run.state,
       { pos: run.hit.pos, ranOut: false },
-      forward,
+      operator.force || forward,
       forward,
     ),
   );
@@ -535,7 +549,7 @@ function repeatOperatorCharSearch(
     charOperatorRange(
       run.state,
       { pos: run.hit.pos, ranOut: false },
-      forward,
+      operator.force || forward,
       forward,
     ),
   );

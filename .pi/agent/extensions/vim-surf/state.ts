@@ -31,6 +31,8 @@ export interface Operator {
   readonly action: Action;
   /** `i` or `a` typed: the object prefix, waiting for the object's key. */
   readonly object: "i" | "a" | null;
+  /** `v` typed: force the motion characterwise and inclusive. */
+  readonly force: boolean;
 }
 
 /** A character motion waiting for its character, as `f` does. */

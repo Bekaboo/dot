@@ -5563,6 +5563,33 @@ describe("vim-surf", () => {
       );
     });
 
+    test("the force motion makes an operator characterwise and inclusive", async () => {
+      const at = open();
+      at.type("abc\ndef");
+      at.leave();
+      at.press("fileStart");
+      at.press("yank");
+      at.press("select");
+      at.press("down");
+      await tick();
+      assert.deepEqual(
+        at.calls.copied,
+        ["abc\nd"],
+        "a forced line motion covers characters, not whole rows",
+      );
+    });
+
+    test("the force motion includes the character it lands on", () => {
+      const at = open();
+      at.type("one two");
+      at.leave();
+      at.press("fileStart");
+      at.press("delete");
+      at.press("select");
+      at.press("wordNext");
+      assert.equal(at.text(), "wo");
+    });
+
     test("counts repeat motions and operators", () => {
       const at = open();
       at.type("one two three four");
