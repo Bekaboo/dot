@@ -7,13 +7,15 @@
  */
 
 import { cells, GRAPHEMES, PRINTABLE_ASCII } from "./cells.ts";
-import { DEFAULT_SCROLLOFF } from "./config.ts";
+import { type Action, DEFAULT_SCROLLOFF } from "./config.ts";
 import type { SearchPrompt } from "./search.ts";
 import type { Bounds, CharMotion, Pos } from "./text.ts";
 import { clamp } from "./text.ts";
 
 export type Mode =
   | "normal"
+  | "insert"
+  | "replace"
   | "search"
   | "visual"
   | "visual-line"
@@ -25,6 +27,8 @@ export interface Operator {
   readonly count: number;
   /** The key that started it, so `yy` and `y.` can still be found as sequences. */
   readonly key: string;
+  /** The action the operator runs when its range arrives. */
+  readonly action: Action;
   /** `i` or `a` typed: the object prefix, waiting for the object's key. */
   readonly object: "i" | "a" | null;
 }
@@ -102,6 +106,33 @@ export interface ActionEffects {
   foldAll(mode: FoldAllMode): void;
 }
 
+/** Run one action against a reader state; the prompt editor supplies its own table. */
+export type ActionRunner = (
+  state: State,
+  action: Action,
+  effects: ActionEffects,
+  count?: number,
+  styled?: readonly string[],
+) => State;
+
+/** The text an operator covers: characters end included, or whole rows. */
+export type OperatorRange =
+  | {
+      readonly linewise: boolean;
+      readonly start: Pos;
+      readonly end: Pos;
+    }
+  /** `y.` and the prompt's paragraph block, which the applier resolves itself. */
+  | { readonly code: true };
+
+/** Apply an operator to the range it found; null when the motion found nothing. */
+export type OperatorApplier = (
+  state: State,
+  effects: ActionEffects,
+  action: Action,
+  range: OperatorRange | null,
+) => State;
+
 export interface State {
   readonly lines: readonly string[];
   /**
@@ -153,6 +184,8 @@ export interface State {
   /** Keys held back while a longer motion after the operator is still possible. */
   readonly operatorKeys: readonly string[];
   readonly charWaiting: CharWaiting | null;
+  /** `r` waiting for its replacement character; the prompt editor's own. */
+  readonly replaceWaiting: number | null;
   /**
    * The last `f`/`F`/`t`/`T` typed, which `;` and `,` repeat. Its `kind` is the
    * direction of that explicit motion: `;` repeats it and `,` reverses it, so
@@ -269,6 +302,7 @@ export function createState(
     operator: null,
     operatorKeys: [],
     charWaiting: null,
+    replaceWaiting: null,
     charSearch: null,
     prompt: null,
     searchQuery: null,
@@ -351,6 +385,7 @@ export function clearOperator(state: State): State {
     operator: null,
     operatorKeys: [],
     charWaiting: null,
+    replaceWaiting: null,
     count: null,
   };
 }

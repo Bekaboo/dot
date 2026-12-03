@@ -20,17 +20,21 @@ import { resolveKeys, typedChar } from "./config.ts";
 import { jumped } from "./jumplist.ts";
 import { markChar, markPos, setMark } from "./marks.ts";
 import { handleSearchKey } from "./search.ts";
-import {
-  copyRange,
-  copyRows,
-  copyTo,
-  linewiseRows,
-  nothingToYank,
-} from "./selection.ts";
-import type { ActionEffects, MarkWaiting, Operator, State } from "./state.ts";
+import { charRange, copyRange, copyRows, linewiseRows } from "./selection.ts";
+import type {
+  ActionEffects,
+  ActionRunner,
+  MarkWaiting,
+  Operator,
+  OperatorApplier,
+  OperatorRange,
+  State,
+} from "./state.ts";
 import { clearOperator, firstNonBlank, move } from "./state.ts";
-import type { CharMotion } from "./text.ts";
+import type { CharMotion, MotionTarget } from "./text.ts";
 import {
+  bigClassAt,
+  classAt,
   FORWARD_CHAR_MOTIONS,
   isObjectPrefix,
   lineAt,
@@ -128,6 +132,19 @@ const CHAR_MOTIONS: ReadonlyMap<Action, CharMotion> = new Map<
 /** Digits up to 9999, as vim counts are. */
 const MAX_COUNT = 9999;
 
+/** Actions that open an operator and wait for its motion or object. */
+const OPERATOR_ACTIONS: ReadonlySet<Action> = new Set<Action>([
+  "yank",
+  "delete",
+  "change",
+]);
+
+/** What runs the actions a keymap resolves; the prompt editor replaces the table. */
+export interface Dispatch {
+  readonly run?: ActionRunner;
+  readonly operate?: OperatorApplier;
+}
+
 /**
  * Handle one key token: hold it for a sequence, type into the search prompt, or
  * run the action it completes.
@@ -144,27 +161,38 @@ export function handleKey(
   token: string,
   keymap: Keymap,
   styled: readonly string[] = [],
+  dispatch: Dispatch = {},
 ): State {
+  const run = dispatch.run ?? runAction;
+  const operate = dispatch.operate ?? yankOperator;
   if (state.mode === "search") {
     return handleSearchKey(state, effects, token, keymap);
   }
   if (state.charWaiting !== null)
-    return takeCharArgument(state, effects, token);
+    return takeCharArgument(state, effects, token, operate);
   if (state.markWaiting !== null) {
     return takeMarkKey(state, effects, token, state.markWaiting);
   }
   if (state.operator !== null) {
-    return handleOperatorKey(state, effects, state.operator, token, keymap);
+    return handleOperatorKey(
+      state,
+      effects,
+      state.operator,
+      token,
+      keymap,
+      operate,
+    );
   }
   if (state.visualObject !== null) {
     return selectObject(state, state.visualObject, token);
   }
   const visual = state.mode !== "normal";
   const held = state.pending.length > 0;
-  // `y` opens its operator before the keymap sees it: `y` is also the start of
-  // `yy` and `y.`, so the keymap alone would only ever hold it.
-  if (!(visual || held) && keymap.single.get(token) === "yank") {
-    return startOperator(state, token);
+  // An operator opens before the keymap sees it: `y` is also the start of `yy`
+  // and `y.`, so the keymap alone would only ever hold it.
+  const opens = keymap.single.get(token);
+  if (!(visual || held) && opens !== undefined && OPERATOR_ACTIONS.has(opens)) {
+    return startOperator(state, token, opens);
   }
   // In a selection `i` and `a` name a text object, as vim's visual mode does.
   if (visual && !held && isObjectPrefix(token)) {
@@ -182,7 +210,7 @@ export function handleKey(
   if ((held || state.count !== null) && resolution.action === "cancel") {
     return { ...state, pending: [], count: null };
   }
-  return runAction(
+  return run(
     { ...state, pending: [], count: null },
     countedAction(resolution.action, state.count !== null),
     effects,
@@ -191,11 +219,11 @@ export function handleKey(
   );
 }
 
-/** `y`: hold the operator until its motion, object or second key arrives. */
-function startOperator(state: State, key: string): State {
+/** An operator holds until its motion, object or second key arrives. */
+function startOperator(state: State, key: string, action: Action): State {
   return {
     ...state,
-    operator: { count: state.count ?? 1, key, object: null },
+    operator: { count: state.count ?? 1, key, action, object: null },
     operatorKeys: [],
     count: null,
     pending: [],
@@ -203,8 +231,8 @@ function startOperator(state: State, key: string): State {
 }
 
 /**
- * A key after `y`: a count, a character motion's character, a text object, or
- * the motion the yank covers. Anything else drops the operator.
+ * A key after an operator: a count, a character motion's character, a text
+ * object, or the motion the operator covers. Anything else drops it.
  */
 function handleOperatorKey(
   state: State,
@@ -212,6 +240,7 @@ function handleOperatorKey(
   operator: Operator,
   token: string,
   keymap: Keymap,
+  operate: OperatorApplier,
 ): State {
   if (token === "escape") return clearOperator(state);
   if (operator.object !== null) {
@@ -224,9 +253,11 @@ function handleOperatorKey(
       operator.count * (state.count ?? 1),
     );
     if (object === null) return clearOperator(state);
-    return object.linewise
-      ? copyRows(state, effects, object.start.row, object.end.row)
-      : copyRange(state, effects, object.start, object.end);
+    return operate(clearOperator(state), effects, operator.action, {
+      start: object.start,
+      end: object.end,
+      linewise: object.linewise,
+    });
   }
   if (state.operatorKeys.length === 0 && isObjectPrefix(token)) {
     return { ...state, operator: { ...operator, object: token } };
@@ -247,38 +278,66 @@ function handleOperatorKey(
     resolution.action,
     state.count !== null || operator.count > 1,
   );
-  const moved: State = { ...state, operatorKeys: [], count: null };
+  const moved: State = {
+    ...state,
+    operator,
+    operatorKeys: [],
+    count: null,
+  };
   const kind = CHAR_MOTIONS.get(action);
   if (kind !== undefined) {
     return { ...moved, charWaiting: { kind, count: times } };
   }
   if (action === "charNextRepeat" || action === "charPrevRepeat") {
-    return repeatOperatorCharSearch(moved, effects, action, times);
+    return repeatOperatorCharSearch(moved, effects, action, times, operate);
   }
-  if (action === "yankLine") {
-    return copyRows(
-      state,
-      effects,
-      state.cursor.row,
-      state.cursor.row + times - 1,
-    );
+  // A second operator key, or its linewise sequence, covers whole rows.
+  if (action === operator.action || action === "yankLine") {
+    return operate(clearOperator(moved), effects, operator.action, {
+      start: { row: state.cursor.row, col: 0 },
+      end: { row: state.cursor.row + times - 1, col: 0 },
+      linewise: true,
+    });
   }
   if (action === "yankCode") {
-    return runAction(clearOperator(state), "yankCode", effects);
+    return operate(clearOperator(moved), effects, operator.action, {
+      code: true,
+    });
   }
   // The percent jump is absolute, so a repeated motion would not scale it.
   if (action === "percentJump") {
-    return copyRows(moved, effects, state.cursor.row, percentRow(moved, times));
+    return operate(clearOperator(moved), effects, operator.action, {
+      start: { row: state.cursor.row, col: 0 },
+      end: { row: percentRow(moved, times), col: 0 },
+      linewise: true,
+    });
   }
   // The screen motions measure from the viewport, so a count steps in from
-  // their edge rather than repeating the motion; they copy whole rows.
+  // their edge rather than repeating the motion; they cover whole rows.
   if (isScreenAction(action)) {
     const pos = screenRow(moved, SCREEN_EDGES[action], times);
-    return copyRows(moved, effects, state.cursor.row, pos.row);
+    return operate(clearOperator(moved), effects, operator.action, {
+      start: { row: state.cursor.row, col: 0 },
+      end: { row: pos.row, col: 0 },
+      linewise: true,
+    });
   }
   if (!MOTIONS.has(action)) return clearOperator(moved);
-  const target = motionTarget(moved, action, times);
-  if (target === null) return nothingToYank(moved, effects);
+  // `cw` changes to the end of the word, not past it, as vim's does.
+  const motion =
+    operator.action === "change" &&
+    (action === "wordNext" || action === "bigWordNext") &&
+    (action === "wordNext"
+      ? classAt(moved.lines, moved.cursor)
+      : bigClassAt(moved.lines, moved.cursor)) !== 0
+      ? action === "wordNext"
+        ? "wordEnd"
+        : "bigWordEnd"
+      : action;
+  const target = motionTarget(moved, motion, times);
+  if (target === null) {
+    return operate(clearOperator(moved), effects, operator.action, null);
+  }
   if (LINEWISE_MOTIONS.has(action)) {
     const [start, end] = linewiseRows(
       moved.lines,
@@ -286,15 +345,57 @@ function handleOperatorKey(
       state.cursor.row,
       target.pos.row,
     );
-    return copyRows(moved, effects, start, end);
+    return operate(clearOperator(moved), effects, operator.action, {
+      start: { row: start, col: 0 },
+      end: { row: end, col: 0 },
+      linewise: true,
+    });
   }
-  return copyTo(
-    moved,
+  return operate(
+    clearOperator(moved),
     effects,
-    target.pos,
-    !EXCLUSIVE_MOTIONS.has(action) || target.ranOut,
-    FORWARD_MOTIONS.has(action),
+    operator.action,
+    charOperatorRange(
+      moved,
+      target,
+      !EXCLUSIVE_MOTIONS.has(motion) || target.ranOut,
+      FORWARD_MOTIONS.has(motion),
+    ),
   );
+}
+
+/** The characters a motion covers under an operator, or null when it covers none. */
+function charOperatorRange(
+  state: State,
+  target: MotionTarget,
+  inclusive: boolean,
+  forward: boolean,
+): OperatorRange | null {
+  const range = charRange(
+    state.lines,
+    state.cursor,
+    target.pos,
+    inclusive,
+    forward,
+  );
+  return range === null ? null : { ...range, linewise: false };
+}
+
+/** The reader's only operator: a yank, through the clipboard and the register. */
+function yankOperator(
+  state: State,
+  effects: ActionEffects,
+  _action: Action,
+  range: OperatorRange | null,
+): State {
+  if (range === null) {
+    effects.notify("Nothing to yank");
+    return clearOperator(state);
+  }
+  if ("code" in range) return runAction(state, "yankCode", effects);
+  return range.linewise
+    ? copyRows(state, effects, range.start.row, range.end.row)
+    : copyRange(state, effects, range.start, range.end);
 }
 
 /**
@@ -305,6 +406,7 @@ function takeCharArgument(
   state: State,
   effects: ActionEffects,
   token: string,
+  operate: OperatorApplier = yankOperator,
 ): State {
   const waiting = state.charWaiting;
   if (waiting === null) return state;
@@ -320,11 +422,23 @@ function takeCharArgument(
     state.cursor,
   );
   if (run.hit === null) {
-    return operator === null ? run.state : nothingToYank(run.state, effects);
+    return operator === null
+      ? run.state
+      : operate(run.state, effects, operator.action, null);
   }
   if (operator === null) return move(run.state, run.hit.pos);
   const forward = FORWARD_CHAR_MOTIONS.has(waiting.kind);
-  return copyTo(run.state, effects, run.hit.pos, forward, forward);
+  return operate(
+    run.state,
+    effects,
+    operator.action,
+    charOperatorRange(
+      run.state,
+      { pos: run.hit.pos, ranOut: false },
+      forward,
+      forward,
+    ),
+  );
 }
 
 /**
@@ -367,15 +481,18 @@ function takeMarkKey(
   }
 }
 
-/** `y;` and `y,`: copy through the character the last search found. */
+/** `;` and `,` under an operator: cover through the character the last search found. */
 function repeatOperatorCharSearch(
   state: State,
   effects: ActionEffects,
   action: Action,
   count: number,
+  operate: OperatorApplier,
 ): State {
   const search = state.charSearch;
   if (search === null) return clearOperator(state);
+  const operator = state.operator;
+  if (operator === null) return state;
   const kind =
     action === "charNextRepeat"
       ? search.kind
@@ -389,9 +506,20 @@ function repeatOperatorCharSearch(
     searchStart(state.cursor, search.at, forward),
     search.kind,
   );
-  return run.hit === null
-    ? nothingToYank(run.state, effects)
-    : copyTo(run.state, effects, run.hit.pos, forward, forward);
+  if (run.hit === null) {
+    return operate(run.state, effects, operator.action, null);
+  }
+  return operate(
+    run.state,
+    effects,
+    operator.action,
+    charOperatorRange(
+      run.state,
+      { pos: run.hit.pos, ranOut: false },
+      forward,
+      forward,
+    ),
+  );
 }
 
 /** Whether `token` is a digit of a count: `0` only extends one already typed. */

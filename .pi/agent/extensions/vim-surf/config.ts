@@ -121,6 +121,57 @@ export const DEFAULT_KEYS = {
 } as const satisfies Record<string, readonly string[]>;
 
 /**
+ * Keys that only the prompt editor uses. The reader never dispatches them: its
+ * transcript has nothing to edit.
+ */
+export const EDIT_KEYS = {
+  insertBefore: ["i"],
+  insertAfter: ["a"],
+  insertLineStart: ["I"],
+  insertLineEnd: ["A"],
+  openBelow: ["o"],
+  openAbove: ["O"],
+  replaceMode: ["R"],
+  delete: ["d", "dd"],
+  change: ["c", "cc"],
+  deleteChar: ["x"],
+  deleteCharBackward: ["X"],
+  substitute: ["s"],
+  substituteLine: ["S"],
+  changeToEnd: ["C"],
+  deleteToEnd: ["D"],
+  replaceChar: ["r"],
+  toggleCase: ["~"],
+  join: ["J"],
+  indentLine: [">>", ">"],
+  outdentLine: ["<<", "<"],
+  lowerCase: ["gu"],
+  upperCase: ["gU"],
+  undo: ["u"],
+  redo: ["ctrl+r"],
+  repeatChange: ["."],
+} as const satisfies Record<string, readonly string[]>;
+
+/**
+ * The prompt editor's defaults: every reader action, the editing keys, and the
+ * reader actions that have no prompt equivalent turned off. `i`, `o` and `O`
+ * are the editing keys in the prompt and the reader's own in the transcript.
+ */
+export const PROMPT_KEYS = {
+  ...DEFAULT_KEYS,
+  close: [],
+  closeInsert: [],
+  quit: [],
+  quitForce: [],
+  restart: [],
+  userMessageNext: [],
+  userMessagePrev: [],
+  swapEnds: [],
+  swapSides: [],
+  ...EDIT_KEYS,
+} as const satisfies Record<string, readonly string[]>;
+
+/**
  * Pi's own bindings, not the reader's: the shortcut that opens the reader, and
  * the key that leaves the prompt for it. They sit outside `DEFAULT_KEYS` because
  * the reader never dispatches them -- Pi takes one, the prompt editor the other.
@@ -130,10 +181,14 @@ export const ENTRY_KEYS = {
   fromPrompt: ["escape"],
 } as const satisfies Record<string, readonly string[]>;
 
-/** Everything the reader can do, in settings order. */
-export type Action = keyof typeof DEFAULT_KEYS;
+/** Everything the reader can do. */
+export type ReaderAction = keyof typeof DEFAULT_KEYS;
 
-const ACTIONS = Object.keys(DEFAULT_KEYS) as Action[];
+/** Everything the prompt editor can do, editing keys included. */
+export type Action = ReaderAction | keyof typeof EDIT_KEYS;
+
+const READER_ACTIONS = Object.keys(DEFAULT_KEYS) as ReaderAction[];
+const PROMPT_ACTIONS = Object.keys(PROMPT_KEYS) as Action[];
 
 /** Token sequences are joined with a separator no key can contain. */
 const SEP = "\u0000";
@@ -213,7 +268,7 @@ function piKeys(
  * tries them, so a key two of them name does the first. A preview step needs a
  * single key: a sequence would be typed into the query one key at a time.
  */
-export function compilePromptKeys(
+export function compileSearchKeys(
   single: ReadonlyMap<string, Action>,
   keybindings: KeybindingsManager,
 ): Pick<Keymap, "promptControls" | "promptEdits"> {
@@ -294,7 +349,10 @@ export interface Config {
   readonly scrolloff: number;
   /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
   readonly pad: number;
+  /** Keys the transcript reader dispatches. */
   readonly keys: Keymap;
+  /** Keys the prompt editor dispatches, editing keys included. */
+  readonly promptKeys: Keymap;
 }
 
 export const KEY_OPTIONS: KeyOptions = {
@@ -377,21 +435,43 @@ export function compileKeys(
   overrides: Record<string, unknown> = {},
   keybindings: KeybindingsManager = getKeybindings(),
 ): Keymap {
+  return compileMap(DEFAULT_KEYS, READER_ACTIONS, overrides, keybindings);
+}
+
+/**
+ * Compile the prompt editor's keys: the reader's, remapped as `vimSurf.keys`
+ * says, plus the editing keys. A prompt-only action is not configurable yet;
+ * the settings name reader actions only.
+ *
+ * @throws Error naming the offending property: unknown action, invalid key, or
+ *   two actions on one sequence.
+ */
+export function compileEditorKeys(
+  overrides: Record<string, unknown> = {},
+  keybindings: KeybindingsManager = getKeybindings(),
+): Keymap {
+  return compileMap(PROMPT_KEYS, PROMPT_ACTIONS, overrides, keybindings);
+}
+
+/** Compile `overrides` over `defaults`, allowing only the actions in `actions`. */
+function compileMap(
+  defaults: Record<string, readonly string[]>,
+  actions: readonly Action[],
+  overrides: Record<string, unknown>,
+  keybindings: KeybindingsManager,
+): Keymap {
   for (const name of Object.keys(overrides)) {
-    if (!ACTIONS.includes(name as Action)) {
+    if (!actions.includes(name as Action)) {
       throw new Error(
-        `vimSurf.keys.${name}: not an action (${ACTIONS.join(", ")})`,
+        `vimSurf.keys.${name}: not an action (${actions.join(", ")})`,
       );
     }
   }
   const sequences = new Map<string, Action>();
   const prefixes = new Set<string>();
   const single = new Map<string, Action>();
-  for (const action of ACTIONS) {
-    const value =
-      overrides[action] === undefined
-        ? DEFAULT_KEYS[action]
-        : overrides[action];
+  for (const action of actions) {
+    const value = overrides[action] ?? defaults[action];
     for (const spec of specsOf(value, `vimSurf.keys.${action}`)) {
       const tokens = parseKeySpec(spec);
       if (tokens === undefined) {
@@ -418,7 +498,7 @@ export function compileKeys(
     actions: sequences,
     prefixes,
     single,
-    ...compilePromptKeys(single, keybindings),
+    ...compileSearchKeys(single, keybindings),
   };
 }
 
@@ -492,6 +572,7 @@ export function readConfig(settings: unknown): Config {
       scrolloff: DEFAULT_SCROLLOFF,
       pad,
       keys: compileKeys(),
+      promptKeys: compileEditorKeys(),
     };
   }
   if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
@@ -517,6 +598,7 @@ export function readConfig(settings: unknown): Config {
     scrolloff: scrolloffSetting(raw.scrolloff),
     pad,
     keys: compileKeys(keys),
+    promptKeys: compileEditorKeys(keys),
   };
 }
 

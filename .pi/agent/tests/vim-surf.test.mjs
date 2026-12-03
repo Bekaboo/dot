@@ -8,6 +8,7 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
   decodeKittyPrintable,
+  Editor,
   KeybindingsManager,
   Markdown,
   parseKey,
@@ -24,6 +25,7 @@ import {
 } from "../extensions/vim-surf/actions.ts";
 import {
   canonicalKeyId,
+  compileEditorKeys,
   compileKeys,
   DEFAULT_KEYS,
   DEFAULT_SCROLLOFF,
@@ -39,12 +41,11 @@ import vimSurf from "../extensions/vim-surf/index.ts";
 import { MarksFinder } from "../extensions/vim-surf/marks.ts";
 import {
   enterInsert,
-  entersReader,
   installPromptEntry,
   pasteIntoPrompt,
-  putInPrompt,
   setPromptCursor,
 } from "../extensions/vim-surf/prompt-editor.ts";
+import { keepRegister } from "../extensions/vim-surf/register.ts";
 import {
   applyMargin,
   chatRegion,
@@ -4648,6 +4649,7 @@ describe("vim-surf", () => {
     });
 
     test("a put with no clipboard to read falls back to the last yank", async () => {
+      keepRegister("");
       const pasted = [];
       const notices = [];
       const { view } = mount(["alpha"], {
@@ -5400,380 +5402,365 @@ describe("vim-surf", () => {
     });
   });
 
-  describe("prompt entry", () => {
-    const VIM_EDITOR = Symbol.for("pi-vim-editor");
+  describe("prompt editor", () => {
+    const keybindings = new KeybindingsManager(TUI_KEYBINDINGS);
+    const theme = { borderColor: (text) => text, selectList: {} };
+    const tui = () => ({ terminal: { rows: 24 }, requestRender() {} });
+    const SEP = "\u0000";
 
-    /**
-     * A prompt editor: a modal one reports `status` and moves itself on the keys
-     * that leave a mode, as `pi-vim-editor` does; a plain one has no status.
-     *
-     * @param status - What `pi-vim-editor` reports, or undefined for a plain editor.
-     * @param jumpMode - Pi's pending character jump.
-     * @param prompt - The text it holds and where its caret stands in it.
-     */
-    function editor(status, jumpMode = null, prompt = {}) {
-      const keys = [];
-      const pasted = [];
-      const text = prompt.text ?? "";
-      const cursor = prompt.cursor ?? { line: 0, col: 0 };
-      const result = {
-        keys,
-        pasted,
-        jumpMode,
-        status,
-        autocomplete: false,
-        handleInput: (data) => {
-          keys.push(data);
-          if (status === undefined) return;
-          // Esc closes an autocomplete first, then leaves INSERT, REPLACE or a
-          // selection, or drops a pending command.
-          if (data === "\x1b") {
-            if (result.autocomplete) result.autocomplete = false;
-            else if (status.pending !== "") status.pending = "";
-            else if (status.mode !== "normal") status.mode = "normal";
-          }
-          if (data === "i" || data === "A") status.mode = "insert";
-        },
-        getText: () => text,
-        getCursor: () => cursor,
-        insertTextAtCursor: (value) => pasted.push(value),
-        render: () => [`${CURSOR_MARKER}a${renderFakeCursor("b")}c`],
-      };
-      if (status !== undefined) {
-        Object.defineProperty(result, VIM_EDITOR, {
-          value: { version: 1, status: () => status },
-        });
+    /** The terminal bytes for one key token, as the editor decodes them. */
+    function bytes(token) {
+      if (token.length === 1) return token;
+      if (token === "space") return " ";
+      if (token === "escape") return "\x1b";
+      if (token === "enter") return "\r";
+      if (token === "tab") return "\t";
+      if (token === "backspace") return "\x7f";
+      if (token === "delete") return "\x1b[3~";
+      if (token === "home") return "\x1bOH";
+      if (token === "end") return "\x1bOF";
+      if (token.startsWith("ctrl+") && token.length === 6) {
+        return String.fromCharCode(token[5].toUpperCase().charCodeAt(0) - 64);
       }
-      return result;
+      if (token.startsWith("alt+")) {
+        return `\x1b${bytes(token.slice(4))}`;
+      }
+      throw new Error(`test cannot send ${token}`);
     }
 
-    /** An editor slot holding `build`, with the factory it ends up with. */
-    function slot(build) {
-      let factory = () => build;
+    /**
+     * A prompt editor wrapped by the extension, with a real Pi editor behind
+     * it and the host's clipboard, copy and notices recorded.
+     */
+    function open(options = {}) {
+      keepRegister("");
+      const editor = new Editor(tui(), theme);
+      let factory = () => editor;
       const ui = {
         getEditorComponent: () => factory,
         setEditorComponent: (next) => {
           factory = next;
         },
       };
-      return {
+      const keys = options.keys ?? compileEditorKeys({}, keybindings);
+      const calls = {
+        entered: 0,
+        copied: [],
+        notified: [],
+        clipboard: options.clipboard,
+      };
+      installPromptEntry(
         ui,
-        build: () => factory({}, {}, {}),
-        factory: () => factory,
+        "escape",
+        () => {
+          calls.entered += 1;
+        },
+        {
+          keys,
+          readClipboard: async () => calls.clipboard,
+          copy: async (text) => {
+            calls.copied.push(text);
+          },
+          notify: (text, level) => {
+            calls.notified.push([text, level]);
+          },
+        },
+      );
+      const wrapped = factory();
+      const tokensFor = (action) => {
+        for (const [joined, owner] of keys.actions) {
+          if (owner === action) return joined.split(SEP);
+        }
+        throw new Error(`no key is bound to ${action}`);
+      };
+      const press = (action, count) => {
+        if (count !== undefined) {
+          for (const digit of String(count)) wrapped.handleInput(digit);
+        }
+        for (const token of tokensFor(action)) {
+          wrapped.handleInput(bytes(token));
+        }
+      };
+      const piPress = (binding) => {
+        for (const key of keybindings.getKeys(binding)) {
+          wrapped.handleInput(bytes(key));
+        }
+      };
+      return {
+        editor,
+        wrapped,
+        keys,
+        calls,
+        press,
+        piPress,
+        tokensFor,
+        type: (text) => {
+          for (const char of text) wrapped.handleInput(char);
+        },
+        leave: () => wrapped.handleInput("\x1b"),
+        text: () => editor.getText(),
+        cursor: () => editor.getCursor(),
       };
     }
 
-    const normal = { mode: "normal", pending: "", label: "NORMAL" };
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-    test("the entry key leaves the prompt only from NORMAL with nothing pending", () => {
-      const at = editor(normal);
-      assert.equal(entersReader("\x1b", at, "escape"), true);
-      assert.equal(
-        entersReader("\x1b", editor({ mode: "insert", pending: "" }), "escape"),
-        false,
-        "insert keeps Esc",
-      );
-      assert.equal(
-        entersReader(
-          "\x1b",
-          editor({ mode: "normal", pending: "g" }),
-          "escape",
-        ),
-        false,
-        "a half-typed command keeps Esc",
-      );
-      assert.equal(
-        entersReader("\x1b", editor({ mode: "visual", pending: "" }), "escape"),
-        false,
-        "visual mode keeps Esc",
-      );
-      assert.equal(entersReader("\x1b", editor(undefined), "escape"), false);
-      assert.equal(
-        entersReader("\x1b", editor(normal, { pending: true }), "escape"),
-        false,
-        "Pi's character jump keeps Esc",
+    test("insert mode stays Pi's own editor", () => {
+      const at = open();
+      at.type("alpha beta");
+      at.piPress("tui.editor.deleteCharBackward");
+      assert.equal(at.text(), "alpha bet");
+      at.piPress("tui.editor.cursorLineEnd");
+      at.type(" gamma");
+      assert.equal(at.text(), "alpha bet gamma");
+      assert.deepEqual(at.cursor(), { line: 0, col: 15 });
+    });
+
+    test("normal mode moves the caret with the reader's motions", () => {
+      const at = open();
+      at.type("one two\nthree four");
+      at.leave();
+      at.press("fileStart");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+      at.press("wordNext");
+      assert.deepEqual(at.cursor(), { line: 0, col: 4 });
+      at.press("lineEnd");
+      assert.deepEqual(at.cursor(), { line: 0, col: 6 });
+      at.press("down");
+      assert.equal(at.cursor().line, 1);
+      at.press("fileEnd");
+      assert.deepEqual(at.cursor(), { line: 1, col: 0 });
+      at.press("lineEnd");
+      assert.deepEqual(at.cursor(), { line: 1, col: 9 });
+      assert.equal(at.text(), "one two\nthree four", "moving never types");
+    });
+
+    test("operators delete, change and yank with motions and objects", () => {
+      const at = open();
+      at.type("alpha beta gamma");
+      at.leave();
+      at.press("fileStart");
+      at.press("delete");
+      at.press("wordNext");
+      assert.equal(at.text(), "beta gamma");
+
+      at.press("change");
+      at.press("wordNext");
+      at.type("delta");
+      at.leave();
+      assert.equal(at.text(), "delta gamma");
+
+      at.press("fileStart");
+      at.press("yank");
+      at.press("wordNext");
+      assert.deepEqual(
+        at.calls.copied,
+        ["delta "],
+        "a yank reaches the clipboard",
       );
     });
 
-    test("a configured key is matched instead of the default one", () => {
-      const at = editor(normal);
-      assert.equal(entersReader("\x05", at, "ctrl+e"), true);
-      assert.equal(entersReader("\x05", at, "escape"), false);
+    test("counts repeat motions and operators", () => {
+      const at = open();
+      at.type("one two three four");
+      at.leave();
+      at.press("fileStart");
+      at.press("wordNext", 2);
+      assert.deepEqual(at.cursor(), { line: 0, col: 8 });
+      at.press("delete");
+      at.press("wordEnd", 2);
+      assert.equal(at.text(), "one two ");
     });
 
-    test("the wrapper opens the reader once and forwards every other key", () => {
-      const at = editor(normal);
-      const { ui, build, factory } = slot(at);
-      let entered = 0;
-      installPromptEntry(ui, "escape", () => {
-        entered += 1;
+    test("linewise edits work on whole rows", () => {
+      const at = open();
+      at.type("one\ntwo\nthree");
+      at.leave();
+      at.press("fileStart");
+      at.press("delete");
+      at.press("delete"); // the linewise sequence `dd`
+      assert.equal(at.text(), "two\nthree");
+
+      at.press("yank"); // `yy`, then put below
+      at.press("yank");
+      at.press("putAfter");
+      return tick().then(() => {
+        assert.equal(at.text(), "two\ntwo\nthree");
+        assert.deepEqual(at.cursor(), { line: 1, col: 0 });
       });
-      assert.notEqual(
-        factory(),
-        undefined,
-        "the slot is replaced by a wrapper",
+    });
+
+    test("visual selections delete, change and put", async () => {
+      const at = open();
+      at.type("one two three");
+      at.leave();
+      at.press("fileStart");
+      at.press("select");
+      at.press("lineEnd");
+      at.press("delete");
+      assert.equal(at.text(), "");
+
+      at.press("insertBefore");
+      at.type("four");
+      at.leave();
+      assert.equal(at.text(), "four");
+
+      at.press("select");
+      at.press("lineEnd");
+      at.press("putAfter");
+      await tick();
+      assert.equal(
+        at.text(),
+        "four",
+        "the register is empty, so nothing changes",
       );
-      const wrapped = build();
-      assert.equal(wrapped, at, "the same editor instance is wrapped");
-      wrapped.handleInput("\x1b");
-      assert.equal(entered, 1);
-      assert.deepEqual(at.keys, [], "the editor does not see the key");
-      wrapped.handleInput("j");
-      assert.deepEqual(at.keys, ["j"], "other keys still reach the editor");
+      assert.deepEqual(at.calls.notified.at(-1), [
+        "Nothing to paste",
+        "warning",
+      ]);
     });
 
-    test("installing twice wraps once", () => {
-      const at = editor(normal);
-      const { ui, build } = slot(at);
-      let entered = 0;
+    test("a put prefers the system clipboard and falls back to the register", async () => {
+      const at = open({ clipboard: undefined });
+      at.type("one two");
+      at.leave();
+      at.press("fileStart");
+      at.press("yank");
+      at.press("lineEnd");
+      at.press("lineEnd");
+      at.press("putAfter");
+      await tick();
+      assert.equal(at.text(), "one twoone two");
+
+      const clipboard = open({ clipboard: "from system" });
+      clipboard.type("one two");
+      clipboard.leave();
+      clipboard.press("fileStart");
+      clipboard.press("yank");
+      clipboard.press("lineEnd");
+      clipboard.press("lineEnd");
+      clipboard.press("putAfter");
+      await tick();
+      assert.equal(clipboard.text(), "one twofrom system");
+    });
+
+    test("undo and redo walk the edits", () => {
+      const at = open();
+      at.type("alpha beta");
+      at.leave();
+      at.press("fileStart");
+      at.press("delete");
+      at.press("wordNext");
+      assert.equal(at.text(), "beta");
+      at.press("undo");
+      assert.equal(at.text(), "alpha beta");
+      at.press("redo");
+      assert.equal(at.text(), "beta");
+    });
+
+    test("search walks the prompt", () => {
+      const at = open();
+      at.type("one two one");
+      at.leave();
+      at.press("fileStart");
+      at.press("searchForward");
+      at.type("one");
+      at.wrapped.handleInput("\r");
+      assert.deepEqual(at.cursor(), { line: 0, col: 8 });
+      at.press("searchNext");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 }, "it wraps");
+    });
+
+    test("escape enters the reader from NORMAL, not from INSERT", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
+      assert.equal(at.calls.entered, 0, "the first leave only changes mode");
+      at.wrapped.handleInput("\x1b");
+      assert.equal(at.calls.entered, 1);
+    });
+
+    test("a remapped reader key edits the prompt too", () => {
+      const keys = compileEditorKeys({ right: "K" }, keybindings);
+      const at = open({ keys });
+      at.type("alpha");
+      at.leave();
+      at.press("fileStart");
+      at.press("right", 2);
+      assert.deepEqual(at.cursor(), { line: 0, col: 2 });
+      assert.equal(at.text(), "alpha", "the remapped motion never types");
+      at.press("insertBefore");
+      at.type("X");
+      assert.equal(at.text(), "alXpha");
+    });
+
+    test("insert mode accepts every Pi editor key", () => {
+      const at = open();
+      at.type("alpha beta");
+      at.piPress("tui.editor.cursorLineStart");
+      at.piPress("tui.editor.deleteWordForward");
+      assert.equal(at.text(), " beta");
+    });
+
+    test("a plain editor keeps its typing and only loses the cursor while surfing", () => {
+      const seen = [];
+      const editor = {
+        handleInput: (data) => seen.push(data),
+        insertTextAtCursor: () => {},
+        getText: () => "",
+        getCursor: () => ({ line: 0, col: 0 }),
+        render: () => [`${CURSOR_MARKER}x${renderFakeCursor("y")}`],
+      };
+      let factory = () => editor;
+      const ui = {
+        getEditorComponent: () => factory,
+        setEditorComponent: (next) => {
+          factory = next;
+        },
+      };
       installPromptEntry(ui, "escape", () => {
-        entered += 1;
+        throw new Error("must not open");
       });
-      installPromptEntry(ui, "escape", () => {
-        entered += 1;
-      });
-      build().handleInput("\x1b");
-      assert.equal(entered, 1);
-      assert.deepEqual(at.keys, []);
-    });
-
-    test("the prompt draws no cursor while the reader is open", () => {
-      const at = editor({ mode: "normal", pending: "" });
-      const { ui, build } = slot(at);
-      installPromptEntry(ui, "escape", () => {});
-      const wrapped = build();
-      const visible = () =>
-        wrapped
-          .render(20)
-          .join("")
-          .replace(/\x1b_pi:[^\x07]*\x07/g, "");
-      setPromptCursor(true);
-      try {
-        assert.equal(
-          visible(),
-          "abc",
-          "no marker and no fake cursor left behind",
-        );
-      } finally {
-        setPromptCursor(false);
-      }
-      assert.match(
-        wrapped.render(20).join(""),
-        /\x1b_pi:fc\x07/,
-        "the cursor is back once the reader closes",
-      );
-    });
-
-    test("the cursor is hidden even when no entry key is configured", () => {
-      const plain = editor(undefined);
-      const { ui, build } = slot(plain);
-      installPromptEntry(ui, null, () => {});
-      const wrapped = build();
+      const wrapped = factory();
+      wrapped.handleInput("x");
+      assert.deepEqual(seen, ["x"]);
       setPromptCursor(true);
       try {
         assert.doesNotMatch(wrapped.render(20).join(""), /\x1b_pi:/);
       } finally {
         setPromptCursor(false);
       }
-      wrapped.handleInput("\x1b");
-      assert.deepEqual(plain.keys, ["\x1b"], "no key is taken");
+      assert.match(wrapped.render(20).join(""), /\x1b_pi:/);
     });
 
-    test("enterInsert asks a modal prompt for INSERT, and only when needed", () => {
-      const status = { mode: "normal", pending: "" };
-      const modal = editor(status);
-      const modalSlot = slot(modal);
-      installPromptEntry(modalSlot.ui, "escape", () => {});
-      modalSlot.build();
+    test("the cursor is hidden while the reader is open", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
+      setPromptCursor(true);
+      try {
+        assert.doesNotMatch(at.wrapped.render(30).join(""), /\x1b_pi:/);
+      } finally {
+        setPromptCursor(false);
+      }
+      assert.match(at.wrapped.render(30).join(""), /\x1b_pi:/);
+    });
+
+    test("enterInsert puts a NORMAL prompt back into INSERT", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
       enterInsert();
-      assert.deepEqual(modal.keys, ["i"], "NORMAL gets its own insert key");
-      modal.keys.length = 0;
-      status.mode = "insert";
-      enterInsert();
-      assert.deepEqual(modal.keys, [], "INSERT needs no key");
-
-      const plain = editor(undefined);
-      const plainSlot = slot(plain);
-      installPromptEntry(plainSlot.ui, "escape", () => {});
-      plainSlot.build();
-      enterInsert();
-      assert.deepEqual(plain.keys, [], "a plain editor is always typing");
+      at.type("!");
+      assert.equal(at.text(), "alph!a");
     });
 
-    test("putInPrompt puts rows below or above the caret's line, and characters after or before its own", () => {
-      const at = (text, col, line = 0) => ({ text, cursor: { line, col } });
-
-      assert.deepEqual(putInPrompt(at("ask: ", 2), "one\ntwo\n", true), {
-        keys: ["A"],
-        text: "\none\ntwo",
-      });
-      assert.deepEqual(putInPrompt(at("ask: ", 2), "one\ntwo\n", false), {
-        keys: ["0"],
-        text: "one\ntwo\n",
-      });
-      assert.deepEqual(putInPrompt(at("abc", 1), "one", true), {
-        keys: ["l"],
-        text: "one",
-      });
-      assert.deepEqual(putInPrompt(at("abc", 1), "one", false), {
-        keys: [],
-        text: "one",
-      });
-      assert.deepEqual(
-        putInPrompt(at("abc", 2), "one", true),
-        { keys: ["A"], text: "one" },
-        "the last character is where l no longer moves",
-      );
-      assert.deepEqual(
-        putInPrompt(at("abc", 3), "one", true),
-        { keys: [], text: "one" },
-        "a caret past the last character is already after it",
-      );
-      assert.deepEqual(
-        putInPrompt(at("abc\nd", 0, 1), "one", true),
-        { keys: ["A"], text: "one" },
-        "the caret's own line is the one that counts",
-      );
-      assert.deepEqual(
-        putInPrompt(at("", 0), "one\ntwo\n", true),
-        { keys: [], text: "one\ntwo" },
-        "an empty prompt has no cell to put around",
-      );
-      assert.deepEqual(putInPrompt(at("", 0), "one\ntwo\n", false), {
-        keys: [],
-        text: "one\ntwo",
-      });
-    });
-
-    test("pasteIntoPrompt moves a modal prompt as vim's p and P do, then puts the text", () => {
-      const put = (text, cursor, clipboard, after) => {
-        const at = editor({ mode: "normal", pending: "" }, null, {
-          text,
-          cursor,
-        });
-        const { ui, build } = slot(at);
-        installPromptEntry(ui, "escape", () => {});
-        build();
-        pasteIntoPrompt(clipboard, after);
-        return at;
-      };
-
-      const below = put("ask: ", { line: 0, col: 2 }, "one\ntwo\n", true);
-      assert.deepEqual(
-        below.keys,
-        ["A", "\x1b"],
-        "A ends the line in INSERT, so one Esc goes back to NORMAL",
-      );
-      assert.equal(below.status.mode, "normal", "the prompt keeps NORMAL");
-      assert.deepEqual(below.pasted, ["\none\ntwo"]);
-
-      const above = put("ask: ", { line: 0, col: 2 }, "one\ntwo\n", false);
-      assert.deepEqual(above.keys, ["0"], "NORMAL needs no key to stay");
-      assert.equal(above.status.mode, "normal");
-      assert.deepEqual(above.pasted, ["one\ntwo\n"]);
-
-      const chars = put("abc", { line: 0, col: 0 }, "one", true);
-      assert.deepEqual(chars.keys, ["l"]);
-      assert.equal(chars.status.mode, "normal");
-      assert.deepEqual(chars.pasted, ["one"], "characters are put as they are");
-    });
-
-    test("a put after INSERT leaves the prompt typing", () => {
-      const status = { mode: "insert", pending: "" };
-      const typing = editor(status, null, {
-        text: "ask: ",
-        cursor: { line: 0, col: 5 },
-      });
-      const typingSlot = slot(typing);
-      installPromptEntry(typingSlot.ui, "escape", () => {});
-      typingSlot.build();
-      pasteIntoPrompt("one\ntwo\n", false);
-      assert.deepEqual(typing.keys, ["\x1b", "0", "i"]);
-      assert.equal(status.mode, "insert", "typing stays typing");
-    });
-
-    test("a put after REPLACE ends in NORMAL, since i would overtype a character", () => {
-      const status = { mode: "replace", pending: "" };
-      const replacing = editor(status, null, {
-        text: "abc",
-        cursor: { line: 0, col: 1 },
-      });
-      const replacingSlot = slot(replacing);
-      installPromptEntry(replacingSlot.ui, "escape", () => {});
-      replacingSlot.build();
-      pasteIntoPrompt("one", false);
-      assert.deepEqual(replacing.keys, ["\x1b"]);
-      assert.equal(status.mode, "normal");
-    });
-
-    test("pasteIntoPrompt reaches NORMAL before moving the caret, but never sends the key that reopens the reader", () => {
-      const typing = editor({ mode: "insert", pending: "" }, null, {
-        text: "abc",
-        cursor: { line: 0, col: 0 },
-      });
-      const typingSlot = slot(typing);
-      installPromptEntry(typingSlot.ui, "escape", () => {});
-      typingSlot.build();
-      pasteIntoPrompt("one", true);
-      assert.deepEqual(typing.keys, ["\x1b", "l", "i"]);
-
-      const pending = editor({ mode: "normal", pending: "d" }, null, {
-        text: "abc",
-        cursor: { line: 0, col: 0 },
-      });
-      const pendingSlot = slot(pending);
-      installPromptEntry(pendingSlot.ui, "escape", () => {});
-      pendingSlot.build();
-      pasteIntoPrompt("one", false);
-      assert.deepEqual(
-        pending.keys,
-        ["\x1b"],
-        "the half-typed command goes with no put key after it",
-      );
-
-      const searching = editor({ mode: "insert", pending: "" }, null, {
-        text: "abc",
-        cursor: { line: 0, col: 0 },
-      });
-      searching.autocomplete = true;
-      const searchingSlot = slot(searching);
-      installPromptEntry(searchingSlot.ui, "escape", () => {});
-      searchingSlot.build();
-      pasteIntoPrompt("one", false);
-      assert.deepEqual(
-        searching.keys,
-        ["\x1b", "\x1b", "i"],
-        "one Esc closes the autocomplete, the next leaves INSERT",
-      );
-    });
-
-    test("a plain prompt takes either key's text at its caret", () => {
-      const plain = editor(undefined);
-      const plainSlot = slot(plain);
-      installPromptEntry(plainSlot.ui, "escape", () => {});
-      plainSlot.build();
+    test("a put from the transcript lands in the prompt", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
       pasteIntoPrompt("one\ntwo\n", true);
-      assert.deepEqual(
-        plain.keys,
-        [],
-        "there is no NORMAL mode to move it with",
-      );
-      assert.deepEqual(plain.pasted, ["one\ntwo"]);
-    });
-
-    test("a slot without editor support, or a plain editor, is left alone", () => {
-      const plain = editor(undefined);
-      const { ui, build } = slot(plain);
-      installPromptEntry(ui, "escape", () => {
-        throw new Error("must not open");
-      });
-      build().handleInput("\x1b");
-      assert.deepEqual(
-        plain.keys,
-        ["\x1b"],
-        "without vim status Esc stays Pi's",
-      );
-      assert.doesNotThrow(() => installPromptEntry({}, "escape", () => {}));
+      assert.equal(at.text(), "alpha\none\ntwo");
     });
   });
 

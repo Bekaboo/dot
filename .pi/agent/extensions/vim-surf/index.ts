@@ -96,7 +96,7 @@ import { openTarget } from "./actions.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Config } from "./config.ts";
 import {
-  compilePromptKeys,
+  compileSearchKeys,
   KEY_OPTIONS,
   loadConfig,
   normalizeKey,
@@ -164,8 +164,22 @@ class Surf {
     // Other extensions decorate the editor in their own handler; take the
     // installed one, after them, and leave the slot as they left it.
     setTimeout(() => {
-      installPromptEntry(ctx.ui, this.config.fromPrompt, () =>
-        this.requestOpen(),
+      installPromptEntry(
+        ctx.ui,
+        this.config.fromPrompt,
+        () => this.requestOpen(),
+        {
+          keys: this.config.promptKeys,
+          readClipboard,
+          copy: writeClipboard,
+          notify: (text, level) => ctx.ui.notify(text, level),
+          open: (target, tui) =>
+            openTarget(target, {
+              cwd: ctx.cwd,
+              home: homedir(),
+              tui: tui as TUI,
+            }),
+        },
       );
     }, 0);
   }
@@ -333,7 +347,7 @@ class Surf {
       record: this.record,
       keymap: {
         ...this.config.keys,
-        ...compilePromptKeys(this.config.keys.single, keybindings),
+        ...compileSearchKeys(this.config.keys.single, keybindings),
       },
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: writeClipboard,

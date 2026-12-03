@@ -7,6 +7,7 @@
  */
 
 import type { Action } from "./config.ts";
+import { keepRegister } from "./register.ts";
 import {
   type ActionEffects,
   clampCol,
@@ -47,7 +48,7 @@ export const SELECT_MODES: Record<
  * forward exclusive motion that cannot move still keeps the cursor's character,
  * which is how vim's `yl` behaves at the end of a row.
  */
-function charRange(
+export function charRange(
   lines: readonly string[],
   from: Pos,
   to: Pos,
@@ -68,7 +69,7 @@ function charRange(
  * wrap inside a sentence adds the space it dropped, a line of the message adds
  * a newline.
  */
-function rangeText(
+export function rangeText(
   lines: readonly string[],
   breaks: readonly string[],
   start: Pos,
@@ -145,6 +146,7 @@ export function yanked(
 ): State {
   const copied = linewise ? `${text.replace(FINAL_NEWLINE, "")}\n` : text;
   effects.copy(copied);
+  keepRegister(copied);
   return { ...next, register: copied };
 }
 

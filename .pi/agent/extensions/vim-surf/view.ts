@@ -20,6 +20,7 @@ import type { Action, Keymap } from "./config.ts";
 import { handleKey } from "./dispatch.ts";
 import type { ReaderRecord } from "./marks.ts";
 import { markPos, marksOf, recordChanged, recordOf } from "./marks.ts";
+import { lastRegister } from "./register.ts";
 import type {
   ChatLike,
   ChatTranscript,
@@ -492,7 +493,8 @@ export class SurfView implements Component {
     // wherever a key pressed in the meantime left it.
     const cursor = this.state.cursor;
     const clipboard = await this.deps.readClipboard();
-    const text = clipboard === undefined ? register : clipboard;
+    const fallback = register ?? lastRegister();
+    const text = clipboard === undefined ? fallback : clipboard;
     if (text === null || text === "") {
       this.deps.notify("Nothing to paste", "warning");
       return;
