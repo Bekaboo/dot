@@ -15,59 +15,65 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 
-import vimSurf, {
-  applyMargin,
+import { runAction } from "../extensions/vim-surf/actions.ts";
+import {
   canonicalKeyId,
-  chatRegion,
-  codeBlockAt,
   compileKeys,
-  createState,
   DEFAULT_KEYS,
   DEFAULT_SCROLLOFF,
-  DEFAULT_STYLE,
   ENTRY_KEYS,
+  loadConfig,
+  normalizeKey,
+  parseKeySpec,
+  readConfig,
+  resolveKeys,
+} from "../extensions/vim-surf/config.ts";
+import { handleKey } from "../extensions/vim-surf/dispatch.ts";
+import vimSurf, {
   enterInsert,
   entersReader,
-  fileAt,
+  installPromptEntry,
+  pasteIntoPrompt,
+  putInPrompt,
+  resolveTarget,
+  setPromptCursor,
+} from "../extensions/vim-surf/index.ts";
+import {
+  applyMargin,
+  chatRegion,
+  DEFAULT_STYLE,
   findChat,
-  findInLine,
   findScrollRect,
   foldAllBlocks,
   foldBlock,
-  handleKey,
-  installPromptEntry,
-  linkAt,
-  loadConfig,
-  MarksFinder,
-  matchingBracket,
-  normalizeKey,
   paintRows,
-  paragraphBackward,
-  paragraphForward,
-  parseKeySpec,
-  pasteIntoPrompt,
   plain,
-  putInPrompt,
   readChat,
-  readConfig,
   regionFromRect,
-  resolveKeys,
-  resolveTarget,
-  runAction,
-  SurfView,
-  scrollBy,
   searchBox,
-  searchCount,
+  visibleSlice,
+} from "../extensions/vim-surf/rows.ts";
+import { findInLine, searchCount } from "../extensions/vim-surf/search.ts";
+import {
+  createState,
+  scrollBy,
   setHeight,
   setLines,
-  setPromptCursor,
+} from "../extensions/vim-surf/state.ts";
+import {
+  codeBlockAt,
+  fileAt,
+  linkAt,
+  matchingBracket,
+  paragraphBackward,
+  paragraphForward,
   uriAt,
-  visibleSlice,
   wordAt,
   wordBackward,
   wordEnd,
   wordForward,
-} from "../extensions/vim-surf/index.ts";
+} from "../extensions/vim-surf/text.ts";
+import { MarksFinder, SurfView } from "../extensions/vim-surf/view.ts";
 
 // The hint helpers in Pi's finders paint with Pi's global theme, so a test that
 // renders one needs the theme the app would have initialized.
@@ -5708,13 +5714,8 @@ describe("vim-surf module layers", () => {
     assert.equal(findCycle(), undefined);
   });
 
-  test("the key dispatcher is reached only through the view and the entry", () => {
-    for (const file of importers("dispatch.ts")) {
-      assert.ok(
-        file === "view.ts" || file === "index.ts",
-        `${file} imports dispatch.ts`,
-      );
-    }
+  test("the key dispatcher is reached only through the view", () => {
+    assert.deepEqual(importers("dispatch.ts"), ["view.ts"]);
   });
 
   test("the overlay component is reached only through the entry", () => {

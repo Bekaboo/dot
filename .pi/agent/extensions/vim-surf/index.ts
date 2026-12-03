@@ -118,18 +118,6 @@ import { FINAL_NEWLINE, isUri } from "./text.ts";
 import type { OverlayMount } from "./view.ts";
 import { MarksFinder, SurfView } from "./view.ts";
 
-// The test surface: the modules whose exports `tests/vim-surf.test.mjs` names,
-// re-exported so the entry stays the one import path for the tests.
-export * from "./actions.ts";
-export * from "./config.ts";
-export * from "./dispatch.ts";
-export * from "./rows.ts";
-export * from "./search.ts";
-export * from "./selection.ts";
-export * from "./state.ts";
-export * from "./text.ts";
-export * from "./view.ts";
-
 /** Starting overlay box; the chat's own region replaces it once the TUI is known. */
 const OVERLAY: Record<string, unknown> = {
   width: "100%",
