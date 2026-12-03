@@ -1799,10 +1799,10 @@ function visualIndex(layout: readonly VisualSegment[], at: Pos): number {
     const next = layout[index + 1];
     if (at.col === end && next?.logicalLine !== at.row) return index;
   }
-  const last = layout.findLastIndex(
-    (segment) => segment.logicalLine === at.row,
-  );
-  return last;
+  for (let index = layout.length - 1; index >= 0; index--) {
+    if (layout[index].logicalLine === at.row) return index;
+  }
+  return -1;
 }
 
 /** One visible segment of a logical line, as Pi's editor laid it out. */
