@@ -1,14 +1,9 @@
 /**
- * Cells and escapes: the smallest pieces a row is made of.
+ * Cells and escapes: the smallest pieces of a row.
  *
- * A row is a run of grapheme clusters, each drawn as one cell of a width and
- * measured in the UTF-16 units of its source. pi-tui lays cards out counting a
- * tab as 3 columns, so a tab is drawn that way here too. The escape patterns
- * split a row the chat drew into its SGR runs, OSC links and APC markers, which
- * the painter replays around its own marks.
- *
- * Exports are seams to `text.ts`, `state.ts` and `rows.ts`; nothing outside
- * `extensions/vim-surf/` imports them.
+ * A row is grapheme cells, each with its width and source length, plus the
+ * escape sequences the chat drew, which the painter replays around its own
+ * marks.
  */
 
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -48,7 +43,6 @@ export const APC_ESCAPE = new RegExp(
 );
 
 export const SGR = new RegExp(`^${ESC}\\[([0-9;:]*)m$`);
-
 export const SGR_RESET = new RegExp(`^${ESC}\\[(0|)m$`);
 
 /** An escape sequence, or a grapheme of the plain text with its offset in it. */
