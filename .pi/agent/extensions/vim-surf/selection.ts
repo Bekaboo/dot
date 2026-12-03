@@ -344,7 +344,7 @@ export function reselect(state: State): State {
 
 /** The selected range, ordered so `start` is the top-left end; null outside a visual mode. */
 export function selectionBounds(state: State): Bounds | null {
-  const mode = state.mode === "search" ? state.searchReturn : state.mode;
+  const mode = state.prompt?.returnTo ?? state.mode;
   if (mode === "normal" || mode === "search" || state.anchor === null)
     return null;
   const anchor = state.anchor;

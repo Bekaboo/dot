@@ -35,6 +35,7 @@ import {
   visibleSlice,
   withCursorMarker,
 } from "./rows.ts";
+import type { SearchPrompt } from "./search.ts";
 import { compileSearch, findPosIndex, searchPositions } from "./search.ts";
 import type {
   ActionEffects,
@@ -283,7 +284,7 @@ export class SurfView implements Component {
     for (const row of slice.rows) row.styled = this.styled[row.row];
     // The terminal cursor goes to the frame's lowest marked row, so while the
     // search box is up the marker belongs to the query, not to the transcript.
-    const searching = this.state.mode === "search";
+    const prompt = this.state.prompt;
     const cursorStyle = this.deps.showHardwareCursor()
       ? withCursorMarker(this.style)
       : this.style;
@@ -291,29 +292,29 @@ export class SurfView implements Component {
       slice,
       width,
       this.state.height,
-      searching ? this.style : cursorStyle,
+      prompt === null ? cursorStyle : this.style,
     );
     this.sync();
-    if (!searching) {
+    if (prompt === null) {
       this.searchHits = null;
       return rows;
     }
-    const prompt = `${this.state.searchForward ? "/" : "?"}${this.state.searchInput}`;
+    const line = `${this.state.searchForward ? "/" : "?"}${prompt.input}`;
     return searchBox(
       rows,
       width,
-      prompt,
-      1 + this.state.searchCursor,
+      line,
+      1 + prompt.cursor,
       cursorStyle,
-      this.result(),
+      this.result(prompt),
     );
   }
 
   invalidate(): void {}
 
   /** What the query typed so far matches, for the faint count in the box. */
-  private result(): string {
-    const query = this.state.searchInput;
+  private result(prompt: SearchPrompt): string {
+    const query = prompt.input;
     if (query === "") return "";
     const positions = this.liveMatches(query);
     if (positions.length === 0) return "No matches";

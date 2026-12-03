@@ -8,6 +8,7 @@
 
 import { cells, GRAPHEMES, PRINTABLE_ASCII } from "./cells.ts";
 import { DEFAULT_SCROLLOFF } from "./config.ts";
+import type { SearchPrompt } from "./search.ts";
 import type { Bounds, CharMotion, Pos } from "./text.ts";
 import { clamp } from "./text.ts";
 
@@ -17,20 +18,6 @@ export type Mode =
   | "visual"
   | "visual-line"
   | "visual-block";
-
-/** A `/` or `?` in progress: where it started, and the search it replaced. */
-export interface SearchPrompt {
-  /** Cursor position the prompt opened at; cancelling returns there. */
-  readonly anchor: Pos;
-  /** The search before this prompt, put back when it is cancelled. */
-  readonly previous: {
-    readonly query: string | null;
-    readonly wholeWord: boolean;
-    readonly highlight: boolean;
-    readonly forward: boolean;
-    readonly scope: Bounds | null;
-  };
-}
 
 /** `y` waiting for the motion or the object it copies. */
 export interface Operator {
@@ -177,11 +164,6 @@ export interface State {
     /** Where the character was found, so a repeat skips it. */
     readonly at: Pos;
   } | null;
-  readonly searchInput: string;
-  /** Cursor offset in `searchInput`, on a grapheme boundary. */
-  readonly searchCursor: number;
-  /** The text the last `ctrl+w`/`ctrl+u`/`ctrl+k` removed, which `ctrl+y` puts back. */
-  readonly searchKill: string;
   /** The `/` or `?` in progress; null outside one. */
   readonly prompt: SearchPrompt | null;
   readonly searchQuery: string | null;
@@ -192,8 +174,6 @@ export interface State {
   /** Whether the query's matches are painted; `ctrl+l` turns that off. */
   readonly searchHighlight: boolean;
   readonly searchForward: boolean;
-  /** Mode `/` and `?` return to when they finish. */
-  readonly searchReturn: Mode;
   readonly following: boolean;
   /** Marks set with `m<char>`, by the character that names them. */
   readonly marks: ReadonlyMap<string, Mark>;
@@ -290,16 +270,12 @@ export function createState(
     operatorKeys: [],
     charWaiting: null,
     charSearch: null,
-    searchInput: "",
-    searchCursor: 0,
-    searchKill: "",
     prompt: null,
     searchQuery: null,
     searchScope: null,
     searchWholeWord: false,
     searchHighlight: true,
     searchForward: true,
-    searchReturn: "normal",
     following: false,
     marks: options.marks ?? new Map(),
     markWaiting: null,

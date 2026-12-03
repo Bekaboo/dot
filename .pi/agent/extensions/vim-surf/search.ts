@@ -10,7 +10,7 @@ import type { Keymap, PromptControl, PromptEdit } from "./config.ts";
 import { typedChar } from "./config.ts";
 import { jumped, jumpedFrom } from "./jumplist.ts";
 import { leaveVisual, selectedText, selectionBounds } from "./selection.ts";
-import type { ActionEffects, SearchPrompt, State } from "./state.ts";
+import type { ActionEffects, Mode, State } from "./state.ts";
 import { clusterStarts, move } from "./state.ts";
 import type { Bounds, Pos, Range } from "./text.ts";
 import {
@@ -271,6 +271,31 @@ function searchFrom(
 }
 
 /**
+ * The `/` or `?` prompt that is open: the query line, the cursor and kill ring
+ * of that line, and what closing it returns to or puts back.
+ */
+export interface SearchPrompt {
+  /** The query line as typed. */
+  readonly input: string;
+  /** Cursor offset in `input`, on a grapheme boundary. */
+  readonly cursor: number;
+  /** The text the last `ctrl+w`/`ctrl+u`/`ctrl+k` removed, which `ctrl+y` puts back. */
+  readonly kill: string;
+  /** Mode `/` and `?` return to when they finish. */
+  readonly returnTo: Mode;
+  /** Cursor position the prompt opened at; cancelling returns there. */
+  readonly anchor: Pos;
+  /** The search before this prompt, put back when it is cancelled. */
+  readonly previous: {
+    readonly query: string | null;
+    readonly wholeWord: boolean;
+    readonly highlight: boolean;
+    readonly forward: boolean;
+    readonly scope: Bounds | null;
+  };
+}
+
+/**
  * Open the search prompt, remembering the mode to return to, the direction,
  * the rows it may match in, and the search it is about to replace.
  */
@@ -282,12 +307,13 @@ export function openSearch(
   return {
     ...state,
     mode: "search",
-    searchInput: "",
-    searchCursor: 0,
     searchForward: forward,
-    searchReturn: state.mode,
     searchScope: scope,
     prompt: {
+      input: "",
+      cursor: 0,
+      kill: "",
+      returnTo: state.mode,
       anchor: state.cursor,
       previous: {
         query: state.searchQuery,
@@ -313,9 +339,9 @@ function runPromptControl(
     case "finish":
       return finishPrompt(state, effects, prompt);
     case "searchPreviewNext":
-      return stepMatch(state, true);
+      return stepMatch(state, prompt, true);
     case "searchPreviewPrev":
-      return stepMatch(state, false);
+      return stepMatch(state, prompt, false);
   }
 }
 
@@ -333,29 +359,28 @@ export function handleSearchKey(
   keymap: Keymap,
 ): State {
   const prompt = state.prompt;
-  if (prompt === null) return closePrompt(state);
+  if (prompt === null) return state;
   const control = keymap.promptControls.get(token);
   if (control !== undefined)
     return runPromptControl(control, state, effects, prompt);
   const edit = keymap.promptEdits.get(token);
   // Vim aborts the prompt when backspace runs off its start.
-  if (edit === "deleteCharBackward" && state.searchInput === "") {
+  if (edit === "deleteCharBackward" && prompt.input === "") {
     return cancelPrompt(state, prompt);
   }
   const next =
-    edit === undefined ? typeInto(state, token) : searchEdit(state, edit);
+    edit === undefined ? typeInto(prompt, token) : searchEdit(prompt, edit);
   if (next === null) return state;
-  const typed: State = {
-    ...state,
-    searchInput: next.text,
-    searchCursor: clamp(next.cursor, 0, next.text.length),
-    searchKill: next.kill ?? state.searchKill,
+  const updated: SearchPrompt = {
+    ...prompt,
+    input: next.text,
+    cursor: clamp(next.cursor, 0, next.text.length),
+    kill: next.kill ?? prompt.kill,
   };
+  const typed: State = { ...state, prompt: updated };
   // Only text changes re-run the query; moving the cursor in the prompt must not
   // move the cursor in the transcript.
-  return next.text === state.searchInput
-    ? typed
-    : applyQuery(typed, prompt, typed.searchInput);
+  return next.text === prompt.input ? typed : applyQuery(typed, updated);
 }
 
 /** What one editing key does to the query, as the prompt editor's keys do it. */
@@ -409,9 +434,9 @@ function boundaryAfter(text: string, at: number): number {
  * there: at either end for a delete, or with nothing killed for a yank. The
  * edit's keys are Pi's own `tui.editor.*` bindings, so a remap reaches here too.
  */
-function searchEdit(state: State, edit: PromptEdit): SearchEdit | null {
-  const text = state.searchInput;
-  const cursor = state.searchCursor;
+function searchEdit(prompt: SearchPrompt, edit: PromptEdit): SearchEdit | null {
+  const text = prompt.input;
+  const cursor = prompt.cursor;
   const before = boundaryBefore(text, cursor);
   const after = boundaryAfter(text, cursor);
   const cut = (from: number, to: number): SearchEdit => ({
@@ -453,7 +478,7 @@ function searchEdit(state: State, edit: PromptEdit): SearchEdit | null {
     case "deleteToEnd":
       return cursor === text.length ? null : cut(cursor, text.length);
     case "yank": {
-      const kill = state.searchKill;
+      const kill = prompt.kill;
       if (kill === "") return null;
       return {
         text: text.slice(0, cursor) + kill + text.slice(cursor),
@@ -464,11 +489,11 @@ function searchEdit(state: State, edit: PromptEdit): SearchEdit | null {
 }
 
 /** The query with the character `token` types at the cursor; null for a key that types none. */
-function typeInto(state: State, token: string): SearchEdit | null {
+function typeInto(prompt: SearchPrompt, token: string): SearchEdit | null {
   const char = typedChar(token);
   if (char === null) return null;
-  const at = state.searchCursor;
-  const text = state.searchInput;
+  const at = prompt.cursor;
+  const text = prompt.input;
   return {
     text: text.slice(0, at) + char + text.slice(at),
     cursor: at + char.length,
@@ -480,8 +505,12 @@ function typeInto(state: State, token: string): SearchEdit | null {
  * wrapping around, while the prompt stays open. A pattern that is still empty
  * has no match to step through.
  */
-function stepMatch(state: State, forward: boolean): State {
-  const query = state.searchInput;
+function stepMatch(
+  state: State,
+  prompt: SearchPrompt,
+  forward: boolean,
+): State {
+  const query = prompt.input;
   if (query === "" || state.lines.length === 0) return state;
   const hit = searchFrom(
     state.lines,
@@ -500,8 +529,8 @@ function stepMatch(state: State, forward: boolean): State {
  * first one from where the prompt opened. A query that matches nothing leaves
  * the cursor there.
  */
-function applyQuery(state: State, prompt: SearchPrompt, input: string): State {
-  const query = input === "" ? null : input;
+function applyQuery(state: State, prompt: SearchPrompt): State {
+  const query = prompt.input === "" ? null : prompt.input;
   const applied: State = {
     ...state,
     searchQuery: query,
@@ -529,11 +558,16 @@ function finishPrompt(
   effects: ActionEffects,
   prompt: SearchPrompt,
 ): State {
-  const typed = state.searchInput !== "";
+  const typed = prompt.input !== "";
   if (!typed) {
     const query = state.searchQuery;
-    if (query === null || query === "") return closePrompt(state);
-    return runSearch(closePrompt(state), effects, query, state.searchForward);
+    if (query === null || query === "") return closePrompt(state, prompt);
+    return runSearch(
+      closePrompt(state, prompt),
+      effects,
+      query,
+      state.searchForward,
+    );
   }
   // The typed query is already applied; it only still owes a report when it
   // matched nothing at all.
@@ -541,25 +575,25 @@ function finishPrompt(
     state.lines,
     state.breaks,
     prompt.anchor,
-    state.searchInput,
+    prompt.input,
     state.searchForward,
     false,
     state.searchScope,
   );
   if (hit === null) {
-    effects.notify(patternNotFound(state.searchInput));
-    return closePrompt(state);
+    effects.notify(patternNotFound(prompt.input));
+    return closePrompt(state, prompt);
   }
   // The preview already moved the cursor; the place the prompt opened is what
   // `ctrl+o` comes back to.
-  return closePrompt(jumpedFrom(state, prompt.anchor, state.cursor));
+  return closePrompt(jumpedFrom(state, prompt.anchor, state.cursor), prompt);
 }
 
 /** Abort the prompt: close the box and put the cursor and the search it replaced back. */
 function cancelPrompt(state: State, prompt: SearchPrompt): State {
   return move(
     {
-      ...closePrompt(state),
+      ...closePrompt(state, prompt),
       searchQuery: prompt.previous.query,
       searchWholeWord: prompt.previous.wholeWord,
       searchHighlight: prompt.previous.highlight,
@@ -571,11 +605,10 @@ function cancelPrompt(state: State, prompt: SearchPrompt): State {
 }
 
 /** Leave the prompt, keeping the query it applied and closing the box. */
-function closePrompt(state: State): State {
+function closePrompt(state: State, prompt: SearchPrompt): State {
   return {
     ...state,
-    mode: state.searchReturn,
-    searchInput: "",
+    mode: prompt.returnTo,
     prompt: null,
   };
 }
