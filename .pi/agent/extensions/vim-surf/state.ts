@@ -1,17 +1,13 @@
 /**
- * The reader's state: the buffer it reads, where it stands in it, the
- * transitions on both, and the record it keeps across sessions.
+ * The reader's state: the buffer it reads, where it stands in it, and the
+ * transitions on both.
  *
  * A transition takes a `State` and returns the next one, asking Pi and the OS
- * through `ActionEffects` where it must. The session record is the only part
- * that meets Pi: `createState` builds the first state, `readReaderRecord` reads
- * a branch.
+ * through `ActionEffects` where it must. `createState` builds the first one.
  */
 
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-
 import { cells, GRAPHEMES, PRINTABLE_ASCII } from "./cells.ts";
-import { DEFAULT_SCROLLOFF, isRecord, typedChar } from "./config.ts";
+import { DEFAULT_SCROLLOFF } from "./config.ts";
 import type { Bounds, CharMotion, Pos } from "./text.ts";
 import { clamp } from "./text.ts";
 
@@ -66,37 +62,6 @@ export interface Mark {
   readonly entry: string | null;
   readonly offset: number;
 }
-
-/** A mark as the session stores it. */
-interface MarkRecord {
-  readonly char: string;
-  readonly entry: string | null;
-  readonly offset: number;
-  readonly row: number;
-  readonly col: number;
-  readonly text: string;
-}
-
-/**
- * What the reader keeps in the session: its marks and its jump list. Custom
- * entries are branch-scoped, so a branch switch brings back the marks and
- * jumps of the branch it lands on, not the ones left behind.
- */
-export interface ReaderRecord {
-  readonly marks: readonly MarkRecord[];
-  readonly jumps: readonly Pos[];
-  readonly jumpIndex: number;
-}
-
-/** Session entry type that holds the reader's marks and jump list. */
-export const READER_ENTRY = "vim-surf-reader";
-
-/**
- * Characters of a marked row the reader keeps. A mark is rewritten whenever the
- * jump list moves, so a whole row of minified output would be paid for again
- * on every jump; the start of the row is enough to name it in `/marks`.
- */
-const MARK_TEXT_LIMIT = 200;
 
 /** What a key after `m`, `` ` ``, `` g` ``, `'` or `g'` is for. */
 export type MarkWaiting =
@@ -260,8 +225,12 @@ interface CreateOptions {
   pad?: number;
   /** Open on the last row following live output (default true). */
   follow?: boolean;
-  /** Marks and jumps an earlier open recorded; empty on a first visit. */
-  record?: ReaderRecord;
+  /** Marks an earlier open kept, by the character that names them; empty on a first visit. */
+  marks?: ReadonlyMap<string, Mark>;
+  /** Jump list an earlier open kept; empty on a first visit. */
+  jumps?: readonly Pos[];
+  /** Entry of `jumps` the cursor stands on; -1 when none. */
+  jumpIndex?: number;
 }
 
 /** What a fold key asks for. */
@@ -332,10 +301,10 @@ export function createState(
     searchForward: true,
     searchReturn: "normal",
     following: false,
-    marks: marksOf(options.record),
+    marks: options.marks ?? new Map(),
     markWaiting: null,
-    jumps: [...(options.record?.jumps ?? [])],
-    jumpIndex: options.record?.jumpIndex ?? -1,
+    jumps: [...(options.jumps ?? [])],
+    jumpIndex: options.jumpIndex ?? -1,
   };
   return (options.follow ?? true)
     ? move(state, { row: lastRow(state), col: 0 })
@@ -375,14 +344,6 @@ export function setLines(
   });
 }
 
-/** Put the cursor on the start of `row`, clamped to the buffer, as a jump. */
-export function jumpTo(state: State, row: number): State {
-  return jumped(state, {
-    row: clamp(Math.floor(row), 0, lastRow(state)),
-    col: 0,
-  });
-}
-
 /**
  * Resize the viewport, keeping the cursor visible.
  *
@@ -416,77 +377,6 @@ export function clearOperator(state: State): State {
     charWaiting: null,
     count: null,
   };
-}
-
-/** The character a mark key names, or null for a key that names none. */
-export function markChar(token: string): string | null {
-  const char = typedChar(token);
-  return char === null || char === " " ? null : char;
-}
-
-/** `m<char>`: remember the cursor's cell, the text of its row and the message it is in. */
-export function setMark(
-  state: State,
-  effects: ActionEffects,
-  mark: string,
-): State {
-  const row = state.cursor.row;
-  const entry = state.lineAnchors[row] ?? null;
-  const range = entry === null ? null : anchorRange(state, entry);
-  const marks = new Map(state.marks);
-  marks.set(mark, {
-    pos: state.cursor,
-    text: (state.lines[row] ?? "").slice(0, MARK_TEXT_LIMIT),
-    entry,
-    offset: range === null ? 0 : row - range.start,
-  });
-  effects.notify(`Mark ${mark} set`);
-  return { ...state, marks };
-}
-
-/**
- * The cell a mark names in the transcript as it stands now: its message's own
- * rows when the chat still draws them, and the row it had when it was set
- * otherwise, clipped to the buffer.
- */
-export function markPos(state: State, mark: Mark): Pos {
-  const range = mark.entry === null ? null : anchorRange(state, mark.entry);
-  const row =
-    range === null
-      ? clamp(mark.pos.row, 0, lastRow(state))
-      : range.start + Math.min(mark.offset, range.end - range.start);
-  return { row, col: clampCol(state, row, mark.pos.col) };
-}
-
-/** First and last row the session entry `entry` shows, or null when it shows none. */
-function anchorRange(
-  state: Pick<State, "lineAnchors">,
-  entry: string,
-): { start: number; end: number } | null {
-  let start = -1;
-  let end = -1;
-  for (let row = 0; row < state.lineAnchors.length; row++) {
-    if (state.lineAnchors[row] !== entry) continue;
-    if (start < 0) start = row;
-    end = row;
-  }
-  return start < 0 ? null : { start, end };
-}
-
-/** The marks a session record holds, by the character that names them. */
-export function marksOf(
-  record: ReaderRecord | undefined,
-): ReadonlyMap<string, Mark> {
-  const marks = new Map<string, Mark>();
-  for (const mark of record?.marks ?? []) {
-    marks.set(mark.char, {
-      pos: { row: mark.row, col: mark.col },
-      text: mark.text,
-      entry: mark.entry,
-      offset: mark.offset,
-    });
-  }
-  return marks;
 }
 
 /**
@@ -593,98 +483,6 @@ export function move(state: State, pos: Pos & { want?: number }): State {
   return scroll({ ...next, following: tail });
 }
 
-/** Jump list entries kept, as vim keeps the last 100 jumps. */
-const MAX_JUMP_LIST = 100;
-
-const samePos = (a: Pos, b: Pos): boolean => a.row === b.row && a.col === b.col;
-
-/** Jump list entries are keyed by row, as vim's list keeps one entry per line. */
-const sameRow = (a: Pos, b: Pos): boolean => a.row === b.row;
-
-/**
- * `jumps` with `pos` appended, after the entry on its row if there is one: vim
- * adds the position it leaves at the end of the list and drops the older entry
- * for the same line, so `ctrl+o` reaches a line only once.
- *
- * @param jumps - Jump list to extend; not modified.
- * @param pos - Position to record as the newest entry.
- * @returns The new list, at most `MAX_JUMP_LIST` entries long.
- */
-function addJump(jumps: readonly Pos[], pos: Pos): Pos[] {
-  const kept = jumps.filter((entry) => !sameRow(entry, pos));
-  return [...kept, pos].slice(-MAX_JUMP_LIST);
-}
-
-/**
- * Put the cursor on `pos` as a jump motion does, so the cell left behind joins
- * the jump list that `ctrl+o` walks back and `ctrl+i` forward.
- */
-export function jumped(state: State, pos: Pos & { want?: number }): State {
-  return jumpedFrom(state, state.cursor, pos);
-}
-
-/**
- * `jumped` for a move that already happened, such as the preview a `/` prompt
- * walked to: `from` is where the jump started, which is what `ctrl+o` returns
- * to, and `pos` is where it ends.
- */
-export function jumpedFrom(
-  state: State,
-  from: Pos,
-  pos: Pos & { want?: number },
-): State {
-  if (samePos(from, pos)) return move(state, pos);
-  return move({ ...state, ...withJump(state, from, pos) }, pos);
-}
-
-/**
- * The jump list after a jump from `from` to `to`. Entries past the current one
- * go, as vim drops what `ctrl+i` had left to redo; the cell left behind and the
- * cell landed on then follow, each taking the place of the row's older entry -
- * a jump that stays on one row leaves that row once, as vim leaves its line.
- */
-function withJump(
-  state: State,
-  from: Pos,
-  to: Pos,
-): Pick<State, "jumps" | "jumpIndex"> {
-  const kept = state.jumps.slice(0, state.jumpIndex + 1);
-  const jumps = addJump(addJump(kept, from), to);
-  return { jumps, jumpIndex: jumps.length - 1 };
-}
-
-/**
- * `state` with the cursor on the jump list as its newest entry, which is what
- * vim does when `ctrl+o` finds the cursor off the list: "the cursor position [is]
- * added to the jump list, so you can get back to the position before the
- * CTRL-O". A cursor the list already points at, or one off a list that still
- * has entries `ctrl+i` can reach, is left alone: walking from an older entry
- * goes on from that entry, as vim's pointer does.
- */
-function recordCursor(state: State): State {
-  const newest = state.jumps.length - 1;
-  if (state.jumpIndex !== newest) return state;
-  const at = state.jumps[newest];
-  if (at !== undefined && samePos(at, state.cursor)) return state;
-  const jumps = addJump(state.jumps, state.cursor);
-  return { ...state, jumps, jumpIndex: jumps.length - 1 };
-}
-
-/** `ctrl+o` and `ctrl+i`: step the jump list one entry back or forward. */
-export function walkJumps(state: State, step: 1 | -1): State {
-  // Going back is what records a cursor no jump put on the list; `ctrl+i` has
-  // nothing newer to leave behind.
-  const from = step === -1 ? recordCursor(state) : state;
-  const index = from.jumpIndex + step;
-  const target = from.jumps[index];
-  if (target === undefined) return from;
-  const row = clamp(target.row, 0, lastRow(from));
-  return move(
-    { ...from, jumpIndex: index },
-    { row, col: clampCol(from, row, target.col) },
-  );
-}
-
 /** First non-blank column of `row`, where `'` puts the cursor. */
 export function firstNonBlank(state: State, row: number): Pos {
   const line = state.lines[row] ?? "";
@@ -761,58 +559,4 @@ function scroll(state: State): State {
   if (state.cursor.row + keep >= top + state.height)
     top = state.cursor.row + keep - state.height + 1;
   return clampTop({ ...state, top });
-}
-
-/** Whether a session entry's data holds a row and a column. */
-const isPos = (value: unknown): value is Pos =>
-  isRecord(value) && Number.isInteger(value.row) && Number.isInteger(value.col);
-
-/**
- * The marks and jumps the last record on `branch` holds, or an empty reader
- * when the branch has none. Custom entries belong to a branch, so the record
- * read here is the one the reader left on this branch, not another's.
- *
- * @param branch - Entries of the session path the reader is on.
- */
-export function readReaderRecord(
-  branch: readonly SessionEntry[],
-): ReaderRecord {
-  let record: ReaderRecord = { marks: [], jumps: [], jumpIndex: -1 };
-  for (const entry of branch) {
-    if (entry.type !== "custom" || entry.customType !== READER_ENTRY) continue;
-    const parsed = parseReaderRecord(entry.data);
-    if (parsed !== null) record = parsed;
-  }
-  return record;
-}
-
-/** One session entry's record, or null when it does not hold a readable one. */
-function parseReaderRecord(data: unknown): ReaderRecord | null {
-  if (!isRecord(data) || !Array.isArray(data.marks)) return null;
-  const marks: MarkRecord[] = [];
-  for (const mark of data.marks) {
-    if (!isRecord(mark)) continue;
-    const { char, entry, offset, row, col, text } = mark;
-    if (
-      typeof char !== "string" ||
-      typeof offset !== "number" ||
-      typeof row !== "number" ||
-      typeof col !== "number" ||
-      typeof text !== "string" ||
-      (entry !== null && typeof entry !== "string")
-    ) {
-      continue;
-    }
-    marks.push({ char, entry, offset, row, col, text });
-  }
-  const jumps = Array.isArray(data.jumps) ? data.jumps.filter(isPos) : [];
-  const index = data.jumpIndex;
-  return {
-    marks,
-    jumps,
-    jumpIndex:
-      typeof index === "number" && Number.isInteger(index)
-        ? clamp(index, -1, jumps.length - 1)
-        : -1,
-  };
 }

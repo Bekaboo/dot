@@ -101,6 +101,13 @@ import {
   loadConfig,
   normalizeKey,
 } from "./config.ts";
+import type { ReaderRecord } from "./marks.ts";
+import {
+  MarksFinder,
+  marksOf,
+  READER_ENTRY,
+  readReaderRecord,
+} from "./marks.ts";
 import {
   enterInsert,
   installPromptEntry,
@@ -117,11 +124,10 @@ import {
   themed,
   transcriptScroll,
 } from "./rows.ts";
-import type { Leave, ReaderRecord } from "./state.ts";
-import { marksOf, READER_ENTRY, readReaderRecord } from "./state.ts";
+import type { Leave } from "./state.ts";
 import type { Pos } from "./text.ts";
 import type { OverlayMount } from "./view.ts";
-import { MarksFinder, SurfView } from "./view.ts";
+import { SurfView } from "./view.ts";
 
 /** Starting overlay box; the chat's own region replaces it once the TUI is known. */
 const OVERLAY: Record<string, unknown> = {

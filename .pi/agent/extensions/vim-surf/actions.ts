@@ -14,6 +14,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { TUI } from "@earendil-works/pi-tui";
 
 import type { Action } from "./config.ts";
+import { jumped, jumpTo, walkJumps } from "./jumplist.ts";
 import {
   openSearch,
   repeatSearch,
@@ -42,8 +43,6 @@ import {
   FOLD_ALL_MODES,
   FOLD_MODES,
   firstNonBlank,
-  jumped,
-  jumpTo,
   lastCluster,
   lastRow,
   maxTop,
@@ -51,7 +50,6 @@ import {
   move,
   scrollBy,
   scrollMargin,
-  walkJumps,
 } from "./state.ts";
 import type {
   CharHit,

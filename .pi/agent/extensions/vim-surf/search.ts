@@ -8,9 +8,10 @@
 
 import type { Keymap, PromptControl, PromptEdit } from "./config.ts";
 import { typedChar } from "./config.ts";
+import { jumped, jumpedFrom } from "./jumplist.ts";
 import { leaveVisual, selectedText, selectionBounds } from "./selection.ts";
 import type { ActionEffects, SearchPrompt, State } from "./state.ts";
-import { clusterStarts, jumped, jumpedFrom, move } from "./state.ts";
+import { clusterStarts, move } from "./state.ts";
 import type { Bounds, Pos, Range } from "./text.ts";
 import {
   type Breaks,

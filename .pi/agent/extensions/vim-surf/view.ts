@@ -7,7 +7,6 @@
  */
 
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { keyHint, rawKeyHint } from "@earendil-works/pi-coding-agent";
 import type {
   Component,
   KeybindingsManager,
@@ -15,13 +14,12 @@ import type {
   TuiMouseEvent,
   TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { fuzzyFilter, Input, truncateToWidth } from "@earendil-works/pi-tui";
 
-import { listRow, padLeft } from "../utils/overlay.ts";
-import { PAGE_PADDING_X, windowStart } from "../utils/page.ts";
 import { runAction } from "./actions.ts";
 import type { Action, Keymap } from "./config.ts";
 import { handleKey } from "./dispatch.ts";
+import type { ReaderRecord } from "./marks.ts";
+import { markPos, marksOf, recordChanged, recordOf } from "./marks.ts";
 import type {
   ChatLike,
   ChatTranscript,
@@ -43,9 +41,7 @@ import type {
   FoldAllMode,
   FoldMode,
   Leave,
-  Mark,
   OpenTarget,
-  ReaderRecord,
   State,
 } from "./state.ts";
 import {
@@ -53,7 +49,6 @@ import {
   clickAt,
   createState,
   lastRow,
-  markPos,
   maxTop,
   move,
   scrollBy,
@@ -251,35 +246,9 @@ export class SurfView implements Component {
     const previous = this.state;
     this.state = next;
     this.sync();
-    // Marks and the jump list are what the session keeps; nothing else is
-    // recorded, so plain motions cost no session entry.
-    if (
-      this.state.marks !== previous.marks ||
-      this.state.jumps !== previous.jumps ||
-      this.state.jumpIndex !== previous.jumpIndex
-    ) {
-      this.deps.keep?.(this.record());
+    if (recordChanged(previous, this.state)) {
+      this.deps.keep?.(recordOf(this.state));
     }
-  }
-
-  /**
-   * The marks and jump list as the session stores them: marks keep their
-   * message and offset as well as the cell they had, so a later read of the
-   * transcript can put them back.
-   */
-  private record(): ReaderRecord {
-    return {
-      marks: [...this.state.marks].map(([char, mark]) => ({
-        char,
-        entry: mark.entry,
-        offset: mark.offset,
-        row: mark.pos.row,
-        col: mark.pos.col,
-        text: mark.text,
-      })),
-      jumps: this.state.jumps,
-      jumpIndex: this.state.jumpIndex,
-    };
   }
 
   /** Tell the chat where the reader is, once per actual move. */
@@ -466,7 +435,9 @@ export class SurfView implements Component {
       scrolloff: this.deps.scrolloff,
       pad: this.deps.pad,
       follow: at.following,
-      record: this.deps.record,
+      marks: marksOf(this.deps.record),
+      jumps: this.deps.record?.jumps,
+      jumpIndex: this.deps.record?.jumpIndex,
     });
     const target =
       this.deps.startMark === undefined
@@ -571,165 +542,5 @@ export class SurfView implements Component {
   private fail(prefix: string, error: unknown): void {
     const reason = error instanceof Error ? error.message : String(error);
     this.deps.notify(`${prefix}: ${reason}`, "error");
-  }
-}
-
-/**
- * One row of the `/marks` finder: the mark, its 1-based place and the marked
- * row's text, all computed once from the mark it names.
- */
-interface MarkRow {
-  readonly mark: string;
-  /** `line:col`, 1-based as vim's own `:marks` lists them. */
-  readonly place: string;
-  readonly text: string;
-}
-
-/** Rows the `/marks` finder shows at once, the window `SelectList` and `/resume` use. */
-const MARKS_MAX_VISIBLE = 10;
-
-/**
- * Fuzzy finder the `/marks` command opens.
- *
- * The query is pi-tui's `Input`, so the readline keys, the kill ring, undo and
- * IME are the ones every other Pi finder has; typing narrows the marks with
- * pi-tui's `fuzzyFilter`. Pi's list keys move the selection, Enter returns the
- * chosen mark's character and Escape cancels. A row is nothing but its columns
- * -- the mark, its `line:col` and the marked row's text -- with no title and no
- * column header, the three starting in the same columns for every row.
- */
-export class MarksFinder implements Component {
-  /** Wheel events scroll the list instead of the chat behind it. */
-  readonly capturesViewportInput = true;
-  private readonly entries: MarkRow[];
-  private readonly theme: Theme;
-  private readonly keybindings: KeybindingsManager;
-  private readonly finish: (mark: string | undefined) => void;
-  /** The query line, with Pi's own editing keys and cursor. */
-  private readonly query: Input;
-  private rows: readonly MarkRow[];
-  private selected = 0;
-
-  /**
-   * @param theme - Active theme.
-   * @param keybindings - Pi's list keys, for moving and choosing.
-   * @param marks - Marks the reader holds, by the character that names them.
-   * @param finish - Called with the chosen mark, or undefined when cancelled.
-   */
-  constructor(
-    theme: Theme,
-    keybindings: KeybindingsManager,
-    marks: ReadonlyMap<string, Mark>,
-    finish: (mark: string | undefined) => void,
-  ) {
-    this.theme = theme;
-    this.keybindings = keybindings;
-    this.finish = finish;
-    this.query = new Input({ prompt: theme.fg("accent", "> ") });
-    this.query.focused = true;
-    this.entries = [...marks]
-      .sort(([left], [right]) => (left < right ? -1 : 1))
-      .map(([mark, markValue]) => ({
-        mark,
-        place: `${markValue.pos.row + 1}:${markValue.pos.col + 1}`,
-        text: markValue.text.trim(),
-      }));
-    this.rows = this.entries;
-  }
-
-  render(width: number): string[] {
-    const { theme } = this;
-    const inner = Math.max(1, width - PAGE_PADDING_X * 2);
-    const pad = " ".repeat(PAGE_PADDING_X);
-    const row = (line: string): string => `${pad}${line}${pad}`;
-    const frame = theme.fg("borderMuted", "─".repeat(width));
-    const placeWidth = this.rows.reduce(
-      (widest, entry) => Math.max(widest, entry.place.length),
-      0,
-    );
-    const start = this.start();
-    const body =
-      this.rows.length === 0
-        ? [theme.fg("dim", "(no matches)")]
-        : this.rows
-            .slice(start, start + MARKS_MAX_VISIBLE)
-            .map((entry, offset) =>
-              listRow(
-                theme,
-                entry.mark,
-                [
-                  theme.fg("muted", padLeft(entry.place, placeWidth)),
-                  theme.fg("dim", entry.text),
-                ],
-                inner,
-                start + offset === this.selected,
-              ),
-            );
-    const hint =
-      rawKeyHint("↑↓", "move") +
-      "  " +
-      keyHint("tui.select.confirm", "jump") +
-      "  " +
-      keyHint("tui.select.cancel", "cancel");
-    return [
-      frame,
-      ...this.query.render(inner).map(row),
-      ...body.map(row),
-      "",
-      row(truncateToWidth(hint, inner, "...", true)),
-      frame,
-    ];
-  }
-
-  invalidate(): void {}
-
-  handleInput(data: string): void {
-    if (this.keybindings.matches(data, "tui.select.up")) {
-      this.moveSelection(-1);
-      return;
-    }
-    if (this.keybindings.matches(data, "tui.select.down")) {
-      this.moveSelection(1);
-      return;
-    }
-    if (this.keybindings.matches(data, "tui.select.confirm")) {
-      this.choose();
-      return;
-    }
-    if (this.keybindings.matches(data, "tui.select.cancel")) {
-      this.finish(undefined);
-      return;
-    }
-    const before = this.query.getValue();
-    this.query.handleInput(data);
-    const query = this.query.getValue();
-    if (query !== before) this.filter(query);
-  }
-
-  /** Index of the first row the window shows. */
-  private start(): number {
-    return windowStart(this.selected, this.rows.length, MARKS_MAX_VISIBLE);
-  }
-
-  /** Move the selection, wrapping to the other end as a finder does. */
-  private moveSelection(step: number): void {
-    const total = this.rows.length;
-    if (total === 0) return;
-    this.selected = (this.selected + step + total) % total;
-  }
-
-  /** Filter to `query`, starting the selection over at the best match. */
-  private filter(query: string): void {
-    this.rows = fuzzyFilter(
-      this.entries,
-      query,
-      (entry) => `${entry.mark} ${entry.text}`,
-    );
-    this.selected = 0;
-  }
-
-  private choose(): void {
-    const row = this.rows[this.selected];
-    if (row !== undefined) this.finish(row.mark);
   }
 }

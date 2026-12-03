@@ -17,6 +17,8 @@ import {
 } from "./actions.ts";
 import type { Action, Keymap } from "./config.ts";
 import { resolveKeys, typedChar } from "./config.ts";
+import { jumped } from "./jumplist.ts";
+import { markChar, markPos, setMark } from "./marks.ts";
 import { handleSearchKey } from "./search.ts";
 import {
   copyRange,
@@ -26,15 +28,7 @@ import {
   nothingToYank,
 } from "./selection.ts";
 import type { ActionEffects, MarkWaiting, Operator, State } from "./state.ts";
-import {
-  clearOperator,
-  firstNonBlank,
-  jumped,
-  markChar,
-  markPos,
-  move,
-  setMark,
-} from "./state.ts";
+import { clearOperator, firstNonBlank, move } from "./state.ts";
 import type { CharMotion } from "./text.ts";
 import {
   FORWARD_CHAR_MOTIONS,

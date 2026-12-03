@@ -36,6 +36,7 @@ import {
 } from "../extensions/vim-surf/config.ts";
 import { handleKey } from "../extensions/vim-surf/dispatch.ts";
 import vimSurf from "../extensions/vim-surf/index.ts";
+import { MarksFinder } from "../extensions/vim-surf/marks.ts";
 import {
   enterInsert,
   entersReader,
@@ -87,7 +88,7 @@ import {
   wordEnd,
   wordForward,
 } from "../extensions/vim-surf/text.ts";
-import { MarksFinder, SurfView } from "../extensions/vim-surf/view.ts";
+import { SurfView } from "../extensions/vim-surf/view.ts";
 
 /**
  * What an action asked the host to do, in the order it asked: one record per
