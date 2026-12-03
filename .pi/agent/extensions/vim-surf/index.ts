@@ -1,5 +1,5 @@
 /**
- * Vim-style reader over the conversation.
+ * Vim transcript reader and modal prompt editor.
  *
  * Pi has no read-only way to move through the whole conversation with vim keys,
  * so this extension opens an overlay over the chat's own rendered content,
