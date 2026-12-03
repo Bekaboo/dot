@@ -5457,10 +5457,12 @@ describe("vim-surf", () => {
         },
         {
           keys,
-          readClipboard: async () => calls.clipboard,
-          copy: async (text) => {
-            calls.copied.push(text);
-          },
+          readClipboard: options.readClipboard ?? (async () => calls.clipboard),
+          copy:
+            options.copy ??
+            (async (text) => {
+              calls.copied.push(text);
+            }),
           notify: (text, level) => {
             calls.notified.push([text, level]);
           },
@@ -5535,7 +5537,7 @@ describe("vim-surf", () => {
       assert.equal(at.text(), "one two\nthree four", "moving never types");
     });
 
-    test("operators delete, change and yank with motions and objects", () => {
+    test("operators delete, change and yank with motions and objects", async () => {
       const at = open();
       at.type("alpha beta gamma");
       at.leave();
@@ -5553,10 +5555,11 @@ describe("vim-surf", () => {
       at.press("fileStart");
       at.press("yank");
       at.press("wordNext");
+      await tick();
       assert.deepEqual(
         at.calls.copied,
-        ["delta "],
-        "a yank reaches the clipboard",
+        ["alpha ", "beta", "delta "],
+        "deletes, changes and yanks all reach the clipboard",
       );
     });
 
@@ -5842,13 +5845,44 @@ describe("vim-surf", () => {
     });
 
     test("a character delete fills the register a put reads", async () => {
-      const at = open();
+      const at = open({ clipboard: null });
       at.type("abc");
       at.leave();
       at.press("fileStart");
       at.press("deleteChar");
       assert.equal(at.text(), "bc");
+      await tick();
+      assert.deepEqual(
+        at.calls.copied,
+        ["a"],
+        "the delete reaches the clipboard",
+      );
       at.press("putAfter");
+      await tick();
+      assert.equal(at.text(), "bac");
+    });
+
+    test("a put waits for the delete's clipboard write", async () => {
+      let release;
+      let clipboard = "old";
+      const at = open({
+        readClipboard: async () => clipboard,
+        copy: (text) =>
+          new Promise((resolve) => {
+            release = () => {
+              clipboard = text;
+              resolve();
+            };
+          }),
+      });
+      at.type("abc");
+      at.leave();
+      at.press("fileStart");
+      at.press("deleteChar");
+      at.press("putAfter");
+      await tick();
+      assert.equal(at.text(), "bc", "the put has not read the old clipboard");
+      release();
       await tick();
       assert.equal(at.text(), "bac");
     });

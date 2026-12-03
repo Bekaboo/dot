@@ -192,6 +192,8 @@ class PromptSession {
   /** The cells a change was made at, oldest first, and the one last reached. */
   private changes: Pos[] = [];
   private changeIndex = -1;
+  /** The last clipboard write, awaited before a put reads it back. */
+  private clipboardWrite: Promise<void> = Promise.resolve();
 
   constructor(
     editor: EditorLike,
@@ -771,9 +773,9 @@ class PromptSession {
     source: State,
     keys: string[] | null,
   ): Promise<void> {
+    await this.clipboardWrite;
     const clipboard = await this.options.readClipboard();
-    const text =
-      clipboard === undefined ? (lastRegister() ?? register) : clipboard;
+    const text = clipboard ?? lastRegister() ?? register;
     if (text === null || text === "") {
       this.options.notify("Nothing to paste", "warning");
       return;
@@ -851,9 +853,11 @@ class PromptSession {
     notify: (text) => this.options.notify(text, "warning"),
     copy: (text) => {
       keepRegister(text);
-      void this.options.copy(text).catch(() => {
-        this.options.notify("Copy failed", "warning");
-      });
+      this.clipboardWrite = this.clipboardWrite
+        .then(() => this.options.copy(text))
+        .catch(() => {
+          this.options.notify("Copy failed", "warning");
+        });
     },
     paste: (register, after) => {
       const keys = this.captureChange();
@@ -901,13 +905,23 @@ interface PromptHooks {
 }
 
 /** Remember the characters a plain edit takes, before taking them. */
-function rememberChars(state: State, start: Pos, end: Pos): State {
-  return keepRange(state, { start, end, linewise: false });
+function rememberChars(
+  state: State,
+  effects: ActionEffects,
+  start: Pos,
+  end: Pos,
+): State {
+  return keepRange(state, effects, { start, end, linewise: false });
 }
 
 /** Remember whole rows an edit takes, before taking them. */
-function rememberRows(state: State, start: number, end: number): State {
-  return keepRange(state, {
+function rememberRows(
+  state: State,
+  effects: ActionEffects,
+  start: number,
+  end: number,
+): State {
+  return keepRange(state, effects, {
     start: { row: start, col: 0 },
     end: { row: end, col: 0 },
     linewise: true,
@@ -915,21 +929,27 @@ function rememberRows(state: State, start: number, end: number): State {
 }
 
 /** Remember a Visual selection before an edit replaces or removes it. */
-function rememberSelection(state: State): State {
+function rememberSelection(state: State, effects: ActionEffects): State {
   const bounds = selectionBounds(state);
   if (bounds === null) return state;
   const text = selectedRegister(state, bounds);
   keepRegister(text);
+  effects.copy(text);
   return { ...state, register: text };
 }
 
 /** Put the range on the prompt's register, as a delete or change does. */
-function keepRange(state: State, range: OperatorRange): State {
+function keepRange(
+  state: State,
+  effects: ActionEffects,
+  range: OperatorRange,
+): State {
   if ("code" in range) return state;
   const text = range.linewise
     ? linewiseRegister(state, range.start.row, range.end.row)
     : rangeText(state.lines, state.breaks, range.start, range.end);
   keepRegister(text);
+  effects.copy(text);
   return { ...state, register: text };
 }
 
@@ -968,7 +988,7 @@ function promptOperator(
       : copyRange(state, effects, range.start, range.end);
   }
   if (action === "delete" || action === "change") {
-    const kept = keepRange(state, range);
+    const kept = keepRange(state, effects, range);
     if (action === "delete") {
       return range.linewise
         ? deleteRows(kept, range.start.row, range.end.row)
@@ -1044,17 +1064,18 @@ function runEdit(
       return { ...state, mode: "replace", cursor: state.cursor };
     case "delete":
       return isVisual(state)
-        ? deleteSelection(rememberSelection(state))
+        ? deleteSelection(rememberSelection(state, effects))
         : clearOperator(state);
     case "change":
       return isVisual(state)
-        ? changeSelection(rememberSelection(state))
+        ? changeSelection(rememberSelection(state, effects))
         : clearOperator(state);
     case "deleteChar": {
-      if (isVisual(state)) return deleteSelection(rememberSelection(state));
+      if (isVisual(state))
+        return deleteSelection(rememberSelection(state, effects));
       const end = targetAfter(state, count - 1);
       return deleteChars(
-        rememberChars(state, state.cursor, end),
+        rememberChars(state, effects, state.cursor, end),
         state.cursor,
         end,
       );
@@ -1069,16 +1090,17 @@ function runEdit(
         return state;
       }
       return deleteChars(
-        rememberChars(state, at, state.cursor),
+        rememberChars(state, effects, at, state.cursor),
         at,
         state.cursor,
       );
     }
     case "substitute": {
-      if (isVisual(state)) return changeSelection(rememberSelection(state));
+      if (isVisual(state))
+        return changeSelection(rememberSelection(state, effects));
       const end = targetAfter(state, count - 1);
       return changeChars(
-        rememberChars(state, state.cursor, end),
+        rememberChars(state, effects, state.cursor, end),
         state.cursor,
         end,
       );
@@ -1086,14 +1108,14 @@ function runEdit(
     case "substituteLine": {
       const end = state.cursor.row + count - 1;
       return changeRows(
-        rememberRows(state, state.cursor.row, end),
+        rememberRows(state, effects, state.cursor.row, end),
         state.cursor.row,
         end,
       );
     }
     case "changeToEnd":
       return changeChars(
-        rememberChars(state, state.cursor, {
+        rememberChars(state, effects, state.cursor, {
           row: state.cursor.row,
           col: lineLength(state, state.cursor.row),
         }),
@@ -1106,7 +1128,7 @@ function runEdit(
         col: lineLength(state, state.cursor.row),
       };
       return deleteChars(
-        rememberChars(state, state.cursor, end),
+        rememberChars(state, effects, state.cursor, end),
         state.cursor,
         end,
       );
