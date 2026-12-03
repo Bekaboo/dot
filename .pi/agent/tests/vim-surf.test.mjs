@@ -5620,6 +5620,53 @@ describe("vim-surf", () => {
       ]);
     });
 
+    test("a Visual put replaces the selection and tells p from P", async () => {
+      const setup = () => {
+        const at = open({ clipboard: undefined });
+        at.type("alpha beta");
+        at.leave();
+        at.press("fileStart");
+        at.press("wordNext");
+        at.press("yank");
+        at.press("wordEnd");
+        return at;
+      };
+
+      const before = setup();
+      before.press("fileStart");
+      before.press("select");
+      before.press("wordEnd");
+      before.press("putBefore");
+      await tick();
+      assert.equal(before.text(), "beta beta");
+      before.press("fileStart");
+      before.press("lineEnd");
+      before.press("putAfter");
+      await tick();
+      assert.equal(
+        before.text(),
+        "beta betabeta",
+        "P leaves the register it put from",
+      );
+
+      const after = setup();
+      after.press("fileStart");
+      after.press("select");
+      after.press("wordEnd");
+      after.press("putAfter");
+      await tick();
+      assert.equal(after.text(), "beta beta");
+      after.press("fileStart");
+      after.press("lineEnd");
+      after.press("putAfter");
+      await tick();
+      assert.equal(
+        after.text(),
+        "beta betaalpha",
+        "p keeps the text it replaced for the next put",
+      );
+    });
+
     test("a put prefers the system clipboard and falls back to the register", async () => {
       const at = open({ clipboard: undefined });
       at.type("one two");

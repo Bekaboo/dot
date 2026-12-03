@@ -559,11 +559,18 @@ class PromptSession {
     if (bounds === null) {
       next = putText(base, text, after);
     } else {
+      const removed = selectedRegister(base, bounds);
       const left = leaveVisual(base);
       const cleared = bounds.linewise
         ? deleteRows(left, bounds.start.row, bounds.end.row)
         : deleteChars(left, bounds.start, bounds.end);
       next = putText(cleared, text, false);
+      // Vim's Visual `p` leaves the text it replaced in the unnamed register,
+      // so a later put can reach it; Visual `P` leaves the register alone.
+      if (after) {
+        keepRegister(removed);
+        next = { ...next, register: removed };
+      }
     }
     this.state = next;
     this.writeState(next);
@@ -1179,6 +1186,14 @@ function orderedRows(state: State, a: number, b: number): [number, number] {
   const low = clamp(Math.min(a, b), 0, lastRow(state));
   const high = clamp(Math.max(a, b), 0, lastRow(state));
   return [low, high];
+}
+
+/** The text a Visual operation replaced, in a register's linewise shape. */
+function selectedRegister(state: State, bounds: Bounds): string {
+  if (bounds.linewise) {
+    return `${rowsText(state, bounds.start.row, bounds.end.row).replace(FINAL_NEWLINE, "")}\n`;
+  }
+  return rangeText(state.lines, state.breaks, bounds.start, bounds.end);
 }
 
 /** The vim status of a decorated editor, or undefined when it is not one. */
