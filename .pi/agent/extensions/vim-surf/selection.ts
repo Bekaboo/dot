@@ -2,15 +2,15 @@
  * Visual selections and copying: the range the cursor has selected, the text
  * that range covers, and the yanks that put it on the clipboard.
  *
- * Everything here takes a `State` and answers with a `HandleResult`, so a copy
- * is an effect the view performs rather than something this module does.
+ * Everything here takes a `State` and answers with the next one; a copy asks
+ * the host through `ActionEffects`, which the view passes in.
  */
 
 import type { Action } from "./config.ts";
 import {
+  type ActionEffects,
   clampCol,
   clearOperator,
-  type HandleResult,
   lastRow,
   type Mode,
   move,
@@ -97,10 +97,11 @@ export function linewiseRows(
 /** Copy from the cursor to `target`, which an inclusive motion keeps. */
 export function copyTo(
   state: State,
+  effects: ActionEffects,
   target: Pos,
   inclusive: boolean,
   forward: boolean,
-): HandleResult {
+): State {
   const range = charRange(
     state.lines,
     state.cursor,
@@ -109,8 +110,8 @@ export function copyTo(
     forward,
   );
   return range === null
-    ? nothingToYank(state)
-    : copyRange(state, range.start, range.end);
+    ? nothingToYank(state, effects)
+    : copyRange(state, effects, range.start, range.end);
 }
 
 /**
@@ -124,20 +125,25 @@ export function copyTo(
  */
 export function yanked(
   next: State,
+  effects: ActionEffects,
   text: string,
   linewise: boolean,
-): HandleResult {
+): State {
   const copied = linewise ? `${text.replace(FINAL_NEWLINE, "")}\n` : text;
-  return {
-    state: { ...next, register: copied },
-    effect: { type: "copy", text: copied },
-  };
+  effects.copy(copied);
+  return { ...next, register: copied };
 }
 
 /** Copy a character range and put the cursor on its first character. */
-export function copyRange(state: State, start: Pos, end: Pos): HandleResult {
+export function copyRange(
+  state: State,
+  effects: ActionEffects,
+  start: Pos,
+  end: Pos,
+): State {
   return yanked(
     move(clearOperator(state), start),
+    effects,
     rangeText(state.lines, start, end),
     false,
   );
@@ -146,24 +152,24 @@ export function copyRange(state: State, start: Pos, end: Pos): HandleResult {
 /** Copy whole rows and put the cursor on the first one. */
 export function copyRows(
   state: State,
+  effects: ActionEffects,
   start: number,
   end: number,
-): HandleResult {
+): State {
   const low = clamp(Math.min(start, end), 0, lastRow(state));
   const high = clamp(Math.max(start, end), 0, lastRow(state));
   return yanked(
     move(clearOperator(state), { row: low, col: 0 }),
+    effects,
     state.lines.slice(low, high + 1).join("\n"),
     true,
   );
 }
 
 /** An operator that found nothing says so instead of copying an empty string. */
-export function nothingToYank(state: State): HandleResult {
-  return {
-    state: clearOperator(state),
-    effect: { type: "notice", text: "Nothing to yank" },
-  };
+export function nothingToYank(state: State, effects: ActionEffects): State {
+  effects.notify("Nothing to yank");
+  return clearOperator(state);
 }
 
 /**
@@ -207,11 +213,11 @@ function blockRange(state: State): Range | null {
 }
 
 /** Start a visual mode, or leave it when it is already on; the anchor stays put when switching between them. */
-export function select(state: State, mode: Mode): HandleResult {
-  if (state.mode === mode) return { state: leaveVisual(state) };
+export function select(state: State, mode: Mode): State {
+  if (state.mode === mode) return leaveVisual(state);
   const anchor = state.mode === "normal" ? state.cursor : state.anchor;
   // Output that keeps arriving must not drag the cursor and grow the selection.
-  return { state: { ...state, mode, anchor, following: false } };
+  return { ...state, mode, anchor, following: false };
 }
 
 /**
@@ -223,26 +229,22 @@ export function select(state: State, mode: Mode): HandleResult {
  *
  * @param sideways - Trade columns instead of corners.
  */
-export function swapEnds(state: State, sideways = false): HandleResult {
+export function swapEnds(state: State, sideways = false): State {
   const anchor = state.anchor;
-  if (anchor === null) return { state };
+  if (anchor === null) return state;
   const cursor = state.cursor;
   if (!sideways || state.mode !== "visual-block") {
-    return {
-      state: { ...state, cursor: anchor, anchor: cursor, wantCol: null },
-    };
+    return { ...state, cursor: anchor, anchor: cursor, wantCol: null };
   }
   // Vim keeps a swapped column that sits past the shorter row's end; a
   // position here always names a character, so each one clips to its row.
   const anchorCol = clampCol(state, anchor.row, cursor.col);
   const cursorCol = clampCol(state, cursor.row, anchor.col);
   return {
-    state: {
-      ...state,
-      cursor: { row: cursor.row, col: cursorCol },
-      anchor: { row: anchor.row, col: anchorCol },
-      wantCol: null,
-    },
+    ...state,
+    cursor: { row: cursor.row, col: cursorCol },
+    anchor: { row: anchor.row, col: anchorCol },
+    wantCol: null,
   };
 }
 
@@ -271,7 +273,7 @@ export function leaveVisual(state: State): State {
  * `gv`: put the last visual selection back, mode and ends included. With none,
  * vim starts a characterwise selection at the cursor, as `v` does.
  */
-export function reselect(state: State): HandleResult {
+export function reselect(state: State): State {
   const last = state.lastVisual;
   if (last === null) return select(state, "visual");
   const row = clamp(last.cursor.row, 0, lastRow(state));
@@ -288,7 +290,7 @@ export function reselect(state: State): HandleResult {
     { row, col: clampCol(state, row, last.cursor.col) },
   );
   // Output that keeps arriving must not drag the cursor and grow the selection.
-  return { state: { ...placed, wantCol: last.wantCol, following: false } };
+  return { ...placed, wantCol: last.wantCol, following: false };
 }
 
 /** The selected range, ordered so `start` is the top-left end; null outside a visual mode. */
@@ -339,16 +341,20 @@ function selectionText(state: State, bounds: Bounds): string {
 }
 
 /** `y`: copy the selection, drop it and put the cursor on its first character. */
-export function yankSelection(state: State, asLines?: boolean): HandleResult {
+export function yankSelection(
+  state: State,
+  effects: ActionEffects,
+  asLines?: boolean,
+): State {
   const bounds = selectionBounds(state);
   const done: State = leaveVisual(state);
-  if (bounds === null) return { state: done };
+  if (bounds === null) return done;
   const wholeLines = asLines ?? bounds.linewise;
   const text = wholeLines
     ? state.lines.slice(bounds.start.row, bounds.end.row + 1).join("\n")
     : selectionText(state, bounds);
   const cursor = wholeLines ? { row: bounds.start.row, col: 0 } : bounds.start;
-  return yanked(move(done, cursor), text, wholeLines);
+  return yanked(move(done, cursor), effects, text, wholeLines);
 }
 
 /** Text of a single-row selection, trimmed; null for no selection or a multi-row one. */

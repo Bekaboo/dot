@@ -76,6 +76,64 @@ import {
 } from "../extensions/vim-surf/text.ts";
 import { MarksFinder, SurfView } from "../extensions/vim-surf/view.ts";
 
+/**
+ * What an action asked the host to do, in the order it asked: one record per
+ * call, shaped like the effects the reader used to return.
+ */
+const recordingEffects = () => {
+  const calls = [];
+  return {
+    calls,
+    close: (insert) => void calls.push({ type: "close", insert }),
+    leave: (request) => {
+      calls.push(request);
+      return true;
+    },
+    notify: (text) => void calls.push({ type: "notice", text }),
+    copy: (text) => void calls.push({ type: "copy", text }),
+    paste: (register, after) =>
+      void calls.push({ type: "paste", register, after }),
+    open: (target) => void calls.push(target),
+    fold: (mode) => void calls.push({ type: "fold", mode }),
+    foldAll: (mode) => void calls.push({ type: "foldAll", mode }),
+  };
+};
+
+const closed = { type: "close", insert: false };
+
+/**
+ * The next state, with non-enumerable views of what the action asked for:
+ * `state`, `effects` and the single-or-array `effect`. Non-enumerable so a
+ * state compares equal to itself in tests.
+ */
+const withViews = (state, calls) =>
+  Object.defineProperties(state, {
+    state: { value: state, configurable: true },
+    effects: { value: calls, configurable: true },
+    effect: {
+      value:
+        calls.length === 0 ? undefined : calls.length === 1 ? calls[0] : calls,
+      configurable: true,
+    },
+  });
+
+/** Run an action and read back both the next state and what it asked for. */
+const run = (state, action, count, styled) => {
+  const effects = recordingEffects();
+  const next = runAction(state, action, effects, count, styled);
+  return withViews(next, effects.calls);
+};
+
+/** The single-action form under another name, for tests that shadow `run`. */
+const act = run;
+
+/** Send one key token and read back both the next state and its effects. */
+const hit = (state, token, keymap, styled) => {
+  const effects = recordingEffects();
+  const next = handleKey(state, effects, token, keymap, styled);
+  return withViews(next, effects.calls);
+};
+
 // The hint helpers in Pi's finders paint with Pi's global theme, so a test that
 // renders one needs the theme the app would have initialized.
 initTheme("dark");
@@ -452,8 +510,8 @@ describe("vim-surf", () => {
       });
       assert.deepEqual(ctrlShiftA, ["ctrl+shift+a"]);
       assert.equal(
-        handleKey(createState(["row"], { height: 1 }), ctrlShiftA[0], keys)
-          .state.mode,
+        hit(createState(["row"], { height: 1 }), ctrlShiftA[0], keys).state
+          .mode,
         "normal",
       );
       assert.deepEqual(
@@ -740,11 +798,25 @@ describe("vim-surf", () => {
      * @param state - Reader state to start from.
      * @param actions - Action ids from the keymap.
      */
-    const run = (state, ...actions) =>
-      actions.reduce(
-        (current, action) => runAction(current, action).state,
-        state,
-      );
+    const runAll = (state, ...args) => {
+      const styled = Array.isArray(args[args.length - 1])
+        ? args.pop()
+        : undefined;
+      const count =
+        typeof args[args.length - 1] === "number" ? args.pop() : undefined;
+      let calls = [];
+      const next = args.reduce((current, action, index) => {
+        const result = act(
+          current,
+          action,
+          index === args.length - 1 ? count : undefined,
+          styled,
+        );
+        calls = [...calls, ...result.effects];
+        return result.state;
+      }, state);
+      return withViews(next, calls);
+    };
 
     /**
      * Press keys of one keymap in order.
@@ -754,10 +826,7 @@ describe("vim-surf", () => {
      * @param list - Key tokens, as `normalizeKey` would produce them.
      */
     const press = (keys, state, ...list) =>
-      list.reduce(
-        (current, token) => handleKey(current, token, keys).state,
-        state,
-      );
+      list.reduce((current, token) => hit(current, token, keys).state, state);
 
     /** A buffer of `count` numbered rows. */
     const numbered = (count) =>
@@ -771,19 +840,19 @@ describe("vim-surf", () => {
      */
     const type = (state, text) =>
       [...text].reduce(
-        (current, char) => handleKey(current, char, keymap).state,
+        (current, char) => hit(current, char, keymap).state,
         state,
       );
 
     /** Open the search prompt with the action, then type the query into it. */
     const find = (state, text, forward = true) =>
-      type(run(state, forward ? "searchForward" : "searchBackward"), text);
+      type(runAll(state, forward ? "searchForward" : "searchBackward"), text);
 
     /** Enter in the search prompt runs the query. */
-    const enter = (state) => handleKey(state, "enter", keymap).state;
+    const enter = (state) => hit(state, "enter", keymap).state;
 
     /** The character a mark action waits for, after `run` started it. */
-    const afterMark = (state, char) => handleKey(state, char, keymap).state;
+    const afterMark = (state, char) => hit(state, char, keymap).state;
 
     test("opens on the last row and follows live output", () => {
       const state = open();
@@ -793,7 +862,7 @@ describe("vim-surf", () => {
     });
 
     test("down and up move by a row and remember the column", () => {
-      const state = run(
+      const state = runAll(
         open(5),
         "fileStart",
         "right",
@@ -803,20 +872,20 @@ describe("vim-surf", () => {
         "right",
       );
       assert.deepEqual(state.cursor, { row: 0, col: 5 });
-      const down = run(state, "down");
+      const down = runAll(state, "down");
       assert.deepEqual(
         down.cursor,
         { row: 1, col: 5 },
         "same column on a long row",
       );
-      const clamped = run(down, "down");
+      const clamped = runAll(down, "down");
       assert.deepEqual(
         clamped.cursor,
         { row: 2, col: 0 },
         "an empty row clamps the column",
       );
       assert.deepEqual(
-        run(clamped, "up").cursor,
+        runAll(clamped, "up").cursor,
         { row: 1, col: 5 },
         "up restores the wanted column",
       );
@@ -824,45 +893,45 @@ describe("vim-surf", () => {
 
     test("left, right, lineStart and lineEnd stay on the row", () => {
       const state = open(2);
-      assert.deepEqual(run(state, "lineStart").cursor, { row: 4, col: 0 });
-      assert.deepEqual(run(state, "lineStart", "right", "right").cursor, {
+      assert.deepEqual(runAll(state, "lineStart").cursor, { row: 4, col: 0 });
+      assert.deepEqual(runAll(state, "lineStart", "right", "right").cursor, {
         row: 4,
         col: 2,
       });
-      assert.deepEqual(run(state, "lineStart", "left").cursor, {
+      assert.deepEqual(runAll(state, "lineStart", "left").cursor, {
         row: 4,
         col: 0,
       });
-      assert.deepEqual(run(state, "lineEnd").cursor, { row: 4, col: 3 });
-      assert.deepEqual(run(state, "lineEnd", "right").cursor, {
+      assert.deepEqual(runAll(state, "lineEnd").cursor, { row: 4, col: 3 });
+      assert.deepEqual(runAll(state, "lineEnd", "right").cursor, {
         row: 4,
         col: 3,
       });
     });
 
     test("wordNext, wordPrev and wordEnd walk words", () => {
-      const top = run(open(), "fileStart");
-      assert.deepEqual(run(top, "wordNext").cursor, { row: 0, col: 6 });
-      assert.deepEqual(run(top, "wordNext", "wordNext").cursor, {
+      const top = runAll(open(), "fileStart");
+      assert.deepEqual(runAll(top, "wordNext").cursor, { row: 0, col: 6 });
+      assert.deepEqual(runAll(top, "wordNext", "wordNext").cursor, {
         row: 1,
         col: 0,
       });
-      assert.deepEqual(run(top, "wordEnd").cursor, { row: 0, col: 4 });
-      assert.deepEqual(run(top, "wordNext", "wordNext", "wordPrev").cursor, {
+      assert.deepEqual(runAll(top, "wordEnd").cursor, { row: 0, col: 4 });
+      assert.deepEqual(runAll(top, "wordNext", "wordNext", "wordPrev").cursor, {
         row: 0,
         col: 6,
       });
-      assert.deepEqual(run(top, "wordNext", "wordPrev").cursor, {
+      assert.deepEqual(runAll(top, "wordNext", "wordPrev").cursor, {
         row: 0,
         col: 0,
       });
     });
 
     test("fileStart goes to the top and fileEnd to the last row, following again", () => {
-      const top = run(open(), "fileStart");
+      const top = runAll(open(), "fileStart");
       assert.deepEqual(top.cursor, { row: 0, col: 0 });
       assert.equal(top.following, false);
-      const bottom = run(top, "fileEnd");
+      const bottom = runAll(top, "fileEnd");
       assert.deepEqual(bottom.cursor, { row: 4, col: 0 });
       assert.equal(bottom.following, true);
     });
@@ -876,22 +945,22 @@ describe("vim-surf", () => {
       });
       assert.equal(start.scrolloff, 3);
       assert.equal(
-        runAction(start, "down", 6).state.top,
+        runAll(start, "down", 6).top,
         0,
         "six rows down still leaves three below",
       );
-      const seventh = runAction(start, "down", 7).state;
+      const seventh = runAll(start, "down", 7);
       assert.deepEqual([seventh.cursor.row, seventh.top], [7, 1]);
-      const far = runAction(start, "down", 27).state;
+      const far = runAll(start, "down", 27);
       assert.deepEqual([far.cursor.row, far.top], [27, 21]);
-      const back = runAction(far, "up", 20).state;
+      const back = runAll(far, "up", 20);
       assert.deepEqual([back.cursor.row, back.top], [7, 4]);
       assert.equal(
-        runAction(back, "up", 6).state.top,
+        runAll(back, "up", 6).top,
         0,
         "the margin gives way at the start",
       );
-      const end = runAction(start, "fileEnd").state;
+      const end = runAll(start, "fileEnd");
       assert.deepEqual(
         [end.cursor.row, end.top],
         [39, 30],
@@ -906,7 +975,7 @@ describe("vim-surf", () => {
         follow: false,
         scrolloff: 999,
       });
-      const state = runAction(tiny, "down", 8).state;
+      const state = runAll(tiny, "down", 8);
       assert.deepEqual([state.cursor.row, state.top], [8, 6]);
     });
 
@@ -926,45 +995,51 @@ describe("vim-surf", () => {
       const long = Array.from({ length: 30 }, (_, index) => `line ${index}`);
       const state = createState(long, { height: 10, follow: false });
       assert.deepEqual([state.cursor.row, state.top], [0, 0]);
-      const down = run(state, "halfPageDown");
+      const down = runAll(state, "halfPageDown");
       assert.deepEqual([down.cursor.row, down.top], [5, 5]);
-      const up = run(down, "halfPageUp");
+      const up = runAll(down, "halfPageUp");
       assert.deepEqual([up.cursor.row, up.top], [0, 0]);
-      assert.equal(run(state, "halfPageUp").cursor.row, 0);
+      assert.equal(runAll(state, "halfPageUp").cursor.row, 0);
     });
 
     test("paragraphNext and paragraphPrev jump between the blank rows", () => {
-      const top = run(open(5), "fileStart");
-      assert.deepEqual(run(top, "paragraphNext").cursor, { row: 2, col: 0 });
-      assert.deepEqual(run(top, "paragraphNext", "paragraphNext").cursor, {
+      const top = runAll(open(5), "fileStart");
+      assert.deepEqual(runAll(top, "paragraphNext").cursor, { row: 2, col: 0 });
+      assert.deepEqual(runAll(top, "paragraphNext", "paragraphNext").cursor, {
         row: 4,
         col: 0,
       });
       assert.deepEqual(
-        run(top, "paragraphNext", "paragraphNext", "paragraphPrev").cursor,
+        runAll(top, "paragraphNext", "paragraphNext", "paragraphPrev").cursor,
         { row: 2, col: 0 },
       );
-      assert.deepEqual(run(top, "paragraphPrev").cursor, { row: 0, col: 0 });
+      assert.deepEqual(runAll(top, "paragraphPrev").cursor, { row: 0, col: 0 });
     });
 
     test("matchBracket moves to the next bracket on the row and its partner", () => {
       const state = createState(["a (b)", "c"], { height: 2, follow: false });
-      assert.deepEqual(run(state, "matchBracket").cursor, { row: 0, col: 4 });
+      assert.deepEqual(runAll(state, "matchBracket").cursor, {
+        row: 0,
+        col: 4,
+      });
       const nested = createState(["f(g(h))"], { height: 2 });
       assert.deepEqual(
-        run(nested, "lineStart", "matchBracket").cursor,
+        runAll(nested, "lineStart", "matchBracket").cursor,
         { row: 0, col: 6 },
         "first bracket on the row",
       );
       assert.deepEqual(
-        run(nested, "lineEnd", "matchBracket").cursor,
+        runAll(nested, "lineEnd", "matchBracket").cursor,
         { row: 0, col: 1 },
         "the outer closing bracket matches the outer opening one",
       );
-      assert.deepEqual(run(nested, "lineEnd", "left", "matchBracket").cursor, {
-        row: 0,
-        col: 3,
-      });
+      assert.deepEqual(
+        runAll(nested, "lineEnd", "left", "matchBracket").cursor,
+        {
+          row: 0,
+          col: 3,
+        },
+      );
     });
 
     test("percentJump goes that far down, on the first non-blank", () => {
@@ -972,7 +1047,7 @@ describe("vim-surf", () => {
         index === 19 ? "  indented twenty" : `row ${index}`,
       );
       const start = createState(buffer, { height: 10, follow: false });
-      const at = (count) => runAction(start, "percentJump", count).state.cursor;
+      const at = (count) => runAll(start, "percentJump", count).cursor;
       assert.deepEqual(at(1), { row: 0, col: 0 });
       assert.deepEqual(at(5), { row: 1, col: 0 }, "(5 * 40 + 99) / 100");
       assert.deepEqual(at(50), { row: 19, col: 2 }, "on the first non-blank");
@@ -985,7 +1060,7 @@ describe("vim-surf", () => {
       const key = DEFAULT_KEYS.matchBracket[0];
       const typed = (tokens) =>
         tokens.reduce(
-          (state, token) => handleKey(state, token, keymap).state,
+          (state, token) => hit(state, token, keymap).state,
           createState(buffer, { height: 10, follow: false }),
         );
       assert.deepEqual(typed(["5", key]).cursor, { row: 1, col: 0 });
@@ -1002,7 +1077,7 @@ describe("vim-surf", () => {
       let state = createState(buffer, { height: 10, follow: false });
       const tokens = [DEFAULT_KEYS.yank[0], "5", DEFAULT_KEYS.matchBracket[0]];
       for (const token of tokens) {
-        const result = handleKey(state, token, keymap);
+        const result = hit(state, token, keymap);
         state = result.state;
         if (result.effect) effects.push(result.effect);
       }
@@ -1010,27 +1085,30 @@ describe("vim-surf", () => {
     });
 
     test("userMessageNext and userMessagePrev move between the messages the user sent", () => {
-      const top = run(open(), "fileStart");
-      assert.deepEqual(run(top, "userMessageNext").cursor, { row: 3, col: 0 });
+      const top = runAll(open(), "fileStart");
+      assert.deepEqual(runAll(top, "userMessageNext").cursor, {
+        row: 3,
+        col: 0,
+      });
       assert.deepEqual(
-        run(top, "userMessageNext", "userMessageNext").cursor,
+        runAll(top, "userMessageNext", "userMessageNext").cursor,
         { row: 4, col: 0 },
         "past the last one: the end",
       );
       assert.deepEqual(
-        run(top, "userMessageNext", "userMessageNext", "userMessagePrev")
+        runAll(top, "userMessageNext", "userMessageNext", "userMessagePrev")
           .cursor,
         { row: 3, col: 0 },
       );
       assert.deepEqual(
-        run(top, "userMessagePrev").cursor,
+        runAll(top, "userMessagePrev").cursor,
         { row: 0, col: 0 },
         "before the first one stays",
       );
     });
 
     test("putAfter and putBefore ask for the system clipboard, after the caret or before it", () => {
-      const put = (token) => handleKey(open(), token, keymap).effect;
+      const put = (token) => hit(open(), token, keymap).effect;
       assert.deepEqual(put(DEFAULT_KEYS.putAfter[0]), {
         type: "paste",
         register: null,
@@ -1045,15 +1123,15 @@ describe("vim-surf", () => {
 
     test("a yank keeps the same text as the register a put falls back to", () => {
       const { yank, putAfter } = DEFAULT_KEYS;
-      const yanked = handleKey(open(), yank[0], keymap);
+      const yanked = hit(open(), yank[0], keymap);
       assert.equal(
         yanked.state.register,
         null,
         "the operator alone copies nothing yet",
       );
-      const copied = handleKey(yanked.state, yank[0], keymap);
+      const copied = hit(yanked.state, yank[0], keymap);
       assert.equal(copied.state.register, "tail\n");
-      assert.deepEqual(handleKey(copied.state, putAfter[0], keymap).effect, {
+      assert.deepEqual(hit(copied.state, putAfter[0], keymap).effect, {
         type: "paste",
         register: "tail\n",
         after: true,
@@ -1063,81 +1141,76 @@ describe("vim-surf", () => {
     test("a visual yank copies exactly the selection to the clipboard", () => {
       const { select, right, yank } = DEFAULT_KEYS;
       const selected = press(keymap, open(), select[0], right[0], right[0]);
-      assert.deepEqual(handleKey(selected, yank[0], keymap).effect, {
+      assert.deepEqual(hit(selected, yank[0], keymap).effect, {
         type: "copy",
         text: "tai",
       });
     });
 
     test("yankCode and a linewise motion copy their rows with the newline a put reads them by", () => {
-      assert.deepEqual(runAction(open(), "yankCode").effect, {
+      assert.deepEqual(act(open(), "yankCode").effect, {
         type: "copy",
         text: "question two\ntail\n",
       });
       const { yank, down } = DEFAULT_KEYS;
-      const operator = handleKey(run(open(), "fileStart"), yank[0], keymap);
-      assert.deepEqual(handleKey(operator.state, down[0], keymap).effect, {
+      const operator = hit(runAll(open(), "fileStart"), yank[0], keymap);
+      assert.deepEqual(hit(operator.state, down[0], keymap).effect, {
         type: "copy",
         text: "hello there\nanswer one here\n",
       });
     });
 
     test("close leaves the reader, closeInsert leaves it into INSERT; cancel clears a selection first", () => {
-      const closed = { type: "close", insert: false };
-      assert.deepEqual(runAction(open(), "close").effect, closed);
-      assert.deepEqual(runAction(open(), "closeInsert").effect, {
+      assert.deepEqual(act(open(), "close").effect, closed);
+      assert.deepEqual(act(open(), "closeInsert").effect, {
         type: "close",
         insert: true,
       });
-      assert.deepEqual(runAction(open(), "cancel").effect, closed);
-      const selected = run(open(), "select");
-      const cancelled = runAction(selected, "cancel");
-      assert.equal(cancelled.effect, undefined);
+      assert.deepEqual(act(open(), "cancel").effect, closed);
+      const selected = runAll(open(), "select");
+      const cancelled = runAll(selected, "cancel");
+      assert.deepEqual(cancelled.effect, undefined);
       assert.equal(cancelled.state.mode, "normal");
       assert.equal(cancelled.state.anchor, null);
-      assert.deepEqual(runAction(selected, "close").effect, closed);
+      assert.deepEqual(act(selected, "close").effect, closed);
     });
 
     test("quit leaves Pi, forcing it or reloading an empty session as the counts say", () => {
-      assert.deepEqual(runAction(open(), "quit").effect, {
-        type: "quit",
-        force: false,
-      });
-      assert.deepEqual(runAction(open(), "quitForce").effect, {
-        type: "quit",
-        force: true,
-      });
-      assert.deepEqual(runAction(open(), "restart").effect, {
-        type: "restart",
-        fresh: false,
-        force: false,
-      });
-      assert.deepEqual(runAction(open(), "restart", 1).effect, {
-        type: "restart",
-        fresh: true,
-        force: false,
-      });
-      assert.deepEqual(runAction(open(), "restart", 8).effect, {
-        type: "restart",
-        fresh: true,
-        force: false,
-      });
-      assert.deepEqual(runAction(open(), "restart", 9).effect, {
-        type: "restart",
-        fresh: true,
-        force: true,
-      });
+      assert.deepEqual(act(open(), "quit").effect, [
+        { type: "quit", force: false },
+        closed,
+      ]);
+      assert.deepEqual(act(open(), "quitForce").effect, [
+        { type: "quit", force: true },
+        closed,
+      ]);
+      assert.deepEqual(act(open(), "restart").effect, [
+        { type: "restart", fresh: false, force: false },
+        closed,
+      ]);
+      assert.deepEqual(act(open(), "restart", 1).effect, [
+        { type: "restart", fresh: true, force: false },
+        closed,
+      ]);
+      assert.deepEqual(act(open(), "restart", 8).effect, [
+        { type: "restart", fresh: true, force: false },
+        closed,
+      ]);
+      assert.deepEqual(act(open(), "restart", 9).effect, [
+        { type: "restart", fresh: true, force: true },
+        closed,
+      ]);
     });
 
     test("a held sequence is dropped when the next key starts over", () => {
       const custom = compileKeys({ fileStart: ["qq"], up: ["u"] });
-      const held = handleKey(open(), "q", custom).state;
+      const held = hit(open(), "q", custom).state;
       assert.deepEqual(held.pending, ["q"]);
-      assert.deepEqual(handleKey(held, "q", custom).state.cursor, {
+      assert.deepEqual(hit(held, "q", custom).state.cursor, {
         row: 0,
         col: 0,
       });
-      assert.deepEqual(handleKey(held, "u", custom).state.cursor, {
+      assert.deepEqual(hit(held, "u", custom).state.cursor, {
         row: 3,
         col: 0,
       });
@@ -1145,9 +1218,9 @@ describe("vim-surf", () => {
 
     test("cancel drops held keys instead of closing the reader", () => {
       const custom = compileKeys({ fileStart: ["qq"] });
-      const held = handleKey(open(), "q", custom).state;
-      const escaped = handleKey(held, "escape", custom);
-      assert.equal(escaped.effect, undefined);
+      const held = hit(open(), "q", custom).state;
+      const escaped = hit(held, "escape", custom);
+      assert.deepEqual(escaped.effect, undefined);
       assert.deepEqual(escaped.state.pending, []);
       assert.equal(escaped.state.mode, "normal");
     });
@@ -1157,10 +1230,16 @@ describe("vim-surf", () => {
         height: 2,
         follow: false,
       });
-      assert.deepEqual(run(state, "right").cursor, { row: 0, col: 2 });
-      assert.deepEqual(run(state, "right", "left").cursor, { row: 0, col: 0 });
-      assert.deepEqual(run(state, "lineEnd").cursor, { row: 0, col: 2 });
-      assert.deepEqual(run(state, "down", "right").cursor, { row: 1, col: 2 });
+      assert.deepEqual(runAll(state, "right").cursor, { row: 0, col: 2 });
+      assert.deepEqual(runAll(state, "right", "left").cursor, {
+        row: 0,
+        col: 0,
+      });
+      assert.deepEqual(runAll(state, "lineEnd").cursor, { row: 0, col: 2 });
+      assert.deepEqual(runAll(state, "down", "right").cursor, {
+        row: 1,
+        col: 2,
+      });
     });
 
     test("a wheel that cannot scroll leaves the cursor alone", () => {
@@ -1171,39 +1250,42 @@ describe("vim-surf", () => {
 
     test("matchBracket does not move when the bracket under the cursor never closes", () => {
       const state = createState(["x ( y"], { height: 2, follow: false });
-      assert.deepEqual(run(state, "right", "right", "matchBracket").cursor, {
+      assert.deepEqual(runAll(state, "right", "right", "matchBracket").cursor, {
         row: 0,
         col: 2,
       });
     });
 
     test("yankToEnd in a selection copies whole lines", () => {
-      const selected = run(
+      const selected = runAll(
         createState(["alpha beta"], { height: 2 }),
         "select",
         "right",
         "right",
       );
-      const copied = runAction(selected, "yankToEnd");
+      const copied = runAll(selected, "yankToEnd");
       assert.deepEqual(copied.effect, { type: "copy", text: "alpha beta\n" });
       assert.equal(copied.state.mode, "normal");
     });
 
     test("searchWordForward survives a cancelled search prompt", () => {
       const buffer = ["cat concatenate cat"];
-      const starred = runAction(
+      const starred = runAll(
         createState(buffer, { height: 2, follow: false }),
         "searchWordForward",
-      ).state;
-      const prompt = runAction(starred, "searchForward").state;
+      );
+      const prompt = runAll(starred, "searchForward");
       assert.equal(
         prompt.searchWholeWord,
         true,
         "the flag is not touched until enter",
       );
-      const cancelled = handleKey(prompt, "escape", keymap).state;
+      const cancelled = hit(prompt, "escape", keymap).state;
       assert.equal(cancelled.searchWholeWord, true);
-      assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
+      assert.deepEqual(runAll(cancelled, "searchNext").cursor, {
+        row: 0,
+        col: 0,
+      });
     });
 
     test("digits repeat the next motion and are used up by it", () => {
@@ -1230,7 +1312,7 @@ describe("vim-surf", () => {
     });
 
     test("lineStart without a count is still the start of the row", () => {
-      const state = run(open(2), "lineEnd");
+      const state = runAll(open(2), "lineEnd");
       assert.deepEqual(press(keymap, state, "0").cursor, { row: 4, col: 0 });
       assert.equal(press(keymap, state, "0").count, null);
     });
@@ -1239,7 +1321,7 @@ describe("vim-surf", () => {
       const start = createState(numbered(10), { height: 10, follow: false });
       assert.equal(press(keymap, start, "5", "g", "g").cursor.row, 4);
       assert.equal(press(keymap, start, "3", "G").cursor.row, 2);
-      const dropped = handleKey(press(keymap, start, "5"), "escape", keymap);
+      const dropped = hit(press(keymap, start, "5"), "escape", keymap);
       assert.equal(
         dropped.effect,
         undefined,
@@ -1250,8 +1332,7 @@ describe("vim-surf", () => {
 
     test("fileStart and fileEnd take a count for the line, line 1 included", () => {
       const start = createState(numbered(10), { height: 10, follow: false });
-      const row = (action, count) =>
-        runAction(start, action, count).state.cursor.row;
+      const row = (action, count) => runAll(start, action, count).cursor.row;
       assert.equal(row("fileStart"), 0, "no count, the top of the buffer");
       assert.equal(row("fileEnd"), 9, "no count, the end of the buffer");
       assert.equal(row("fileStart", 3), 2);
@@ -1266,7 +1347,7 @@ describe("vim-surf", () => {
       // A typed count reaches the action: `1` is a line, not "no count".
       const typed = (count, action) =>
         [...String(count), ...parseKeySpec(DEFAULT_KEYS[action][0])].reduce(
-          (current, token) => handleKey(current, token, keymap).state,
+          (current, token) => hit(current, token, keymap).state,
           start,
         );
       assert.equal(typed(1, "fileEnd").cursor.row, 0);
@@ -1284,7 +1365,7 @@ describe("vim-surf", () => {
       const halved = press(keys, start, "2", "D");
       assert.deepEqual([halved.cursor.row, halved.top], [10, 10]);
       assert.equal(press(keys, start, "3", "R").top, 3);
-      const copied = handleKey(press(keys, start, "3"), "Q", keys);
+      const copied = hit(press(keys, start, "3"), "Q", keys);
       assert.deepEqual(copied.effect, {
         type: "copy",
         text: "row 0\nrow 1\nrow 2\n",
@@ -1320,21 +1401,21 @@ describe("vim-surf", () => {
         centerLine: ["M"],
         bottomLine: ["X"],
       });
-      const start = runAction(
+      const start = runAll(
         createState(numbered(20), { height: 10, follow: false }),
         "fileEnd",
         9,
-      ).state;
+      );
       assert.equal(start.cursor.row, 8);
       assert.equal(press(keys, start, "P").top, 8);
       assert.equal(press(keys, start, "M").top, 3);
       assert.equal(press(keys, start, "X").top, 0, "a row near the top clamps");
-      const later = runAction(start, "fileEnd").state;
+      const later = runAll(start, "fileEnd");
       assert.equal(press(keys, later, "X").top, later.cursor.row - 9);
     });
 
     test("the wheel scrolls without moving a visible cursor, and follows at the end", () => {
-      const state = run(open(3), "fileStart", "down", "down");
+      const state = runAll(open(3), "fileStart", "down", "down");
       assert.deepEqual([state.cursor.row, state.top], [2, 0]);
       const scrolled = scrollBy(state, 1);
       assert.equal(scrolled.top, 1);
@@ -1359,7 +1440,7 @@ describe("vim-surf", () => {
       );
       assert.deepEqual(following.cursor, { row: 5, col: 0 });
       assert.equal(following.following, true);
-      const scrolled = run(open(2), "fileStart");
+      const scrolled = runAll(open(2), "fileStart");
       const kept = setLines(
         scrolled,
         [...lines, "new tail"],
@@ -1372,7 +1453,7 @@ describe("vim-surf", () => {
     });
 
     test("the slice marks the cursor row and reports the buffer size", () => {
-      const slice = visibleSlice(run(open(2), "fileStart"));
+      const slice = visibleSlice(runAll(open(2), "fileStart"));
       assert.equal(slice.top, 0);
       assert.equal(slice.total, 5);
       assert.deepEqual(
@@ -1411,20 +1492,20 @@ describe("vim-surf", () => {
         height: 2,
         follow: false,
       });
-      const typed = type(run(start, "searchForward"), "a");
+      const typed = type(runAll(start, "searchForward"), "a");
       assert.deepEqual(
         typed.cursor,
         { row: 0, col: 4 },
         "the first match after the start, not the one under it",
       );
       assert.equal(typed.searchQuery, "a", "matches light up while typing");
-      const longer = handleKey(typed, "l", keymap).state;
+      const longer = hit(typed, "l", keymap).state;
       assert.deepEqual(
         longer.cursor,
         { row: 1, col: 6 },
         "the longer query is searched from the start again",
       );
-      const back = handleKey(longer, "backspace", keymap).state;
+      const back = hit(longer, "backspace", keymap).state;
       assert.deepEqual(back.cursor, { row: 0, col: 4 });
     });
 
@@ -1433,7 +1514,7 @@ describe("vim-surf", () => {
         height: 2,
         follow: false,
       });
-      const opened = run(start, "searchForward");
+      const opened = runAll(start, "searchForward");
 
       const typed = type(opened, "alpha");
       assert.equal(typed.searchInput, "alpha");
@@ -1483,7 +1564,7 @@ describe("vim-surf", () => {
 
     test("the prompt deletes like the prompt editor", () => {
       const start = createState(["alpha beta"], { height: 2, follow: false });
-      const withText = (text) => type(run(start, "searchForward"), text);
+      const withText = (text) => type(runAll(start, "searchForward"), text);
       const edited = (text, ...list) => press(keymap, withText(text), ...list);
 
       assert.equal(edited("abc", "backspace").searchInput, "ab");
@@ -1535,7 +1616,7 @@ describe("vim-surf", () => {
       const keys = compileKeys({}, remapped);
       const pressed = (state, ...list) => press(keys, state, ...list);
       const start = createState(["alpha beta"], { height: 2, follow: false });
-      const typed = type(run(start, "searchForward"), "alpha beta");
+      const typed = type(runAll(start, "searchForward"), "alpha beta");
       assert.equal(
         pressed(typed, "ctrl+backspace").searchInput,
         "alpha ",
@@ -1564,23 +1645,23 @@ describe("vim-surf", () => {
         height: 3,
         follow: false,
       });
-      const typed = type(run(start, "searchForward"), "one");
+      const typed = type(runAll(start, "searchForward"), "one");
       assert.deepEqual(typed.cursor, { row: 0, col: 8 });
-      const next = handleKey(typed, "ctrl+g", keymap).state;
+      const next = hit(typed, "ctrl+g", keymap).state;
       assert.equal(next.mode, "search", "the prompt stays open");
       assert.equal(next.searchInput, "one", "the pattern stays as typed");
       assert.deepEqual(next.cursor, { row: 1, col: 4 });
       assert.deepEqual(
-        handleKey(next, "ctrl+g", keymap).state.cursor,
+        hit(next, "ctrl+g", keymap).state.cursor,
         { row: 0, col: 0 },
         "stepping past the last match wraps",
       );
       assert.deepEqual(
-        handleKey(next, "ctrl+t", keymap).state.cursor,
+        hit(next, "ctrl+t", keymap).state.cursor,
         { row: 0, col: 8 },
         "the previous match",
       );
-      assert.deepEqual(handleKey(typed, "ctrl+t", keymap).state.cursor, {
+      assert.deepEqual(hit(typed, "ctrl+t", keymap).state.cursor, {
         row: 0,
         col: 0,
       });
@@ -1588,9 +1669,9 @@ describe("vim-surf", () => {
 
     test("the cursor on the last row only follows the tail at its start", () => {
       const start = createState(["aa", "bb"], { height: 2, follow: false });
-      const end = runAction(start, "fileEnd").state;
+      const end = runAll(start, "fileEnd");
       assert.equal(end.following, true);
-      const column = runAction(end, "lineEnd").state;
+      const column = runAll(end, "lineEnd");
       assert.deepEqual(column.cursor, { row: 1, col: 1 });
       assert.equal(
         column.following,
@@ -1605,15 +1686,15 @@ describe("vim-surf", () => {
     });
 
     test("stepping the preview does nothing before a pattern is typed", () => {
-      const opened = run(
+      const opened = runAll(
         createState(["one"], { height: 2, follow: false }),
         "searchForward",
       );
-      assert.deepEqual(handleKey(opened, "ctrl+g", keymap).state.cursor, {
+      assert.deepEqual(hit(opened, "ctrl+g", keymap).state.cursor, {
         row: 0,
         col: 0,
       });
-      assert.equal(handleKey(opened, "ctrl+t", keymap).state.mode, "search");
+      assert.equal(hit(opened, "ctrl+t", keymap).state.mode, "search");
     });
 
     test("finishing the prompt keeps the match a step reached", () => {
@@ -1621,13 +1702,13 @@ describe("vim-surf", () => {
         height: 3,
         follow: false,
       });
-      const peeked = handleKey(
-        type(run(start, "searchForward"), "one"),
+      const peeked = hit(
+        type(runAll(start, "searchForward"), "one"),
         "ctrl+g",
         keymap,
-      ).state;
+      );
       assert.deepEqual(peeked.cursor, { row: 1, col: 4 });
-      const done = handleKey(peeked, "enter", keymap).state;
+      const done = hit(peeked, "enter", keymap).state;
       assert.equal(done.mode, "normal");
       assert.deepEqual(done.cursor, { row: 1, col: 4 });
       assert.equal(done.searchQuery, "one");
@@ -1638,47 +1719,50 @@ describe("vim-surf", () => {
         height: 2,
         follow: false,
       });
-      const typed = type(run(start, "searchForward"), "al");
+      const typed = type(runAll(start, "searchForward"), "al");
       assert.deepEqual(typed.cursor, { row: 1, col: 6 });
       const done = enter(typed);
       assert.equal(done.mode, "normal");
       assert.deepEqual(done.cursor, { row: 1, col: 6 }, "not the next match");
       assert.equal(done.searchQuery, "al");
-      assert.deepEqual(run(done, "searchNext").cursor, { row: 0, col: 0 });
+      assert.deepEqual(runAll(done, "searchNext").cursor, { row: 0, col: 0 });
     });
 
     test("cancelling puts the cursor and the search the prompt replaced back", () => {
-      const starred = runAction(
+      const starred = runAll(
         createState(["cat concatenate cat"], { height: 2, follow: false }),
         "searchWordForward",
-      ).state;
-      const typed = type(run(starred, "searchForward"), "conc");
+      );
+      const typed = type(runAll(starred, "searchForward"), "conc");
       assert.equal(typed.searchQuery, "conc");
       assert.deepEqual(typed.cursor, { row: 0, col: 4 });
-      const cancelled = handleKey(typed, "escape", keymap).state;
+      const cancelled = hit(typed, "escape", keymap).state;
       assert.equal(cancelled.mode, "normal");
       assert.equal(cancelled.searchInput, "", "the query is gone");
       assert.deepEqual(cancelled.cursor, starred.cursor);
       assert.equal(cancelled.searchQuery, "cat");
       assert.equal(cancelled.searchWholeWord, true);
       assert.equal(cancelled.prompt, null);
-      assert.deepEqual(run(cancelled, "searchNext").cursor, { row: 0, col: 0 });
+      assert.deepEqual(runAll(cancelled, "searchNext").cursor, {
+        row: 0,
+        col: 0,
+      });
     });
 
     test("backspace on an empty prompt cancels it the way vim does", () => {
-      const starred = runAction(
+      const starred = runAll(
         createState(["cat concatenate cat"], { height: 2, follow: false }),
         "searchWordForward",
-      ).state;
-      const opened = run(starred, "searchForward");
+      );
+      const opened = runAll(starred, "searchForward");
       assert.equal(opened.searchInput, "");
-      const cancelled = handleKey(opened, "backspace", keymap).state;
+      const cancelled = hit(opened, "backspace", keymap).state;
       assert.equal(cancelled.mode, "normal");
       assert.equal(cancelled.prompt, null);
       assert.deepEqual(cancelled.cursor, starred.cursor);
       assert.equal(cancelled.searchQuery, "cat");
-      const erased = handleKey(type(opened, "x"), "backspace", keymap).state;
-      const aborted = handleKey(erased, "backspace", keymap).state;
+      const erased = hit(type(opened, "x"), "backspace", keymap).state;
+      const aborted = hit(erased, "backspace", keymap).state;
       assert.equal(erased.searchInput, "", "one backspace only erases");
       assert.equal(aborted.searchInput, "");
       assert.equal(aborted.mode, "normal");
@@ -1687,7 +1771,7 @@ describe("vim-surf", () => {
 
     test("a query that matches nothing moves nothing and reports when finished", () => {
       const typed = type(
-        run(
+        runAll(
           createState(["alpha beta"], { height: 2, follow: false }),
           "searchForward",
         ),
@@ -1696,7 +1780,7 @@ describe("vim-surf", () => {
       assert.deepEqual(typed.cursor, { row: 0, col: 0 });
       assert.equal(typed.searchQuery, "zz");
       assert.equal(typed.mode, "search", "typing says nothing");
-      const entered = handleKey(typed, "enter", keymap);
+      const entered = hit(typed, "enter", keymap);
       assert.deepEqual(entered.effect, {
         type: "notice",
         text: "Pattern not found: zz",
@@ -1713,43 +1797,43 @@ describe("vim-surf", () => {
         }),
         cursor: { row: 1, col: 11 },
       };
-      const typed = type(run(start, "searchBackward"), "a");
+      const typed = type(runAll(start, "searchBackward"), "a");
       assert.deepEqual(typed.cursor, { row: 1, col: 10 });
-      const erased = handleKey(typed, "backspace", keymap).state;
+      const erased = hit(typed, "backspace", keymap).state;
       assert.equal(erased.searchQuery, null);
       assert.deepEqual(erased.cursor, { row: 1, col: 11 });
 
       const found = enter(
         type(
-          run(
+          runAll(
             createState(["alpha beta"], { height: 2, follow: false }),
             "searchForward",
           ),
           "beta",
         ),
       );
-      const prompt = runAction(
+      const prompt = runAll(
         { ...found, cursor: { row: 0, col: 11 } },
         "searchBackward",
-      ).state;
-      const repeated = handleKey(prompt, "enter", keymap).state;
+      );
+      const repeated = hit(prompt, "enter", keymap).state;
       assert.equal(repeated.searchQuery, "beta");
       assert.deepEqual(repeated.cursor, { row: 0, col: 6 });
     });
 
     test("a live search extends a visual selection, and cancelling takes it back", () => {
-      const selected = run(
+      const selected = runAll(
         createState(["one two one"], { height: 3 }),
         "select",
         "right",
       );
-      const typed = type(run(selected, "searchForward"), "o");
+      const typed = type(runAll(selected, "searchForward"), "o");
       assert.equal(typed.mode, "search");
       assert.deepEqual(typed.cursor, { row: 0, col: 6 });
-      const cancelled = handleKey(typed, "escape", keymap).state;
+      const cancelled = hit(typed, "escape", keymap).state;
       assert.equal(cancelled.mode, "visual");
       assert.deepEqual(cancelled.cursor, { row: 0, col: 1 });
-      assert.deepEqual(runAction(cancelled, "yank").effect, {
+      assert.deepEqual(act(cancelled, "yank").effect, {
         type: "copy",
         text: "on",
       });
@@ -1765,20 +1849,20 @@ describe("vim-surf", () => {
         "the next match, not the one under the cursor",
       );
       assert.deepEqual(
-        run(found, "searchNext").cursor,
+        runAll(found, "searchNext").cursor,
         { row: 0, col: 0 },
         "wraps to the top",
       );
-      assert.deepEqual(run(found, "searchNext", "searchNext").cursor, {
+      assert.deepEqual(runAll(found, "searchNext", "searchNext").cursor, {
         row: 1,
         col: 6,
       });
       assert.deepEqual(
-        run(found, "searchPrev").cursor,
+        runAll(found, "searchPrev").cursor,
         { row: 0, col: 0 },
         "searchPrev goes the other way",
       );
-      assert.deepEqual(run(found, "searchPrev", "searchPrev").cursor, {
+      assert.deepEqual(runAll(found, "searchPrev", "searchPrev").cursor, {
         row: 1,
         col: 6,
       });
@@ -1787,7 +1871,7 @@ describe("vim-surf", () => {
     test("searchWordForward searches the word under the cursor, whole words only, without moving first", () => {
       const buffer = ["cat concatenate cat"];
       const start = createState(buffer, { height: 2, follow: false });
-      const found = runAction(start, "searchWordForward").state;
+      const found = runAll(start, "searchWordForward");
       assert.equal(found.searchQuery, "cat");
       assert.equal(found.searchWholeWord, true);
       assert.deepEqual(visibleSlice(found).rows[0].matches, [
@@ -1799,8 +1883,8 @@ describe("vim-surf", () => {
         { row: 0, col: 16 },
         "skips the longer word and the match under the cursor",
       );
-      assert.deepEqual(run(found, "searchNext").cursor, { row: 0, col: 0 });
-      assert.deepEqual(runAction(found, "searchWordBackward").state.cursor, {
+      assert.deepEqual(runAll(found, "searchNext").cursor, { row: 0, col: 0 });
+      assert.deepEqual(runAll(found, "searchWordBackward").cursor, {
         row: 0,
         col: 0,
       });
@@ -1808,12 +1892,12 @@ describe("vim-surf", () => {
 
     test("clearSearch paints no matches but keeps the pattern", () => {
       const buffer = ["cat concatenate cat"];
-      const starred = runAction(
+      const starred = runAll(
         createState(buffer, { height: 2, follow: false }),
         "searchWordForward",
-      ).state;
+      );
       assert.equal(visibleSlice(starred).rows[0].matches.length, 2);
-      const cleared = run(starred, "clearSearch");
+      const cleared = runAll(starred, "clearSearch");
       assert.deepEqual(
         visibleSlice(cleared).rows[0].matches,
         [],
@@ -1821,7 +1905,7 @@ describe("vim-surf", () => {
       );
       assert.equal(cleared.searchQuery, "cat", "the pattern stays for n");
       assert.deepEqual(cleared.cursor, starred.cursor, "and the cursor stays");
-      const next = run(cleared, "searchNext");
+      const next = runAll(cleared, "searchNext");
       assert.deepEqual(next.cursor, { row: 0, col: 0 });
       assert.equal(
         visibleSlice(next).rows[0].matches.length,
@@ -1831,25 +1915,25 @@ describe("vim-surf", () => {
     });
 
     test("cancelling after clearing leaves the highlights off, and keeps the pattern", () => {
-      const starred = runAction(
+      const starred = runAll(
         createState(["cat cat"], { height: 2, follow: false }),
         "searchWordForward",
-      ).state;
-      const cleared = runAction(starred, "clearSearch").state;
-      const typed = type(run(cleared, "searchForward"), "cat");
+      );
+      const cleared = runAll(starred, "clearSearch");
+      const typed = type(runAll(cleared, "searchForward"), "cat");
       assert.equal(
         visibleSlice(typed).rows[0].matches.length,
         2,
         "typing lights them up again",
       );
-      const cancelled = handleKey(typed, "escape", keymap).state;
+      const cancelled = hit(typed, "escape", keymap).state;
       assert.deepEqual(visibleSlice(cancelled).rows[0].matches, []);
       assert.equal(cancelled.searchQuery, "cat");
     });
 
     test("searchWordForward in visual mode searches the selected text literally", () => {
       const buffer = ["foo bar foo"];
-      const selected = run(
+      const selected = runAll(
         createState(buffer, { height: 2 }),
         "right",
         "right",
@@ -1859,7 +1943,7 @@ describe("vim-surf", () => {
         "right",
         "right",
       );
-      const found = runAction(selected, "searchWordForward").state;
+      const found = runAll(selected, "searchWordForward");
       assert.equal(found.searchQuery, "bar");
       assert.equal(found.searchWholeWord, false);
       assert.equal(found.mode, "normal");
@@ -1868,18 +1952,18 @@ describe("vim-surf", () => {
     });
 
     test("searchWordForward in visual mode falls back to the word under the cursor for a multi-row selection", () => {
-      const selected = run(
+      const selected = runAll(
         createState(["alpha beta", "gamma"], { height: 2, follow: false }),
         "select",
         "down",
       );
-      const found = runAction(selected, "searchWordForward").state;
+      const found = runAll(selected, "searchWordForward");
       assert.equal(found.searchQuery, "gamma");
       assert.equal(found.searchWholeWord, true);
     });
 
     test("a typed search is literal again after searchWordForward", () => {
-      const state = run(
+      const state = runAll(
         createState(["cat concatenate cat"], { height: 2 }),
         "searchWordForward",
       );
@@ -1895,7 +1979,7 @@ describe("vim-surf", () => {
 
     test("searchForwardWithinSelection and searchBackwardWithinSelection stay inside the selection", () => {
       const buffer = ["one two one", "one two one"];
-      const selected = run(
+      const selected = runAll(
         createState(buffer, { height: 2, follow: false }),
         "down",
         "lineStart",
@@ -1906,7 +1990,7 @@ describe("vim-surf", () => {
         "lineEnd",
       );
       const found = enter(
-        type(runAction(selected, "searchForwardWithinSelection").state, "one"),
+        type(runAll(selected, "searchForwardWithinSelection"), "one"),
       );
       assert.equal(found.mode, "normal", "the selection is left");
       assert.deepEqual(
@@ -1915,23 +1999,23 @@ describe("vim-surf", () => {
         "only the match inside the selection is painted",
       );
       assert.deepEqual(
-        run(found, "searchNext").cursor,
+        runAll(found, "searchNext").cursor,
         { row: 1, col: 8 },
         "searchNext wraps inside the selection",
       );
-      assert.deepEqual(run(found, "searchPrev").cursor, { row: 1, col: 8 });
+      assert.deepEqual(runAll(found, "searchPrev").cursor, { row: 1, col: 8 });
 
-      const rows = run(
+      const rows = runAll(
         createState(buffer, { height: 2, follow: false }),
         "selectLine",
         "down",
       );
       const forward = enter(
-        type(runAction(rows, "searchForwardWithinSelection").state, "one"),
+        type(runAll(rows, "searchForwardWithinSelection"), "one"),
       );
       assert.deepEqual(forward.cursor, { row: 1, col: 8 });
       const back = enter(
-        type(runAction(rows, "searchBackwardWithinSelection").state, "one"),
+        type(runAll(rows, "searchBackwardWithinSelection"), "one"),
       );
       assert.equal(back.searchForward, false);
       assert.deepEqual(
@@ -1945,21 +2029,21 @@ describe("vim-surf", () => {
         "searchForwardWithinSelection",
         "searchBackwardWithinSelection",
       ]) {
-        const result = runAction(bare, action);
+        const result = runAll(bare, action);
         assert.equal(result.state.mode, "normal", `${action} opens no prompt`);
-        assert.equal(result.effect, undefined, action);
+        assert.deepEqual(result.effect, undefined, action);
       }
     });
 
     test("a scoped match must lie inside the selection's columns", () => {
-      const block = run(
+      const block = runAll(
         createState(["abcabc", "abcabc"], { height: 2, follow: false }),
         "selectBlock",
         "right",
         "down",
       );
       const found = enter(
-        type(runAction(block, "searchForwardWithinSelection").state, "ab"),
+        type(runAll(block, "searchForwardWithinSelection"), "ab"),
       );
       assert.deepEqual(
         visibleSlice(found).rows.map((row) => row.matches),
@@ -1967,17 +2051,17 @@ describe("vim-surf", () => {
         "the block's columns of every row, and no match starting past them",
       );
       const overrun = type(
-        runAction(block, "searchForwardWithinSelection").state,
+        runAll(block, "searchForwardWithinSelection"),
         "abc",
       );
-      assert.deepEqual(handleKey(overrun, "enter", keymap).effect, {
+      assert.deepEqual(hit(overrun, "enter", keymap).effect, {
         type: "notice",
         text: "Pattern not found: abc",
       });
     });
 
     test("a plain search drops the scope; cancelling puts it back", () => {
-      const selected = run(
+      const selected = runAll(
         createState(["one two one", "one two one"], {
           height: 2,
           follow: false,
@@ -1991,15 +2075,15 @@ describe("vim-surf", () => {
         "lineEnd",
       );
       const scoped = enter(
-        type(runAction(selected, "searchForwardWithinSelection").state, "one"),
+        type(runAll(selected, "searchForwardWithinSelection"), "one"),
       );
-      const prompt = run(scoped, "searchForward");
+      const prompt = runAll(scoped, "searchForward");
       assert.equal(
         prompt.searchScope,
         null,
         "a plain search looks at the whole buffer",
       );
-      const cancelled = handleKey(prompt, "escape", keymap).state;
+      const cancelled = hit(prompt, "escape", keymap).state;
       assert.deepEqual(
         visibleSlice(cancelled).rows.map((row) => row.matches),
         [[], [{ start: 8, end: 11 }]],
@@ -2015,34 +2099,34 @@ describe("vim-surf", () => {
     });
 
     test("the search prompt inside a selection returns to it", () => {
-      const selected = run(
+      const selected = runAll(
         createState(["one two", "three"], { height: 2 }),
         "select",
         "right",
       );
-      const typed = runAction(selected, "searchForward").state;
+      const typed = runAll(selected, "searchForward");
       assert.equal(typed.mode, "search");
-      const back = handleKey(typed, "escape", keymap).state;
+      const back = hit(typed, "escape", keymap).state;
       assert.equal(back.mode, "visual");
       assert.deepEqual(back.anchor, { row: 1, col: 0 });
     });
 
     test("an uppercase query is case-sensitive", () => {
-      const state = enter(find(run(open(5), "fileStart"), "HELLO", false));
+      const state = enter(find(runAll(open(5), "fileStart"), "HELLO", false));
       assert.equal(state.searchQuery, "HELLO");
       assert.deepEqual(state.cursor, { row: 0, col: 0 });
-      assert.deepEqual(run(state, "searchNext").cursor, { row: 0, col: 0 });
+      assert.deepEqual(runAll(state, "searchNext").cursor, { row: 0, col: 0 });
     });
 
     test("select extends a characterwise selection and yank copies it", () => {
-      const state = run(
+      const state = runAll(
         createState(["alpha beta"], { height: 2 }),
         "select",
         "right",
         "right",
       );
       assert.equal(state.mode, "visual");
-      const copied = runAction(state, "yank");
+      const copied = runAll(state, "yank");
       assert.deepEqual(copied.effect, { type: "copy", text: "alp" });
       assert.equal(copied.state.mode, "normal");
       assert.equal(copied.state.anchor, null);
@@ -2057,19 +2141,19 @@ describe("vim-surf", () => {
       assert.equal(word.mode, "visual");
       assert.deepEqual(word.anchor, { row: 0, col: 4 });
       assert.deepEqual(word.cursor, { row: 0, col: 6 });
-      assert.deepEqual(runAction(word, "yank").effect, {
+      assert.deepEqual(act(word, "yank").effect, {
         type: "copy",
         text: "bar",
       });
       assert.deepEqual(
-        runAction(at({ row: 0, col: 5 }, "v", "a", "w"), "yank").effect,
+        act(at({ row: 0, col: 5 }, "v", "a", "w"), "yank").effect,
         {
           type: "copy",
           text: "bar ",
         },
       );
       assert.deepEqual(
-        runAction(at({ row: 0, col: 5 }, "v", "a", "w", "y"), "yank").effect,
+        act(at({ row: 0, col: 5 }, "v", "a", "w", "y"), "yank").effect,
         undefined,
         "the object already left the selection with y",
       );
@@ -2078,7 +2162,7 @@ describe("vim-surf", () => {
     test("a linewise object makes the selection whole lines", () => {
       const selected = press(
         keymap,
-        run(
+        runAll(
           createState(["a b", "c d", "", "e f"], { height: 4, follow: false }),
           "select",
         ),
@@ -2086,7 +2170,7 @@ describe("vim-surf", () => {
         "p",
       );
       assert.equal(selected.mode, "visual-line");
-      assert.deepEqual(runAction(selected, "yank").effect, {
+      assert.deepEqual(act(selected, "yank").effect, {
         type: "copy",
         text: "a b\nc d\n",
       });
@@ -2095,7 +2179,7 @@ describe("vim-surf", () => {
     test("a charwise object wins over a linewise selection", () => {
       const selected = press(
         keymap,
-        run(
+        runAll(
           createState(["foo bar baz"], { height: 2, follow: false }),
           "selectLine",
         ),
@@ -2103,7 +2187,7 @@ describe("vim-surf", () => {
         "w",
       );
       assert.equal(selected.mode, "visual", "as vim's Viw does");
-      assert.deepEqual(runAction(selected, "yank").effect, {
+      assert.deepEqual(act(selected, "yank").effect, {
         type: "copy",
         text: "foo",
       });
@@ -2112,7 +2196,7 @@ describe("vim-surf", () => {
     test("a count takes that many objects", () => {
       const selected = press(
         keymap,
-        run(
+        runAll(
           createState(["foo bar baz"], { height: 2, follow: false }),
           "select",
         ),
@@ -2120,7 +2204,7 @@ describe("vim-surf", () => {
         "i",
         "w",
       );
-      assert.deepEqual(runAction(selected, "yank").effect, {
+      assert.deepEqual(act(selected, "yank").effect, {
         type: "copy",
         text: "foo ",
       });
@@ -2148,101 +2232,101 @@ describe("vim-surf", () => {
         follow: false,
       });
       const object = (cursor, ...tokens) =>
-        press(keymap, run({ ...start, cursor }, "select"), ...tokens);
+        press(keymap, runAll({ ...start, cursor }, "select"), ...tokens);
       const inner = object({ row: 0, col: 9 }, "i", "t");
       assert.equal(inner.mode, "visual");
-      assert.deepEqual(runAction(inner, "yank").effect, {
+      assert.deepEqual(act(inner, "yank").effect, {
         type: "copy",
         text: "hi",
       });
       assert.deepEqual(
-        runAction(object({ row: 0, col: 9 }, "a", "t"), "yank").effect,
+        act(object({ row: 0, col: 9 }, "a", "t"), "yank").effect,
         { type: "copy", text: "<p>hi</p>" },
       );
       assert.deepEqual(
-        runAction(object({ row: 0, col: 9 }, "2", "a", "t"), "yank").effect,
+        act(object({ row: 0, col: 9 }, "2", "a", "t"), "yank").effect,
         { type: "copy", text: "<div><p>hi</p></div>" },
       );
     });
 
     test("selectLine copies whole rows", () => {
-      const state = run(
+      const state = runAll(
         createState(["one", "two", "three"], { height: 3, follow: false }),
         "selectLine",
         "down",
       );
-      const copied = runAction(state, "yank");
+      const copied = runAll(state, "yank");
       assert.deepEqual(copied.effect, { type: "copy", text: "one\ntwo\n" });
       assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
     });
 
     test("yankToEnd copies to the end of the row and yankLine the whole row", () => {
-      const state = run(
+      const state = runAll(
         createState(["alpha beta"], { height: 2 }),
         "right",
         "right",
       );
-      assert.deepEqual(runAction(state, "yankToEnd").effect, {
+      assert.deepEqual(act(state, "yankToEnd").effect, {
         type: "copy",
         text: "pha beta",
       });
-      assert.deepEqual(runAction(state, "yankLine").effect, {
+      assert.deepEqual(act(state, "yankLine").effect, {
         type: "copy",
         text: "alpha beta\n",
       });
     });
 
     test("swapEnds swaps the two ends of the selection", () => {
-      const state = run(
+      const state = runAll(
         createState(["alpha beta"], { height: 2 }),
         "select",
         "right",
         "right",
       );
-      const swapped = run(state, "swapEnds");
+      const swapped = runAll(state, "swapEnds");
       assert.deepEqual(swapped.cursor, { row: 0, col: 0 });
       assert.deepEqual(swapped.anchor, { row: 0, col: 2 });
-      assert.deepEqual(runAction(swapped, "yank").effect, {
+      assert.deepEqual(act(swapped, "yank").effect, {
         type: "copy",
         text: "alp",
       });
     });
 
     test("swapSides crosses a block to its other side, on the cursor's row", () => {
-      const state = run(
+      const state = runAll(
         createState(["ab", "ghijkl"], { height: 2, follow: false }),
         "selectBlock",
         "down",
         "right",
         "right",
       );
-      const crossed = run(state, "swapSides");
+      const crossed = runAll(state, "swapSides");
       assert.deepEqual(crossed.cursor, { row: 1, col: 0 });
       assert.deepEqual(
         crossed.anchor,
         { row: 0, col: 1 },
         "the anchor keeps its row and its column clips to the shorter row",
       );
-      assert.deepEqual(runAction(crossed, "yank").effect, {
+      assert.deepEqual(act(crossed, "yank").effect, {
         type: "copy",
         text: "ab\ngh",
       });
     });
 
     test("swapSides swaps the ends outside a block, as swapEnds does", () => {
-      const state = run(
+      const state = runAll(
         createState(["alpha beta"], { height: 2, follow: false }),
         "select",
         "right",
         "right",
       );
-      const swapped = run(state, "swapSides");
+      const swapped = runAll(state, "swapSides");
       assert.deepEqual(swapped.cursor, { row: 0, col: 0 });
       assert.deepEqual(swapped.anchor, { row: 0, col: 2 });
     });
 
     test("swapEnds drops the blockwise $ widening of a block", () => {
-      const state = run(
+      const state = runAll(
         createState(["abcdefghij", "klmn"], { height: 2, follow: false }),
         "right",
         "right",
@@ -2250,26 +2334,26 @@ describe("vim-surf", () => {
         "down",
         "lineEnd",
       );
-      assert.deepEqual(runAction(state, "yank").effect, {
+      assert.deepEqual(act(state, "yank").effect, {
         type: "copy",
         text: "cdefghij\nmn",
       });
-      const swapped = run(state, "swapEnds");
+      const swapped = runAll(state, "swapEnds");
       assert.deepEqual(
-        runAction(swapped, "yank").effect,
+        act(swapped, "yank").effect,
         { type: "copy", text: "cd\nmn" },
         "the right edge is the far corner's column again, as vim's curswant",
       );
     });
 
     test("reselect puts back the area the last selection covered", () => {
-      const state = run(
+      const state = runAll(
         createState(["alpha beta"], { height: 2, follow: false }),
         "select",
         "right",
         "right",
       );
-      const yanked = runAction(state, "yank");
+      const yanked = runAll(state, "yank");
       assert.equal(yanked.state.mode, "normal");
       const back = press(keymap, yanked.state, "g", "v");
       assert.equal(back.mode, "visual");
@@ -2279,14 +2363,14 @@ describe("vim-surf", () => {
         { row: 0, col: 2 },
         "the cursor comes back to the end it was left on, not where yank put it",
       );
-      assert.deepEqual(runAction(back, "yank").effect, {
+      assert.deepEqual(act(back, "yank").effect, {
         type: "copy",
         text: "alp",
       });
     });
 
     test("reselect puts the selection back in the mode it had", () => {
-      const state = run(
+      const state = runAll(
         createState(["one", "two", "three"], { height: 3, follow: false }),
         "selectLine",
         "down",
@@ -2295,14 +2379,14 @@ describe("vim-surf", () => {
       assert.equal(left.mode, "normal");
       const back = press(keymap, left, "g", "v");
       assert.equal(back.mode, "visual-line");
-      assert.deepEqual(runAction(back, "yank").effect, {
+      assert.deepEqual(act(back, "yank").effect, {
         type: "copy",
         text: "one\ntwo\n",
       });
     });
 
     test("reselect with no earlier selection starts one at the cursor", () => {
-      const state = run(
+      const state = runAll(
         createState(["alpha beta"], { height: 2, follow: false }),
         "right",
         "reselect",
@@ -2314,7 +2398,7 @@ describe("vim-surf", () => {
 
     test("selectBlock selects a rectangle and yank copies each row's slice", () => {
       const buffer = ["abcdef", "ghijkl", "mnopqr"];
-      const state = run(
+      const state = runAll(
         createState(buffer, { height: 3, follow: false }),
         "selectBlock",
         "down",
@@ -2327,13 +2411,13 @@ describe("vim-surf", () => {
         [{ start: 0, end: 3 }, { start: 0, end: 3 }, undefined],
         "only the rows between the two ends are selected",
       );
-      const copied = runAction(state, "yank");
+      const copied = runAll(state, "yank");
       assert.deepEqual(copied.effect, { type: "copy", text: "abc\nghi" });
       assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
     });
 
     test("selectBlock clips each row to its own length", () => {
-      const state = run(
+      const state = runAll(
         createState(["abcdef", "ghi", "jklmno"], { height: 3, follow: false }),
         "right",
         "selectBlock",
@@ -2352,14 +2436,14 @@ describe("vim-surf", () => {
         ],
         "the short row keeps its own length",
       );
-      assert.deepEqual(runAction(state, "yank").effect, {
+      assert.deepEqual(act(state, "yank").effect, {
         type: "copy",
         text: "bcde\nhi\nklmn",
       });
     });
 
     test("the slice carries the selected columns of every row", () => {
-      const state = run(
+      const state = runAll(
         createState(["abc", "def"], { height: 3, follow: false }),
         "select",
         "down",
@@ -2382,12 +2466,12 @@ describe("vim-surf", () => {
         lineMeta: [0, 0, 0, 1],
         userMessages: [true, false],
       });
-      assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
+      assert.deepEqual(act(act(state, "down"), "yankCode").effect, {
         type: "copy",
         text: "let a = 1;\n",
       });
       assert.deepEqual(
-        runAction(run(state, "down", "down", "down"), "yankCode").effect,
+        act(act(act(act(state, "down"), "down"), "down"), "yankCode").effect,
         { type: "copy", text: "text\n" },
       );
     });
@@ -2399,7 +2483,7 @@ describe("vim-surf", () => {
         lineMeta: [0, 0, 0],
         userMessages: [false],
       });
-      assert.deepEqual(runAction(run(state, "down"), "yankCode").effect, {
+      assert.deepEqual(act(act(state, "down"), "yankCode").effect, {
         type: "copy",
         text: "answer\n",
       });
@@ -2407,7 +2491,7 @@ describe("vim-surf", () => {
 
     test("yankCode says there is nothing to yank on a block of blank rows", () => {
       const state = createState([""], { height: 1, follow: false });
-      assert.deepEqual(runAction(state, "yankCode").effect, {
+      assert.deepEqual(act(state, "yankCode").effect, {
         type: "notice",
         text: "Nothing to yank",
       });
@@ -2417,40 +2501,40 @@ describe("vim-surf", () => {
       const state = createState(["see https://example.com/x now"], {
         height: 2,
       });
-      const onUrl = run(state, "right", "right", "right", "right");
-      assert.deepEqual(runAction(onUrl, "openUri").effect, {
+      const onUrl = runAll(state, "right", "right", "right", "right");
+      assert.deepEqual(act(onUrl, "openUri").effect, {
         type: "open-uri",
         uri: "https://example.com/x",
       });
-      const onPath = run(
+      const onPath = runAll(
         createState(["at src/core.ts:42 now"], { height: 2 }),
         "right",
         "right",
         "right",
       );
-      assert.deepEqual(runAction(onPath, "openUri").effect, {
+      assert.deepEqual(act(onPath, "openUri").effect, {
         type: "open-uri",
         uri: "src/core.ts",
       });
-      assert.deepEqual(runAction(run(state, "lineStart"), "openUri").effect, {
+      assert.deepEqual(act(act(state, "lineStart"), "openUri").effect, {
         type: "notice",
         text: "No URI under cursor",
       });
     });
 
     test("openFile opens the file under the cursor at its line", () => {
-      const state = run(
+      const state = runAll(
         createState(["at src/core.ts:42 here"], { height: 2 }),
         "right",
         "right",
         "right",
       );
-      assert.deepEqual(runAction(state, "openFile").effect, {
+      assert.deepEqual(act(state, "openFile").effect, {
         type: "open-file",
         path: "src/core.ts",
         line: 42,
       });
-      assert.deepEqual(runAction(run(state, "lineStart"), "openFile").effect, {
+      assert.deepEqual(act(act(state, "lineStart"), "openFile").effect, {
         type: "notice",
         text: "No file under cursor",
       });
@@ -2459,12 +2543,12 @@ describe("vim-surf", () => {
     test("openUri opens the target a link carries, in place of the label it shows", () => {
       const state = createState(["docs now"], { height: 2, follow: false });
       const styled = [`${hyperlink("https://example.com/x", "docs")} now`];
-      assert.deepEqual(runAction(state, "openUri", undefined, styled).effect, {
+      assert.deepEqual(act(state, "openUri", undefined, styled).effect, {
         type: "open-uri",
         uri: "https://example.com/x",
       });
       assert.deepEqual(
-        runAction(state, "openUri").effect,
+        act(state, "openUri").effect,
         { type: "notice", text: "No URI under cursor" },
         "without the chat's own rendering, the label is all there is",
       );
@@ -2473,57 +2557,57 @@ describe("vim-surf", () => {
     test("a link whose target is no URI or path is left alone", () => {
       const state = createState(["intro now"], { height: 2, follow: false });
       const styled = [`${hyperlink("#intro", "intro")} now`];
-      assert.deepEqual(runAction(state, "openUri", undefined, styled).effect, {
+      assert.deepEqual(act(state, "openUri", undefined, styled).effect, {
         type: "notice",
         text: "No URI under cursor",
       });
     });
 
     test("openUri opens the selection itself as the URI or path", () => {
-      const state = run(
+      const state = runAll(
         createState(["https://example.com/x"], { height: 2 }),
         "selectLine",
       );
-      const result = runAction(state, "openUri");
+      const result = runAll(state, "openUri");
       assert.deepEqual(result.effect, {
         type: "open-uri",
         uri: "https://example.com/x",
       });
       assert.equal(result.state.mode, "normal", "the selection is consumed");
 
-      const path = run(
+      const path = runAll(
         createState(["src/core.ts:42"], { height: 2 }),
         "selectLine",
       );
-      assert.deepEqual(runAction(path, "openUri").effect, {
+      assert.deepEqual(act(path, "openUri").effect, {
         type: "open-uri",
         uri: "src/core.ts",
       });
     });
 
     test("openUri and openFile take the whole selection, and keep it when it is no target", () => {
-      const state = run(
+      const state = runAll(
         createState(["see https://example.com/x now"], { height: 2 }),
         "selectLine",
       );
-      const uri = runAction(state, "openUri");
+      const uri = runAll(state, "openUri");
       assert.deepEqual(uri.effect, {
         type: "notice",
         text: "No URI in selection",
       });
       assert.equal(uri.state.mode, "visual-line", "the selection stays");
-      assert.deepEqual(runAction(state, "openFile").effect, {
+      assert.deepEqual(act(state, "openFile").effect, {
         type: "notice",
         text: "No file in selection",
       });
     });
 
     test("openFile opens the selection itself as a path and line", () => {
-      const state = run(
+      const state = runAll(
         createState(["src/core.ts:42"], { height: 2 }),
         "selectLine",
       );
-      const result = runAction(state, "openFile");
+      const result = runAll(state, "openFile");
       assert.deepEqual(result.effect, {
         type: "open-file",
         path: "src/core.ts",
@@ -2534,58 +2618,58 @@ describe("vim-surf", () => {
 
     test("openFold, toggleFold and closeFold ask for open, toggle and close, outside a selection", () => {
       const state = open();
-      assert.deepEqual(runAction(state, "toggleFold").effect, {
+      assert.deepEqual(act(state, "toggleFold").effect, {
         type: "fold",
         mode: "toggle",
       });
-      assert.deepEqual(runAction(state, "openFold").effect, {
+      assert.deepEqual(act(state, "openFold").effect, {
         type: "fold",
         mode: "open",
       });
-      assert.deepEqual(runAction(state, "closeFold").effect, {
+      assert.deepEqual(act(state, "closeFold").effect, {
         type: "fold",
         mode: "close",
       });
-      assert.deepEqual(runAction(state, "openAllFolds").effect, {
+      assert.deepEqual(act(state, "openAllFolds").effect, {
         type: "foldAll",
         mode: "open",
       });
-      assert.deepEqual(runAction(state, "closeAllFolds").effect, {
+      assert.deepEqual(act(state, "closeAllFolds").effect, {
         type: "foldAll",
         mode: "close",
       });
       assert.equal(
-        runAction(run(state, "select"), "toggleFold").effect,
+        act(act(state, "select"), "toggleFold").effect,
         undefined,
         "folding would move the selection",
       );
       assert.equal(
-        runAction(run(state, "select"), "closeAllFolds").effect,
+        act(act(state, "select"), "closeAllFolds").effect,
         undefined,
         "folding every block would move the selection",
       );
     });
 
     test("jumpBackward and jumpForward walk the jump list a jump motion left behind", () => {
-      const top = run(open(5), "fileStart");
+      const top = runAll(open(5), "fileStart");
       assert.deepEqual(top.cursor, { row: 0, col: 0 });
-      const jumped = run(top, "fileEnd");
+      const jumped = runAll(top, "fileEnd");
       assert.deepEqual(jumped.cursor, { row: 4, col: 0 });
-      const back = run(jumped, "jumpBackward");
+      const back = runAll(jumped, "jumpBackward");
       assert.deepEqual(
         back.cursor,
         { row: 0, col: 0 },
         "back to where fileEnd left",
       );
-      const forward = run(back, "jumpForward");
+      const forward = runAll(back, "jumpForward");
       assert.deepEqual(forward.cursor, { row: 4, col: 0 }, "forward again");
-      const oldest = run(forward, "jumpBackward", "jumpBackward");
+      const oldest = runAll(forward, "jumpBackward", "jumpBackward");
       assert.deepEqual(
         oldest.cursor,
         { row: 0, col: 0 },
         "the oldest entry is the place the walk came back to",
       );
-      const past = run(oldest, "jumpBackward");
+      const past = runAll(oldest, "jumpBackward");
       assert.equal(past.jumpIndex, 0, "there is no entry before the oldest");
       assert.deepEqual(past.cursor, oldest.cursor);
     });
@@ -2593,15 +2677,15 @@ describe("vim-surf", () => {
     test("the list holds a row once, so walking it never stops on a row twice", () => {
       // vim inserts the position a jump leaves at the end of the list and drops
       // the older entry for the same line: old positions are reached only once.
-      const there = run(open(5), "fileStart", "fileEnd", "fileStart");
+      const there = runAll(open(5), "fileStart", "fileEnd", "fileStart");
       assert.deepEqual(
         there.jumps.map(({ row }) => row),
         [4, 0],
         "three jumps between two rows leave two entries",
       );
-      const back = run(there, "jumpBackward");
+      const back = runAll(there, "jumpBackward");
       assert.deepEqual(back.cursor, { row: 4, col: 0 });
-      const oldest = run(back, "jumpBackward");
+      const oldest = runAll(back, "jumpBackward");
       assert.equal(oldest.jumpIndex, 0, "the row 4 entry is the oldest");
       assert.deepEqual(oldest.cursor, back.cursor, "nothing older to reach");
     });
@@ -2609,9 +2693,9 @@ describe("vim-surf", () => {
     test("jumpBackward records a cursor no jump put on the list, so jumpForward returns to it", () => {
       // vim adds the cursor to the list when a walk finds it off the newest
       // entry, so the place before the walk can be reached again.
-      const scrolled = run(open(5), "fileStart", "down", "down");
+      const scrolled = runAll(open(5), "fileStart", "down", "down");
       assert.deepEqual(scrolled.cursor, { row: 2, col: 0 });
-      const back = run(scrolled, "jumpBackward");
+      const back = runAll(scrolled, "jumpBackward");
       assert.deepEqual(
         back.cursor,
         { row: 0, col: 0 },
@@ -2623,22 +2707,22 @@ describe("vim-surf", () => {
         "the row it left is the newest entry",
       );
       assert.deepEqual(
-        run(back, "jumpForward").cursor,
+        runAll(back, "jumpForward").cursor,
         { row: 2, col: 0 },
         "forward puts the cursor back on the row the walk left",
       );
       assert.deepEqual(
-        run(scrolled, "jumpForward").jumps,
+        runAll(scrolled, "jumpForward").jumps,
         scrolled.jumps,
         "forward has nothing newer, so it records nothing",
       );
     });
 
     test("a walk from an older entry goes on from it, as vim's pointer does", () => {
-      const walked = run(open(5), "fileStart", "fileEnd", "jumpBackward");
+      const walked = runAll(open(5), "fileStart", "fileEnd", "jumpBackward");
       assert.equal(walked.jumpIndex, 0, "walking back twice leaves the oldest");
-      const moved = run(walked, "down", "down");
-      const back = run(moved, "jumpBackward");
+      const moved = runAll(walked, "down", "down");
+      const back = runAll(moved, "jumpBackward");
       assert.deepEqual(back.cursor, moved.cursor, "there is nothing older");
       assert.deepEqual(
         back.jumps,
@@ -2649,9 +2733,9 @@ describe("vim-surf", () => {
 
     test("a jump inside one row leaves that row with one entry", () => {
       const oneRow = createState(["a (b) c"], { height: 1, follow: false });
-      const onParen = run(oneRow, "right", "right");
+      const onParen = runAll(oneRow, "right", "right");
       assert.deepEqual(onParen.cursor, { row: 0, col: 2 });
-      const matched = run(onParen, "matchBracket");
+      const matched = runAll(onParen, "matchBracket");
       assert.deepEqual(matched.cursor, { row: 0, col: 4 });
       assert.deepEqual(
         matched.jumps.map(({ row }) => row),
@@ -2659,7 +2743,7 @@ describe("vim-surf", () => {
         "the row is in the list once, as vim keeps one entry per line",
       );
       assert.deepEqual(
-        run(matched, "jumpBackward").cursor,
+        runAll(matched, "jumpBackward").cursor,
         matched.cursor,
         "one entry, so nothing older to reach",
       );
@@ -2669,23 +2753,23 @@ describe("vim-surf", () => {
       const found = enter(find(open(5), "tail"));
       assert.deepEqual(found.cursor, { row: 4, col: 0 });
       assert.deepEqual(
-        run(found, "jumpBackward").cursor,
+        runAll(found, "jumpBackward").cursor,
         { row: 4, col: 0 },
         "the cursor opened on the last row, so there is nowhere older",
       );
-      const fromStart = enter(find(run(open(5), "fileStart"), "question"));
+      const fromStart = enter(find(runAll(open(5), "fileStart"), "question"));
       assert.deepEqual(fromStart.cursor, { row: 3, col: 0 });
       assert.deepEqual(
-        run(fromStart, "jumpBackward").cursor,
+        runAll(fromStart, "jumpBackward").cursor,
         { row: 0, col: 0 },
         "back to where `/` opened, not to a preview step",
       );
     });
 
     test("setMark remembers a cell, jumpMark reaches it and jumpMarkLine its first non-blank", () => {
-      const at = run(open(5), "fileStart", "right", "right");
+      const at = runAll(open(5), "fileStart", "right", "right");
       assert.deepEqual(at.cursor, { row: 0, col: 2 });
-      const marked = afterMark(run(at, "setMark"), "a");
+      const marked = afterMark(runAll(at, "setMark"), "a");
       assert.deepEqual(marked.marks.get("a"), {
         pos: { row: 0, col: 2 },
         text: "hello there",
@@ -2694,8 +2778,8 @@ describe("vim-surf", () => {
       });
       assert.equal(marked.markWaiting, null, "the mark key is consumed");
 
-      const bottom = run(marked, "fileEnd");
-      assert.deepEqual(afterMark(run(bottom, "jumpMark"), "a").cursor, {
+      const bottom = runAll(marked, "fileEnd");
+      assert.deepEqual(afterMark(runAll(bottom, "jumpMark"), "a").cursor, {
         row: 0,
         col: 2,
       });
@@ -2704,8 +2788,11 @@ describe("vim-surf", () => {
         height: 2,
         follow: false,
       });
-      const onTail = run(afterMark(run(indented, "setMark"), "b"), "fileEnd");
-      assert.deepEqual(afterMark(run(onTail, "jumpMarkLine"), "b").cursor, {
+      const onTail = runAll(
+        afterMark(runAll(indented, "setMark"), "b"),
+        "fileEnd",
+      );
+      assert.deepEqual(afterMark(runAll(onTail, "jumpMarkLine"), "b").cursor, {
         row: 0,
         col: 2,
       });
@@ -2720,13 +2807,13 @@ describe("vim-surf", () => {
       // The mark sits off the row's first non-blank, so the cell it names and
       // the cell the line variant names are told apart.
       const marked = afterMark(
-        run(indented, "right", "right", "right", "right", "setMark"),
+        runAll(indented, "right", "right", "right", "right", "setMark"),
         "a",
       );
-      const walked = run(marked, "fileEnd", "jumpBackward");
-      const ahead = run(walked, "down");
+      const walked = runAll(marked, "fileEnd", "jumpBackward");
+      const ahead = runAll(walked, "down");
       assert.equal(ahead.cursor.row, 1);
-      const reached = afterMark(run(ahead, "jumpMarkKeepJumps"), "a");
+      const reached = afterMark(runAll(ahead, "jumpMarkKeepJumps"), "a");
       assert.deepEqual(
         reached.cursor,
         { row: 0, col: 4 },
@@ -2739,7 +2826,7 @@ describe("vim-surf", () => {
         "the list is untouched, its forward entry included",
       );
       assert.deepEqual(
-        run(reached, "jumpForward").cursor,
+        runAll(reached, "jumpForward").cursor,
         { row: 2, col: 0 },
         "forward still reaches what the walk left to redo",
       );
@@ -2751,12 +2838,12 @@ describe("vim-surf", () => {
         height: 3,
         follow: false,
       });
-      const marked = afterMark(run(indented, "setMark"), "a");
+      const marked = afterMark(runAll(indented, "setMark"), "a");
       // Leave a forward entry to redo: the end of the buffer, walked back from.
-      const walked = run(marked, "fileEnd", "jumpBackward");
-      const ahead = run(walked, "down");
+      const walked = runAll(marked, "fileEnd", "jumpBackward");
+      const ahead = runAll(walked, "down");
       assert.equal(ahead.cursor.row, 1);
-      const reached = afterMark(run(ahead, "jumpMarkLineKeepJumps"), "a");
+      const reached = afterMark(runAll(ahead, "jumpMarkLineKeepJumps"), "a");
       assert.deepEqual(
         reached.cursor,
         { row: 0, col: 2 },
@@ -2769,23 +2856,23 @@ describe("vim-surf", () => {
         "the list is untouched, its forward entry included",
       );
       assert.deepEqual(
-        run(reached, "jumpForward").cursor,
+        runAll(reached, "jumpForward").cursor,
         { row: 2, col: 0 },
         "forward still reaches what the walk left to redo",
       );
     });
 
     test("a mark jump joins the jump list, and an unset mark reports instead", () => {
-      const top = run(open(5), "fileStart");
-      const marked = run(afterMark(run(top, "setMark"), "a"), "fileEnd");
-      const jumped = afterMark(run(marked, "jumpMark"), "a");
+      const top = runAll(open(5), "fileStart");
+      const marked = runAll(afterMark(runAll(top, "setMark"), "a"), "fileEnd");
+      const jumped = afterMark(runAll(marked, "jumpMark"), "a");
       assert.deepEqual(jumped.cursor, { row: 0, col: 0 });
-      assert.deepEqual(run(jumped, "jumpBackward").cursor, {
+      assert.deepEqual(runAll(jumped, "jumpBackward").cursor, {
         row: 4,
         col: 0,
       });
 
-      const missing = handleKey(run(open(5), "jumpMark"), "z", keymap);
+      const missing = hit(runAll(open(5), "jumpMark"), "z", keymap);
       assert.deepEqual(missing.effect, {
         type: "notice",
         text: "Mark not set: z",
@@ -2803,7 +2890,7 @@ describe("vim-surf", () => {
         follow: false,
         lineAnchors: [null, "entry-1", "entry-1", null],
       });
-      const marked = afterMark(run(at, "down", "down", "setMark"), "b");
+      const marked = afterMark(runAll(at, "down", "down", "setMark"), "b");
       const mark = marked.marks.get("b");
       assert.equal(mark.entry, "entry-1");
       assert.equal(mark.offset, 1, "one row into the message it belongs to");
@@ -2816,21 +2903,21 @@ describe("vim-surf", () => {
         [],
         [null, null, null, "entry-1", "entry-1", null],
       );
-      assert.deepEqual(afterMark(run(moved, "jumpMark"), "b").cursor, {
+      assert.deepEqual(afterMark(runAll(moved, "jumpMark"), "b").cursor, {
         row: 4,
         col: 0,
       });
       assert.deepEqual(
-        afterMark(run(moved, "jumpMarkLine"), "b").cursor,
+        afterMark(runAll(moved, "jumpMarkLine"), "b").cursor,
         { row: 4, col: 0 },
         "the line jump starts from the row the mark now names",
       );
     });
 
     test("cancel drops a pending mark key instead of closing", () => {
-      const waiting = runAction(open(5), "setMark");
+      const waiting = runAll(open(5), "setMark");
       assert.equal(waiting.state.markWaiting, "set");
-      const dropped = handleKey(waiting.state, "escape", keymap);
+      const dropped = hit(waiting.state, "escape", keymap);
       assert.equal(dropped.state.markWaiting, null);
       assert.equal(dropped.effect, undefined);
     });
@@ -2843,18 +2930,16 @@ describe("vim-surf", () => {
       cursor,
     });
 
-    /** Press key tokens on a reader state and report the last state and effect. */
-    const pressState = (state, ...list) =>
-      list.reduce(
-        (current, token) => {
-          const result = handleKey(current.state, token, keymap);
-          return {
-            state: result.state,
-            effect: result.effect ?? current.effect,
-          };
-        },
-        { state, effect: undefined },
-      );
+    /** Press key tokens on a reader state and report the last state and effects. */
+    const pressState = (state, ...list) => {
+      const calls = [];
+      const next = list.reduce((current, token) => {
+        const result = hit(current, token, keymap);
+        calls.push(...result.effects);
+        return result.state;
+      }, state);
+      return withViews(next, calls);
+    };
 
     /** Press key tokens on a fresh reader and report the last state and effect. */
     const press = (lines, cursor, ...list) =>
@@ -2942,7 +3027,7 @@ describe("vim-surf", () => {
       assert.equal(failed.effect, undefined);
       assert.deepEqual(failed.state.cursor, { row: 0, col: 0 });
       const escaped = press(["a-b"], { row: 0, col: 0 }, "f", "escape");
-      assert.equal(escaped.effect, undefined);
+      assert.deepEqual(escaped.effect, undefined);
       assert.equal(escaped.state.charWaiting, null);
       assert.equal(press(["a-b"], { row: 0, col: 0 }, ";").effect, undefined);
       const missing = press(["a-b"], { row: 0, col: 1 }, "f", "-", ";");
@@ -2977,7 +3062,7 @@ describe("vim-surf", () => {
           cursor: { row: 0, col },
         };
         for (const token of list) {
-          state = handleKey(state, token, keymap).state;
+          state = hit(state, token, keymap).state;
           columns.push(state.cursor.col);
         }
         return columns;
@@ -3000,29 +3085,17 @@ describe("vim-surf", () => {
     });
 
     test("character motions extend a visual selection", () => {
-      const forward = press(
-        ["abcdef"],
-        { row: 0, col: 0 },
-        "v",
-        "f",
-        "c",
-      ).state;
+      const forward = press(["abcdef"], { row: 0, col: 0 }, "v", "f", "c");
       assert.equal(forward.mode, "visual");
       assert.deepEqual(forward.anchor, { row: 0, col: 0 });
       assert.deepEqual(forward.cursor, { row: 0, col: 2 });
-      assert.deepEqual(runAction(forward, "yank").effect, {
+      assert.deepEqual(run(forward, "yank").effect, {
         type: "copy",
         text: "abc",
       });
-      const backward = press(
-        ["abcdef"],
-        { row: 0, col: 5 },
-        "v",
-        "F",
-        "c",
-      ).state;
+      const backward = press(["abcdef"], { row: 0, col: 5 }, "v", "F", "c");
       assert.deepEqual(backward.cursor, { row: 0, col: 2 });
-      assert.deepEqual(runAction(backward, "yank").effect, {
+      assert.deepEqual(run(backward, "yank").effect, {
         type: "copy",
         text: "cdef",
       });
@@ -3335,11 +3408,11 @@ describe("vim-surf", () => {
           },
         );
       assert.equal(
-        pressState(at(0), "y", "]", "]").effect.text,
+        pressState(at(0), "y", "]", "]").effects[0].text,
         "msg one\nreply one\n",
       );
       assert.equal(
-        pressState(at(2), "y", "[", "[").effect.text,
+        pressState(at(2), "y", "[", "[").effects[0].text,
         "msg one\nreply one\nmsg two\n",
       );
     });

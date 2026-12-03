@@ -2,9 +2,10 @@
  * The reader's state: the buffer it reads, where it stands in it, the
  * transitions on both, and the record it keeps across sessions.
  *
- * A transition takes a `State` and returns one, or a `HandleResult` when the key
- * also asks Pi to do something. The session record is the only part that meets
- * Pi: `createState` builds the first state, `readReaderRecord` reads a branch.
+ * A transition takes a `State` and returns the next one, asking Pi and the OS
+ * through `ActionEffects` where it must. The session record is the only part
+ * that meets Pi: `createState` builds the first state, `readReaderRecord` reads
+ * a branch.
  */
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -130,15 +131,24 @@ export type Leave =
   | { type: "quit"; force: boolean }
   | { type: "restart"; fresh: boolean; force: boolean };
 
-export type Effect =
-  | { type: "close"; insert: boolean }
-  | Leave
-  | { type: "copy"; text: string }
-  | { type: "paste"; register: string | null; after: boolean }
-  | { type: "notice"; text: string }
-  | { type: "fold"; mode: FoldMode }
-  | { type: "foldAll"; mode: FoldAllMode }
-  | OpenTarget;
+/**
+ * What an action asks the host to do: the reader's only door to Pi and the OS.
+ *
+ * Every method is synchronous, so an action runs to completion before the view
+ * starts a promise or takes the overlay down; a failure is the view's to show.
+ */
+export interface ActionEffects {
+  /** Take the overlay down; `insert` returns to the prompt in INSERT mode. */
+  close(insert: boolean, cursor: Pos): void;
+  /** Quit or restart Pi; false when a running response blocks it. */
+  leave(request: Leave): boolean;
+  notify(text: string): void;
+  copy(text: string): void;
+  paste(register: string | null, after: boolean): void;
+  open(target: OpenTarget): void;
+  fold(mode: FoldMode): void;
+  foldAll(mode: FoldAllMode): void;
+}
 
 export interface State {
   readonly lines: readonly string[];
@@ -226,11 +236,6 @@ export interface State {
    */
   readonly jumps: readonly Pos[];
   readonly jumpIndex: number;
-}
-
-export interface HandleResult {
-  state: State;
-  effect?: Effect;
 }
 
 interface CreateOptions {
@@ -409,7 +414,11 @@ export function markChar(token: string): string | null {
 }
 
 /** `m<char>`: remember the cursor's cell, the text of its row and the message it is in. */
-export function setMark(state: State, mark: string): HandleResult {
+export function setMark(
+  state: State,
+  effects: ActionEffects,
+  mark: string,
+): State {
   const row = state.cursor.row;
   const entry = state.lineAnchors[row] ?? null;
   const range = entry === null ? null : anchorRange(state, entry);
@@ -420,7 +429,8 @@ export function setMark(state: State, mark: string): HandleResult {
     entry,
     offset: range === null ? 0 : row - range.start,
   });
-  return { state: { ...state, marks } };
+  effects.notify(`Mark ${mark} set`);
+  return { ...state, marks };
 }
 
 /**

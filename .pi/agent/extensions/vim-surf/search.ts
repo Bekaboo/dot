@@ -3,13 +3,13 @@
  * applies one as it is typed.
  *
  * Matching is a pure function of the rows; the prompt is a mode of the reader,
- * so it takes a `State` and answers with a `HandleResult` like any other mode.
+ * so it takes a `State` and answers with the next one, like any other mode.
  */
 
 import type { Keymap, PromptControl, PromptEdit } from "./config.ts";
 import { typedChar } from "./config.ts";
 import { leaveVisual, selectedText, selectionBounds } from "./selection.ts";
-import type { Effect, HandleResult, SearchPrompt, State } from "./state.ts";
+import type { ActionEffects, SearchPrompt, State } from "./state.ts";
 import { clusterStarts, jumped, jumpedFrom, move } from "./state.ts";
 import type { Bounds, Pos, Range } from "./text.ts";
 import {
@@ -204,25 +204,23 @@ export function openSearch(
   state: State,
   forward: boolean,
   scope: Bounds | null = null,
-): HandleResult {
+): State {
   return {
-    state: {
-      ...state,
-      mode: "search",
-      searchInput: "",
-      searchCursor: 0,
-      searchForward: forward,
-      searchReturn: state.mode,
-      searchScope: scope,
-      prompt: {
-        anchor: state.cursor,
-        previous: {
-          query: state.searchQuery,
-          wholeWord: state.searchWholeWord,
-          highlight: state.searchHighlight,
-          forward: state.searchForward,
-          scope: state.searchScope,
-        },
+    ...state,
+    mode: "search",
+    searchInput: "",
+    searchCursor: 0,
+    searchForward: forward,
+    searchReturn: state.mode,
+    searchScope: scope,
+    prompt: {
+      anchor: state.cursor,
+      previous: {
+        query: state.searchQuery,
+        wholeWord: state.searchWholeWord,
+        highlight: state.searchHighlight,
+        forward: state.searchForward,
+        scope: state.searchScope,
       },
     },
   };
@@ -232,13 +230,14 @@ export function openSearch(
 function runPromptControl(
   control: PromptControl,
   state: State,
+  effects: ActionEffects,
   prompt: SearchPrompt,
-): HandleResult {
+): State {
   switch (control) {
     case "abort":
-      return { state: cancelPrompt(state, prompt) };
+      return cancelPrompt(state, prompt);
     case "finish":
-      return finishPrompt(state, prompt);
+      return finishPrompt(state, effects, prompt);
     case "searchPreviewNext":
       return stepMatch(state, true);
     case "searchPreviewPrev":
@@ -255,21 +254,23 @@ function runPromptControl(
  */
 export function handleSearchKey(
   state: State,
+  effects: ActionEffects,
   token: string,
   keymap: Keymap,
-): HandleResult {
+): State {
   const prompt = state.prompt;
-  if (prompt === null) return { state: closePrompt(state) };
+  if (prompt === null) return closePrompt(state);
   const control = keymap.promptControls.get(token);
-  if (control !== undefined) return runPromptControl(control, state, prompt);
+  if (control !== undefined)
+    return runPromptControl(control, state, effects, prompt);
   const edit = keymap.promptEdits.get(token);
   // Vim aborts the prompt when backspace runs off its start.
   if (edit === "deleteCharBackward" && state.searchInput === "") {
-    return { state: cancelPrompt(state, prompt) };
+    return cancelPrompt(state, prompt);
   }
   const next =
     edit === undefined ? typeInto(state, token) : searchEdit(state, edit);
-  if (next === null) return { state };
+  if (next === null) return state;
   const typed: State = {
     ...state,
     searchInput: next.text,
@@ -279,8 +280,8 @@ export function handleSearchKey(
   // Only text changes re-run the query; moving the cursor in the prompt must not
   // move the cursor in the transcript.
   return next.text === state.searchInput
-    ? { state: typed }
-    : { state: applyQuery(typed, prompt, typed.searchInput) };
+    ? typed
+    : applyQuery(typed, prompt, typed.searchInput);
 }
 
 /** What one editing key does to the query, as the prompt editor's keys do it. */
@@ -405,9 +406,9 @@ function typeInto(state: State, token: string): SearchEdit | null {
  * wrapping around, while the prompt stays open. A pattern that is still empty
  * has no match to step through.
  */
-function stepMatch(state: State, forward: boolean): HandleResult {
+function stepMatch(state: State, forward: boolean): State {
   const query = state.searchInput;
-  if (query === "" || state.lines.length === 0) return { state };
+  if (query === "" || state.lines.length === 0) return state;
   const hit = searchFrom(
     state.lines,
     state.cursor,
@@ -416,7 +417,7 @@ function stepMatch(state: State, forward: boolean): HandleResult {
     false,
     state.searchScope,
   );
-  return hit === null ? { state } : { state: move(state, hit) };
+  return hit === null ? state : move(state, hit);
 }
 
 /**
@@ -447,12 +448,16 @@ function applyQuery(state: State, prompt: SearchPrompt, input: string): State {
 }
 
 /** Enter: keep the query the typing applied, or repeat the last one when nothing was typed. */
-function finishPrompt(state: State, prompt: SearchPrompt): HandleResult {
+function finishPrompt(
+  state: State,
+  effects: ActionEffects,
+  prompt: SearchPrompt,
+): State {
   const typed = state.searchInput !== "";
   if (!typed) {
     const query = state.searchQuery;
-    if (query === null || query === "") return { state: closePrompt(state) };
-    return runSearch(closePrompt(state), query, state.searchForward);
+    if (query === null || query === "") return closePrompt(state);
+    return runSearch(closePrompt(state), effects, query, state.searchForward);
   }
   // The typed query is already applied; it only still owes a report when it
   // matched nothing at all.
@@ -465,14 +470,12 @@ function finishPrompt(state: State, prompt: SearchPrompt): HandleResult {
     state.searchScope,
   );
   if (hit === null) {
-    return {
-      state: closePrompt(state),
-      effect: patternNotFound(state.searchInput),
-    };
+    effects.notify(patternNotFound(state.searchInput));
+    return closePrompt(state);
   }
   // The preview already moved the cursor; the place the prompt opened is what
   // `ctrl+o` comes back to.
-  return { state: closePrompt(jumpedFrom(state, prompt.anchor, state.cursor)) };
+  return closePrompt(jumpedFrom(state, prompt.anchor, state.cursor));
 }
 
 /** Abort the prompt: close the box and put the cursor and the search it replaced back. */
@@ -501,19 +504,21 @@ function closePrompt(state: State): State {
 }
 
 /** What a search with no match reports. */
-const patternNotFound = (query: string): Effect => ({
-  type: "notice",
-  text: `Pattern not found: ${query}`,
-});
+const patternNotFound = (query: string): string =>
+  `Pattern not found: ${query}`;
 
 /**
  * `*` and `#`: search the selected text, or else the word under the cursor.
  * Normal-mode searches match whole words only; a visual selection is literal.
  */
-export function searchWord(state: State, forward: boolean): HandleResult {
+export function searchWord(
+  state: State,
+  effects: ActionEffects,
+  forward: boolean,
+): State {
   const selected = selectedText(state);
   const query = selected ?? wordAt(state.lines, state.cursor);
-  if (query === null) return { state };
+  if (query === null) return state;
   const started: State = {
     ...leaveVisual(state),
     pending: [],
@@ -523,7 +528,7 @@ export function searchWord(state: State, forward: boolean): HandleResult {
     searchHighlight: true,
     searchForward: forward,
   };
-  return runSearch(started, query, forward);
+  return runSearch(started, effects, query, forward);
 }
 
 /**
@@ -531,20 +536,22 @@ export function searchWord(state: State, forward: boolean): HandleResult {
  * selection is left so the matches can be stepped with `n`/`N`; with none,
  * there is nothing to search within and the key does nothing.
  */
-export function searchWithinSelection(
-  state: State,
-  forward: boolean,
-): HandleResult {
+export function searchWithinSelection(state: State, forward: boolean): State {
   const scope = selectionBounds(state);
-  if (scope === null) return { state };
+  if (scope === null) return state;
   return openSearch(leaveVisual(state), forward, scope);
 }
 
-export function repeatSearch(state: State, same: boolean): HandleResult {
+export function repeatSearch(
+  state: State,
+  effects: ActionEffects,
+  same: boolean,
+): State {
   const query = state.searchQuery;
-  if (query === null) return { state };
+  if (query === null) return state;
   return runSearch(
     state,
+    effects,
     query,
     same ? state.searchForward : !state.searchForward,
   );
@@ -552,9 +559,10 @@ export function repeatSearch(state: State, same: boolean): HandleResult {
 
 function runSearch(
   state: State,
+  effects: ActionEffects,
   query: string,
   forward: boolean,
-): HandleResult {
+): State {
   const hit =
     state.lines.length > 0
       ? searchFrom(
@@ -566,6 +574,9 @@ function runSearch(
           state.searchScope,
         )
       : null;
-  if (hit === null) return { state, effect: patternNotFound(query) };
-  return { state: jumped({ ...state, searchHighlight: true }, hit) };
+  if (hit === null) {
+    effects.notify(patternNotFound(query));
+    return state;
+  }
+  return jumped({ ...state, searchHighlight: true }, hit);
 }

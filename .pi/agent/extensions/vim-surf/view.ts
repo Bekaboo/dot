@@ -44,10 +44,9 @@ import {
   scopeHolds,
 } from "./search.ts";
 import type {
-  Effect,
+  ActionEffects,
   FoldAllMode,
   FoldMode,
-  HandleResult,
   Leave,
   Mark,
   OpenTarget,
@@ -194,10 +193,40 @@ export class SurfView implements Component {
     this.sync();
   }
 
+  /**
+   * What the actions ask of the host: the overlay, the clipboard, opens, folds
+   * and Pi's own lifecycle. The view is the only layer that can do any of it.
+   */
+  private readonly effects: ActionEffects = {
+    close: (insert, cursor) => this.deps.close(insert, cursor),
+    leave: (request) => this.deps.leave(request),
+    notify: (text) => this.deps.notify(text, "warning"),
+    copy: (text) =>
+      void this.deps
+        .copy(text)
+        .catch((error: unknown) => this.fail("Copy failed", error)),
+    paste: (register, after) =>
+      void this.put(register, after).catch((error: unknown) =>
+        this.fail("Paste failed", error),
+      ),
+    open: (target) =>
+      void this.deps
+        .open(target)
+        .catch((error: unknown) => this.fail("Open failed", error)),
+    fold: (mode) => this.fold(mode),
+    foldAll: (mode) => this.foldAll(mode),
+  };
+
   handleInput(data: string): void {
     for (const token of this.deps.normalize(data)) {
       this.dispatch(
-        handleKey(this.state, token, this.deps.keymap, this.styled),
+        handleKey(
+          this.state,
+          this.effects,
+          token,
+          this.deps.keymap,
+          this.styled,
+        ),
       );
     }
     this.deps.requestRender();
@@ -211,15 +240,20 @@ export class SurfView implements Component {
    */
   perform(action: Action, count?: number): void {
     this.dispatch(
-      runAction({ ...this.state, count: null }, action, count, this.styled),
+      runAction(
+        { ...this.state, count: null },
+        action,
+        this.effects,
+        count,
+        this.styled,
+      ),
     );
     this.deps.requestRender();
   }
 
-  private dispatch(result: HandleResult): void {
+  private dispatch(next: State): void {
     const previous = this.state;
-    this.state = result.state;
-    if (result.effect) this.apply(result.effect);
+    this.state = next;
     this.sync();
     // Marks and the jump list are what the session keeps; nothing else is
     // recorded, so plain motions cost no session entry.
@@ -465,44 +499,6 @@ export class SurfView implements Component {
       wantCol: null,
       following: false,
     };
-  }
-
-  private apply(effect: Effect): void {
-    switch (effect.type) {
-      case "close":
-        this.deps.close(effect.insert, this.state.cursor);
-        return;
-      case "quit":
-      case "restart":
-        if (!this.deps.leave(effect)) return;
-        this.deps.close(false, this.state.cursor);
-        return;
-      case "notice":
-        this.deps.notify(effect.text, "warning");
-        return;
-      case "fold":
-        this.fold(effect.mode);
-        return;
-      case "foldAll":
-        this.foldAll(effect.mode);
-        return;
-      case "copy":
-        void this.deps
-          .copy(effect.text)
-          .catch((error: unknown) => this.fail("Copy failed", error));
-        return;
-      case "paste":
-        void this.put(effect.register, effect.after).catch((error: unknown) =>
-          this.fail("Paste failed", error),
-        );
-        return;
-      case "open-uri":
-      case "open-file":
-        void this.deps
-          .open(effect)
-          .catch((error: unknown) => this.fail("Open failed", error));
-        return;
-    }
   }
 
   /**

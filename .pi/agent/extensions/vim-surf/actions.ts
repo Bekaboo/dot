@@ -2,8 +2,8 @@
  * What a key does once it is resolved: the action table, and the motions,
  * scrolls and character searches that its cases run.
  *
- * Every case takes a `State` and answers with a `HandleResult`; Pi's side of a
- * key is an `Effect`, which the caller applies once the state is updated.
+ * Every case takes a `State` and answers with the next one, asking Pi and the
+ * host for what the key needs through `ActionEffects`.
  */
 
 import type { Action } from "./config.ts";
@@ -25,7 +25,7 @@ import {
   yanked,
   yankSelection,
 } from "./selection.ts";
-import type { HandleResult, State } from "./state.ts";
+import type { ActionEffects, State } from "./state.ts";
 import {
   clampCol,
   clampTop,
@@ -161,8 +161,9 @@ function hasWordAfter(
 function counted(
   state: State,
   action: Action,
+  effects: ActionEffects,
   count: number,
-): HandleResult | undefined {
+): State | undefined {
   switch (action) {
     case "down":
     case "up":
@@ -178,26 +179,26 @@ function counted(
     case "bigWordEndBack":
     case "lineStart":
     case "lineEnd":
-      return { state: repeatMotion(state, action, count) };
+      return repeatMotion(state, action, count);
     case "paragraphNext":
     case "paragraphPrev": {
       // A counted paragraph motion still lands once, so it is one entry in the
       // jump list rather than one per paragraph crossed.
       const target = motionTarget(state, action, count);
-      return { state: target === null ? state : jumped(state, target.pos) };
+      return target === null ? state : jumped(state, target.pos);
     }
     case "halfPageDown":
-      return { state: scrollHalf(state, 1, count) };
+      return scrollHalf(state, 1, count);
     case "halfPageUp":
-      return { state: scrollHalf(state, -1, count) };
+      return scrollHalf(state, -1, count);
     case "pageDown":
-      return { state: scrollPage(state, 1, count) };
+      return scrollPage(state, 1, count);
     case "pageUp":
-      return { state: scrollPage(state, -1, count) };
+      return scrollPage(state, -1, count);
     case "scrollDown":
-      return { state: scrollBy(state, count) };
+      return scrollBy(state, count);
     case "scrollUp":
-      return { state: scrollBy(state, -count) };
+      return scrollBy(state, -count);
     case "userMessageNext":
     case "userMessagePrev": {
       const forward = action === "userMessageNext";
@@ -205,15 +206,15 @@ function counted(
       for (let step = 0; step < count; step++) {
         at = { ...at, cursor: messageStart(at, forward) };
       }
-      return { state: jumped(state, at.cursor) };
+      return jumped(state, at.cursor);
     }
     case "searchNext":
     case "searchPrev": {
       const same = action === "searchNext";
-      let result: HandleResult = { state };
+      let result: State = state;
       for (let step = 0; step < count; step++) {
-        result = repeatSearch(result.state, same);
-        if (result.state === state && step === 0) return result;
+        result = repeatSearch(result, effects, same);
+        if (result === state && step === 0) return result;
       }
       return result;
     }
@@ -221,6 +222,7 @@ function counted(
       const row = state.cursor.row;
       return yanked(
         state,
+        effects,
         state.lines.slice(row, row + count).join("\n"),
         true,
       );
@@ -242,37 +244,44 @@ function counted(
 export function runAction(
   state: State,
   action: Action,
+  effects: ActionEffects,
   count?: number,
   styled: readonly string[] = [],
-): HandleResult {
+): State {
   const times = count ?? 1;
   if (times > 1) {
-    const repeated = counted(state, action, times);
+    const repeated = counted(state, action, effects, times);
     if (repeated !== undefined) return repeated;
   }
   switch (action) {
     case "close":
-      return { state, effect: { type: "close", insert: false } };
+      effects.close(false, state.cursor);
+      return state;
     case "closeInsert":
-      return { state, effect: { type: "close", insert: true } };
+      effects.close(true, state.cursor);
+      return state;
     case "quit":
     case "quitForce":
-      return { state, effect: { type: "quit", force: action === "quitForce" } };
-    case "restart":
+      if (effects.leave({ type: "quit", force: action === "quitForce" })) {
+        effects.close(false, state.cursor);
+      }
+      return state;
+    case "restart": {
       // A count is vim's `:restart!`, which restores no session; 9 is
       // `:restart! +qall!`, which leaves a running response unfinished.
-      return {
-        state,
-        effect: {
-          type: "restart",
-          fresh: count !== undefined,
-          force: count === 9,
-        },
+      const restart = {
+        type: "restart" as const,
+        fresh: count !== undefined,
+        force: count === 9,
       };
+      if (effects.leave(restart)) effects.close(false, state.cursor);
+      return state;
+    }
     case "cancel":
       // The cancel keys leave a visual selection; outside one they close the reader.
-      if (state.mode !== "normal") return { state: leaveVisual(state) };
-      return { state, effect: { type: "close", insert: false } };
+      if (state.mode !== "normal") return leaveVisual(state);
+      effects.close(false, state.cursor);
+      return state;
     case "select":
     case "selectLine":
     case "selectBlock":
@@ -280,25 +289,20 @@ export function runAction(
     case "reselect":
       return reselect(state);
     case "yank":
-      return yankSelection(state);
+      return yankSelection(state, effects);
     case "yankLine":
-      return yanked(state, state.lines[state.cursor.row] ?? "", true);
+      return yanked(state, effects, state.lines[state.cursor.row] ?? "", true);
     case "putAfter":
     case "putBefore":
-      return {
-        state,
-        effect: {
-          type: "paste",
-          register: state.register,
-          after: action === "putAfter",
-        },
-      };
+      effects.paste(state.register, action === "putAfter");
+      return state;
     case "yankToEnd":
       // `Y` copies to the end of the row, except in a selection, where vim
       // copies the lines it covers.
-      if (state.mode !== "normal") return yankSelection(state, true);
+      if (state.mode !== "normal") return yankSelection(state, effects, true);
       return yanked(
         state,
+        effects,
         (state.lines[state.cursor.row] ?? "").slice(state.cursor.col),
         false,
       );
@@ -309,7 +313,9 @@ export function runAction(
     case "yankCode": {
       const text = blockText(state);
       // `y.` copies a whole chat block or code block, which puts as rows.
-      return text === null ? nothingToYank(state) : yanked(state, text, true);
+      return text === null
+        ? nothingToYank(state, effects)
+        : yanked(state, effects, text, true);
     }
     case "openUri": {
       const selection = selectedContent(state);
@@ -318,25 +324,22 @@ export function runAction(
       if (uri === null) {
         const text =
           selection === null ? "No URI under cursor" : "No URI in selection";
-        return { state, effect: { type: "notice", text } };
+        effects.notify(text);
+        return state;
       }
-      return {
-        state: selection === null ? state : leaveVisual(state),
-        effect: { type: "open-uri", uri },
-      };
+      effects.open({ type: "open-uri", uri });
+      return selection === null ? state : leaveVisual(state);
     }
     case "openFold":
     case "toggleFold":
     case "closeFold":
       // Folding moves rows under the selection, so it only acts outside one.
-      return state.mode === "normal"
-        ? { state, effect: { type: "fold", mode: FOLD_MODES[action] } }
-        : { state };
+      if (state.mode === "normal") effects.fold(FOLD_MODES[action]);
+      return state;
     case "openAllFolds":
     case "closeAllFolds":
-      return state.mode === "normal"
-        ? { state, effect: { type: "foldAll", mode: FOLD_ALL_MODES[action] } }
-        : { state };
+      if (state.mode === "normal") effects.foldAll(FOLD_ALL_MODES[action]);
+      return state;
     case "openFile": {
       const selection = selectedContent(state);
       const ref =
@@ -346,35 +349,34 @@ export function runAction(
       if (ref === null) {
         const text =
           selection === null ? "No file under cursor" : "No file in selection";
-        return { state, effect: { type: "notice", text } };
+        effects.notify(text);
+        return state;
       }
-      return {
-        state: selection === null ? state : leaveVisual(state),
-        effect: { type: "open-file", ...ref },
-      };
+      effects.open({ type: "open-file", ...ref });
+      return selection === null ? state : leaveVisual(state);
     }
     case "halfPageDown":
-      return { state: scrollHalf(state, 1) };
+      return scrollHalf(state, 1);
     case "halfPageUp":
-      return { state: scrollHalf(state, -1) };
+      return scrollHalf(state, -1);
     case "pageDown":
-      return { state: scrollPage(state, 1) };
+      return scrollPage(state, 1);
     case "pageUp":
-      return { state: scrollPage(state, -1) };
+      return scrollPage(state, -1);
     case "scrollDown":
-      return { state: scrollBy(state, 1) };
+      return scrollBy(state, 1);
     case "scrollUp":
-      return { state: scrollBy(state, -1) };
+      return scrollBy(state, -1);
     case "topLine":
-      return { state: viewportTop(state, 0) };
+      return viewportTop(state, 0);
     case "centerLine":
-      return { state: viewportTop(state, Math.floor(state.height / 2)) };
+      return viewportTop(state, Math.floor(state.height / 2));
     case "bottomLine":
-      return { state: viewportTop(state, state.height - 1) };
+      return viewportTop(state, state.height - 1);
     case "userMessageNext":
-      return { state: jumped(state, messageStart(state, true)) };
+      return jumped(state, messageStart(state, true));
     case "userMessagePrev":
-      return { state: jumped(state, messageStart(state, false)) };
+      return jumped(state, messageStart(state, false));
     case "searchForward":
     case "searchBackward":
       return openSearch(state, action === "searchForward");
@@ -385,45 +387,45 @@ export function runAction(
         action === "searchForwardWithinSelection",
       );
     case "searchNext":
-      return repeatSearch(state, true);
+      return repeatSearch(state, effects, true);
     case "searchPrev":
-      return repeatSearch(state, false);
+      return repeatSearch(state, effects, false);
     case "percentJump":
-      return { state: percentJump(state, times) };
+      return percentJump(state, times);
     case "searchWordForward":
-      return searchWord(state, true);
+      return searchWord(state, effects, true);
     case "searchWordBackward":
-      return searchWord(state, false);
+      return searchWord(state, effects, false);
     case "clearSearch":
       // The pattern stays, as with `:nohlsearch`; the next search lights it up.
-      return { state: { ...state, searchHighlight: false } };
+      return { ...state, searchHighlight: false };
     case "jumpBackward":
-      return { state: walkJumps(state, -1) };
+      return walkJumps(state, -1);
     case "jumpForward":
-      return { state: walkJumps(state, 1) };
+      return walkJumps(state, 1);
     case "setMark":
-      return { state: { ...state, markWaiting: "set" } };
+      return { ...state, markWaiting: "set" };
     case "jumpMark":
-      return { state: { ...state, markWaiting: "exact" } };
+      return { ...state, markWaiting: "exact" };
     case "jumpMarkKeepJumps":
-      return { state: { ...state, markWaiting: "exactKeepJumps" } };
+      return { ...state, markWaiting: "exactKeepJumps" };
     case "jumpMarkLine":
-      return { state: { ...state, markWaiting: "line" } };
+      return { ...state, markWaiting: "line" };
     case "jumpMarkLineKeepJumps":
-      return { state: { ...state, markWaiting: "lineKeepJumps" } };
+      return { ...state, markWaiting: "lineKeepJumps" };
     case "fileStart":
     case "fileEnd": {
       // `3gg` and `5G` go to that line, as vim's do; without a count they go to
       // the end of the buffer the action names.
       const line = count ?? (action === "fileStart" ? 1 : lastRow(state) + 1);
-      return { state: jumpTo(state, line - 1) };
+      return jumpTo(state, line - 1);
     }
     case "paragraphNext":
     case "paragraphPrev":
     case "matchBracket": {
       // Vim's jump motions: each one is a place `ctrl+o` comes back to.
       const pos = motion(state, action);
-      return pos === null ? { state } : { state: jumped(state, pos) };
+      return pos === null ? state : jumped(state, pos);
     }
     case "charNext":
       return waitForChar(state, "f", times);
@@ -438,28 +440,18 @@ export function runAction(
       return repeatCharSearch(state, action, times);
   }
   const pos = motion(state, action);
-  return pos === null ? { state } : { state: move(state, pos) };
+  return pos === null ? state : move(state, pos);
 }
 
 /** Hold a character motion until its character arrives. */
-function waitForChar(
-  state: State,
-  kind: CharMotion,
-  count: number,
-): HandleResult {
-  return {
-    state: { ...state, charWaiting: { kind, count: Math.max(1, count) } },
-  };
+function waitForChar(state: State, kind: CharMotion, count: number): State {
+  return { ...state, charWaiting: { kind, count: Math.max(1, count) } };
 }
 
 /** `;` and `,`: run the last character search again, the second one the other way. */
-function repeatCharSearch(
-  state: State,
-  action: Action,
-  count: number,
-): HandleResult {
+function repeatCharSearch(state: State, action: Action, count: number): State {
   const search = state.charSearch;
-  if (search === null) return { state };
+  if (search === null) return state;
   const kind =
     action === "charNextRepeat"
       ? search.kind
@@ -472,9 +464,7 @@ function repeatCharSearch(
     searchStart(state.cursor, search.at, FORWARD_CHAR_MOTIONS.has(kind)),
     search.kind,
   );
-  return run.hit === null
-    ? { state: run.state }
-    : { state: move(run.state, run.hit.pos) };
+  return run.hit === null ? run.state : move(run.state, run.hit.pos);
 }
 
 /**

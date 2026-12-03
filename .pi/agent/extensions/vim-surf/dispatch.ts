@@ -22,7 +22,7 @@ import {
   linewiseRows,
   nothingToYank,
 } from "./selection.ts";
-import type { HandleResult, MarkWaiting, Operator, State } from "./state.ts";
+import type { ActionEffects, MarkWaiting, Operator, State } from "./state.ts";
 import {
   clearOperator,
   firstNonBlank,
@@ -130,17 +130,21 @@ const MAX_COUNT = 9999;
  */
 export function handleKey(
   state: State,
+  effects: ActionEffects,
   token: string,
   keymap: Keymap,
   styled: readonly string[] = [],
-): HandleResult {
-  if (state.mode === "search") return handleSearchKey(state, token, keymap);
-  if (state.charWaiting !== null) return takeCharArgument(state, token);
+): State {
+  if (state.mode === "search") {
+    return handleSearchKey(state, effects, token, keymap);
+  }
+  if (state.charWaiting !== null)
+    return takeCharArgument(state, effects, token);
   if (state.markWaiting !== null) {
-    return takeMarkKey(state, token, state.markWaiting);
+    return takeMarkKey(state, effects, token, state.markWaiting);
   }
   if (state.operator !== null) {
-    return handleOperatorKey(state, state.operator, token, keymap);
+    return handleOperatorKey(state, effects, state.operator, token, keymap);
   }
   if (state.visualObject !== null) {
     return selectObject(state, state.visualObject, token);
@@ -154,38 +158,37 @@ export function handleKey(
   }
   // In a selection `i` and `a` name a text object, as vim's visual mode does.
   if (visual && !held && isObjectPrefix(token)) {
-    return { state: { ...state, visualObject: token } };
+    return { ...state, visualObject: token };
   }
   // Digits in front of a key repeat it; `0` without a count is the line start.
   if (!held && isCountDigit(token, state.count)) {
-    return { state: { ...state, count: extendCount(state.count, token) } };
+    return { ...state, count: extendCount(state.count, token) };
   }
   const resolution = resolveKeys(keymap, state.pending, token, visual);
   if (resolution.action === undefined) {
-    return { state: { ...state, pending: resolution.pending } };
+    return { ...state, pending: resolution.pending };
   }
   // Esc drops keys held for a sequence or a count instead of closing the reader.
   if ((held || state.count !== null) && resolution.action === "cancel") {
-    return { state: { ...state, pending: [], count: null } };
+    return { ...state, pending: [], count: null };
   }
   return runAction(
     { ...state, pending: [], count: null },
     countedAction(resolution.action, state.count !== null),
+    effects,
     state.count ?? undefined,
     styled,
   );
 }
 
 /** `y`: hold the operator until its motion, object or second key arrives. */
-function startOperator(state: State, key: string): HandleResult {
+function startOperator(state: State, key: string): State {
   return {
-    state: {
-      ...state,
-      operator: { count: state.count ?? 1, key, object: null },
-      operatorKeys: [],
-      count: null,
-      pending: [],
-    },
+    ...state,
+    operator: { count: state.count ?? 1, key, object: null },
+    operatorKeys: [],
+    count: null,
+    pending: [],
   };
 }
 
@@ -195,11 +198,12 @@ function startOperator(state: State, key: string): HandleResult {
  */
 function handleOperatorKey(
   state: State,
+  effects: ActionEffects,
   operator: Operator,
   token: string,
   keymap: Keymap,
-): HandleResult {
-  if (token === "escape") return { state: clearOperator(state) };
+): State {
+  if (token === "escape") return clearOperator(state);
   if (operator.object !== null) {
     const object = textObject(
       state.lines,
@@ -208,16 +212,16 @@ function handleOperatorKey(
       token,
       operator.count * (state.count ?? 1),
     );
-    if (object === null) return { state: clearOperator(state) };
+    if (object === null) return clearOperator(state);
     return object.linewise
-      ? copyRows(state, object.start.row, object.end.row)
-      : copyRange(state, object.start, object.end);
+      ? copyRows(state, effects, object.start.row, object.end.row)
+      : copyRange(state, effects, object.start, object.end);
   }
   if (state.operatorKeys.length === 0 && isObjectPrefix(token)) {
-    return { state: { ...state, operator: { ...operator, object: token } } };
+    return { ...state, operator: { ...operator, object: token } };
   }
   if (isCountDigit(token, state.count)) {
-    return { state: { ...state, count: extendCount(state.count, token) } };
+    return { ...state, count: extendCount(state.count, token) };
   }
   const times = operator.count * (state.count ?? 1);
   // The operator's own key is still a prefix, so `yy` and `y.` resolve as the
@@ -226,7 +230,7 @@ function handleOperatorKey(
     state.operatorKeys.length > 0 ? state.operatorKeys : [operator.key];
   const resolution = resolveKeys(keymap, held, token, false);
   if (resolution.action === undefined) {
-    return { state: { ...state, operatorKeys: resolution.pending } };
+    return { ...state, operatorKeys: resolution.pending };
   }
   const action = countedAction(
     resolution.action,
@@ -235,22 +239,29 @@ function handleOperatorKey(
   const moved: State = { ...state, operatorKeys: [], count: null };
   const kind = CHAR_MOTIONS.get(action);
   if (kind !== undefined) {
-    return { state: { ...moved, charWaiting: { kind, count: times } } };
+    return { ...moved, charWaiting: { kind, count: times } };
   }
   if (action === "charNextRepeat" || action === "charPrevRepeat") {
-    return repeatOperatorCharSearch(moved, action, times);
+    return repeatOperatorCharSearch(moved, effects, action, times);
   }
   if (action === "yankLine") {
-    return copyRows(state, state.cursor.row, state.cursor.row + times - 1);
+    return copyRows(
+      state,
+      effects,
+      state.cursor.row,
+      state.cursor.row + times - 1,
+    );
   }
-  if (action === "yankCode") return runAction(clearOperator(state), "yankCode");
+  if (action === "yankCode") {
+    return runAction(clearOperator(state), "yankCode", effects);
+  }
   // The percent jump is absolute, so a repeated motion would not scale it.
   if (action === "percentJump") {
-    return copyRows(moved, state.cursor.row, percentRow(moved, times));
+    return copyRows(moved, effects, state.cursor.row, percentRow(moved, times));
   }
-  if (!MOTIONS.has(action)) return { state: clearOperator(moved) };
+  if (!MOTIONS.has(action)) return clearOperator(moved);
   const target = motionTarget(moved, action, times);
-  if (target === null) return nothingToYank(moved);
+  if (target === null) return nothingToYank(moved, effects);
   if (LINEWISE_MOTIONS.has(action)) {
     const [start, end] = linewiseRows(
       moved.lines,
@@ -258,10 +269,11 @@ function handleOperatorKey(
       state.cursor.row,
       target.pos.row,
     );
-    return copyRows(moved, start, end);
+    return copyRows(moved, effects, start, end);
   }
   return copyTo(
     moved,
+    effects,
     target.pos,
     !EXCLUSIVE_MOTIONS.has(action) || target.ranOut,
     FORWARD_MOTIONS.has(action),
@@ -272,13 +284,17 @@ function handleOperatorKey(
  * The character after `f`, `F`, `t` or `T`: run the motion, or drop it when the
  * key is not a character.
  */
-function takeCharArgument(state: State, token: string): HandleResult {
+function takeCharArgument(
+  state: State,
+  effects: ActionEffects,
+  token: string,
+): State {
   const waiting = state.charWaiting;
-  if (waiting === null) return { state };
+  if (waiting === null) return state;
   const operator = state.operator;
   const bare: State = clearOperator({ ...state, charWaiting: null });
   const char = typedChar(token);
-  if (char === null) return { state: bare };
+  if (char === null) return bare;
   const run = runCharSearch(
     bare,
     waiting.kind,
@@ -287,11 +303,11 @@ function takeCharArgument(state: State, token: string): HandleResult {
     state.cursor,
   );
   if (run.hit === null) {
-    return operator === null ? { state: run.state } : nothingToYank(run.state);
+    return operator === null ? run.state : nothingToYank(run.state, effects);
   }
-  if (operator === null) return { state: move(run.state, run.hit.pos) };
+  if (operator === null) return move(run.state, run.hit.pos);
   const forward = FORWARD_CHAR_MOTIONS.has(waiting.kind);
-  return copyTo(run.state, run.hit.pos, forward, forward);
+  return copyTo(run.state, effects, run.hit.pos, forward, forward);
 }
 
 /**
@@ -300,21 +316,20 @@ function takeCharArgument(state: State, token: string): HandleResult {
  */
 function takeMarkKey(
   state: State,
+  effects: ActionEffects,
   token: string,
   waiting: MarkWaiting,
-): HandleResult {
+): State {
   // Esc drops the pending key, as it drops a count or a held sequence.
   const bare: State = { ...state, markWaiting: null, count: null };
-  if (token === "escape") return { state: bare };
+  if (token === "escape") return bare;
   const mark = markChar(token);
-  if (mark === null) return { state: bare };
-  if (waiting === "set") return setMark(bare, mark);
+  if (mark === null) return bare;
+  if (waiting === "set") return setMark(bare, effects, mark);
   const found = bare.marks.get(mark);
   if (found === undefined) {
-    return {
-      state: bare,
-      effect: { type: "notice", text: `Mark not set: ${mark}` },
-    };
+    effects.notify(`Mark not set: ${mark}`);
+    return bare;
   }
   const at = markPos(bare, found);
   const line = firstNonBlank(bare, at.row);
@@ -322,24 +337,25 @@ function takeMarkKey(
   // alone, as vim's `:keepjumps`.
   switch (waiting) {
     case "exact":
-      return { state: jumped(bare, at) };
+      return jumped(bare, at);
     case "exactKeepJumps":
-      return { state: move(bare, at) };
+      return move(bare, at);
     case "line":
-      return { state: jumped(bare, line) };
+      return jumped(bare, line);
     case "lineKeepJumps":
-      return { state: move(bare, line) };
+      return move(bare, line);
   }
 }
 
 /** `y;` and `y,`: copy through the character the last search found. */
 function repeatOperatorCharSearch(
   state: State,
+  effects: ActionEffects,
   action: Action,
   count: number,
-): HandleResult {
+): State {
   const search = state.charSearch;
-  if (search === null) return { state: clearOperator(state) };
+  if (search === null) return clearOperator(state);
   const kind =
     action === "charNextRepeat"
       ? search.kind
@@ -354,8 +370,8 @@ function repeatOperatorCharSearch(
     search.kind,
   );
   return run.hit === null
-    ? nothingToYank(run.state)
-    : copyTo(run.state, run.hit.pos, forward, forward);
+    ? nothingToYank(run.state, effects)
+    : copyTo(run.state, effects, run.hit.pos, forward, forward);
 }
 
 /** Whether `token` is a digit of a count: `0` only extends one already typed. */
@@ -387,13 +403,9 @@ function countedAction(action: Action, counted: boolean): Action {
  * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
  * @param token - The key naming the object, or a digit of the count.
  */
-function selectObject(
-  state: State,
-  prefix: "i" | "a",
-  token: string,
-): HandleResult {
+function selectObject(state: State, prefix: "i" | "a", token: string): State {
   if (isCountDigit(token, state.count)) {
-    return { state: { ...state, count: extendCount(state.count, token) } };
+    return { ...state, count: extendCount(state.count, token) };
   }
   const object = textObject(
     state.lines,
@@ -404,14 +416,12 @@ function selectObject(
   );
   const picked: State = { ...state, visualObject: null, count: null };
   // A key that names no object leaves the selection as it was.
-  if (object === null) return { state: picked };
+  if (object === null) return picked;
   return {
-    state: {
-      ...picked,
-      mode: object.linewise ? "visual-line" : "visual",
-      anchor: object.start,
-      cursor: object.end,
-      following: false,
-    },
+    ...picked,
+    mode: object.linewise ? "visual-line" : "visual",
+    anchor: object.start,
+    cursor: object.end,
+    following: false,
   };
 }
