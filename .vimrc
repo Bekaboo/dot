@@ -716,20 +716,6 @@ if s:supportevents('TextYankPost', 'ModeChanged') && exists('*timer_start')
 endif
 " }}}
 
-" Moving up & down in visual line {{{2
-nnoremap <expr> j        v:count ? "j"      : "gj"
-xnoremap <expr> j        v:count ? "j"      : "gj"
-nnoremap <expr> k        v:count ? "k"      : "gk"
-xnoremap <expr> k        v:count ? "k"      : "gk"
-nnoremap <expr> <Down>   v:count ? "<Down>" : "g<Down>"
-xnoremap <expr> <Down>   v:count ? "<Down>" : "g<Down>"
-nnoremap <expr> <Up>     v:count ? "<Up>"   : "g<Up>"
-xnoremap <expr> <Up>     v:count ? "<Up>"   : "g<Up>"
-
-inoremap <Down> <C-o>g<Down>
-inoremap <Up>   <C-o>g<Up>
-" }}}2
-
 " Switching buffers {{{2
 nnoremap <silent> ]b :exec v:count1 . 'bn'<CR>
 nnoremap <silent> [b :exec v:count1 . 'bp'<CR>
