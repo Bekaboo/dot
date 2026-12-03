@@ -827,6 +827,7 @@ class PromptSession {
     }
     this.state = next;
     this.writeState(next);
+    this.editor.tui?.requestRender?.();
     if (!this.replaying) {
       this.recordChange(next.cursor);
       if (keys !== null) this.lastChange = keys;
