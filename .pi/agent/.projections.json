@@ -1,10 +1,10 @@
 {
   "extensions/*.ts": {
     "type": "source",
-    "alternate": "tests/{}.test.mjs"
+    "alternate": ["tests/{}.test.mjs", "tests/{dirname}.test.mjs"]
   },
   "tests/*.test.mjs": {
     "type": "test",
-    "alternate": "extensions/{}.ts"
+    "alternate": ["extensions/{}.ts", "extensions/{}/index.ts"]
   }
 }
