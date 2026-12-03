@@ -2067,9 +2067,9 @@ class SubagentRunner {
       this.deliver(running.id, outcome);
     };
 
-    this.stoppers.set(running.id, () => {
+    this.stoppers.set(running.id, async () => {
       stopped = true;
-      return stopProcess(proc);
+      await stopProcess(proc);
     });
     // A child that never calls its own finish tool, or that hangs on an
     // extension error, still has to report instead of living on. The deadline
