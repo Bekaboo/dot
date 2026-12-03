@@ -1,9 +1,10 @@
 /**
- * The reader's state: the buffer it reads, where it stands in it, and what one
- * key does to both.
+ * The reader's state: the buffer it reads, where it stands in it, the
+ * transitions on both, and the record it keeps across sessions.
  *
- * Every function takes a `State` and returns one, or a `HandleResult` when the
- * key also asks Pi to do something; nothing here touches Pi or draws.
+ * A transition takes a `State` and returns one, or a `HandleResult` when the key
+ * also asks Pi to do something. The session record is the only part that meets
+ * Pi: `createState` builds the first state, `readReaderRecord` reads a branch.
  */
 
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -732,7 +733,7 @@ export const scrollMargin = (
 ): number => Math.min(state.scrolloff, Math.floor((state.height - 1) / 2));
 
 /** Scroll the viewport just enough to keep `scrolloff` rows around the cursor. */
-export function scroll(state: State): State {
+function scroll(state: State): State {
   const keep = scrollMargin(state);
   let top = state.top;
   if (state.cursor.row - keep < top) top = state.cursor.row - keep;

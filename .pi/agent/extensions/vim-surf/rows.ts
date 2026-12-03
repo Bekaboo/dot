@@ -2,8 +2,9 @@
  * The rows of the frame: pi's chat rendered as text, the rows the viewport
  * shows with their marks, and those rows painted to ANSI.
  *
- * It knows pi's components and pi-tui's widths, owns no `State` and performs no
- * effects; the view hands it a `State` and takes back strings to draw.
+ * Reading and painting are pure; folding mutates pi's chat components, which is
+ * why it lives here beside the tree code. The view hands it a `State` and takes
+ * back strings to draw.
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
@@ -201,39 +202,7 @@ interface Region {
   columns: number;
 }
 
-/**
- * The rows on screen with their cursor, selection and match columns.
- *
- * @param state - Reader state.
- */
-export function visibleSlice(state: State): Slice {
-  const query = state.searchQuery ?? "";
-  const matcher =
-    state.searchHighlight && query !== "" ? compileSearch(query) : null;
-  const scope = state.searchScope;
-  const bounds = selectionBounds(state);
-  const rows: SliceRow[] = [];
-  const end = Math.min(state.lines.length, state.top + state.height);
-  for (let row = state.top; row < end; row++) {
-    const text = state.lines[row] ?? "";
-    const found =
-      matcher === null ? [] : findMatches(text, matcher, state.searchWholeWord);
-    const slice: SliceRow = {
-      row,
-      text,
-      matches:
-        scope === null
-          ? found
-          : found.filter((hit) => scopeHolds(scope, row, text, hit)),
-    };
-    if (row === state.cursor.row) slice.cursorCol = state.cursor.col;
-    if (bounds !== null && row >= bounds.start.row && row <= bounds.end.row) {
-      slice.selection = selectionOnRow(text, row, bounds);
-    }
-    rows.push(slice);
-  }
-  return { top: state.top, total: state.lines.length, pad: state.pad, rows };
-}
+// Stage 1: pi's chat rendered as plain rows.
 
 /** The text of a rendered line without escapes and without pi-tui's right padding. */
 export function plain(line: string): string {
@@ -564,9 +533,47 @@ export function readChat(
 }
 
 /** Whether the reader hid the thinking of `block`, falling back to Pi's setting. */
-export function thinkingHidden(block: object, fallback: boolean): boolean {
+function thinkingHidden(block: object, fallback: boolean): boolean {
   return thinkingFolds.get(block) ?? fallback;
 }
+
+// Stage 2: the rows the viewport shows, with cursor, selection and matches.
+
+/**
+ * The rows on screen with their cursor, selection and match columns.
+ *
+ * @param state - Reader state.
+ */
+export function visibleSlice(state: State): Slice {
+  const query = state.searchQuery ?? "";
+  const matcher =
+    state.searchHighlight && query !== "" ? compileSearch(query) : null;
+  const scope = state.searchScope;
+  const bounds = selectionBounds(state);
+  const rows: SliceRow[] = [];
+  const end = Math.min(state.lines.length, state.top + state.height);
+  for (let row = state.top; row < end; row++) {
+    const text = state.lines[row] ?? "";
+    const found =
+      matcher === null ? [] : findMatches(text, matcher, state.searchWholeWord);
+    const slice: SliceRow = {
+      row,
+      text,
+      matches:
+        scope === null
+          ? found
+          : found.filter((hit) => scopeHolds(scope, row, text, hit)),
+    };
+    if (row === state.cursor.row) slice.cursorCol = state.cursor.col;
+    if (bounds !== null && row >= bounds.start.row && row <= bounds.end.row) {
+      slice.selection = selectionOnRow(text, row, bounds);
+    }
+    rows.push(slice);
+  }
+  return { top: state.top, total: state.lines.length, pad: state.pad, rows };
+}
+
+// Folding: the one stage that mutates pi's components.
 
 /**
  * Open, close or toggle what one chat block can fold: a tool output's body, or
@@ -629,6 +636,8 @@ export function foldAllBlocks(
   return FOLD_ALL_STATES[kind][mode];
 }
 
+// Stage 3: marked rows to ANSI, and the search box drawn over them.
+
 /**
  * The reader's colours from Pi's theme. The search marks match Pi's own
  * transcript search: every match underlined on `searchMatchBg`, and the one the
@@ -646,7 +655,7 @@ export function themed(theme: Theme): PaintStyle {
   };
 }
 
-export function within(
+function within(
   range: Range | undefined,
   offset: number,
   units: number,
@@ -865,6 +874,8 @@ export function paintRows(
   while (rows.length < height) rows.push(" ".repeat(width));
   return rows;
 }
+
+// Regions: where pi drew the chat, and the margin the overlay covers.
 
 /** The whole terminal. */
 export function fullScreen(terminal: {

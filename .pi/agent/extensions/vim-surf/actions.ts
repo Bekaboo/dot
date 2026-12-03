@@ -158,7 +158,7 @@ function hasWordAfter(
 }
 
 /** The motions and jumps that a count simply repeats or scales. */
-export function counted(
+function counted(
   state: State,
   action: Action,
   count: number,
@@ -488,12 +488,12 @@ export function percentRow(state: Pick<State, "lines">, count: number): number {
 }
 
 /** Vim's `{count}%`: the first non-blank of the row `count` percent down. */
-export function percentJump(state: State, count: number): State {
+function percentJump(state: State, count: number): State {
   const row = percentRow(state, count);
   return jumped(state, firstNonBlank(state, row));
 }
 
-export function motion(
+function motion(
   state: State,
   action: Action,
 ): (Pos & { want?: number }) | null {

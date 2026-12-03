@@ -2,8 +2,9 @@
  * The buffer's text: positions, character classes, vim motions and text
  * objects, and the code blocks, files and URIs a row names.
  *
- * Everything here is a function of `lines` and a `Pos`; nothing knows the
- * reader, so motions and objects are tested against a plain string array.
+ * Everything works on rows as plain strings and knows no reader, so it is
+ * tested against arrays. `clamp` and `MAX_COL` are here because every layer
+ * needs them and this is the bottom one.
  */
 
 import { ESC, items } from "./cells.ts";
@@ -881,7 +882,7 @@ function fenceBody(
 }
 
 /** How many times `char` occurs in `text`. */
-export function count(text: string, char: string): number {
+function count(text: string, char: string): number {
   let total = 0;
   for (const current of text) if (current === char) total++;
   return total;
