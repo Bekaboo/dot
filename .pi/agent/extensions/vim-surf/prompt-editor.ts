@@ -76,6 +76,8 @@ export interface PromptOptions {
     level?: "info" | "warning" | "error",
   ) => void;
   readonly open?: (target: OpenTarget, tui: unknown) => Promise<void>;
+  /** The reader's paint, so a Visual selection uses the same colors. */
+  readonly style?: PaintStyle;
 }
 
 /** Where a caret sits in a prompt: the row, and the cell within that row. */
