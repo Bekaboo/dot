@@ -422,10 +422,12 @@ describe("vim-surf", () => {
       assert.deepEqual(findInLine("CATS", "cat", true), []);
     });
 
-    test("wordAt takes the word at or after the cursor on its row", () => {
+    test("wordAt takes the whole word the cursor sits in, or the next one", () => {
       const buffer = ["call (alpha) end"];
       assert.equal(wordAt(buffer, { row: 0, col: 0 }), "call");
+      assert.equal(wordAt(buffer, { row: 0, col: 2 }), "call");
       assert.equal(wordAt(buffer, { row: 0, col: 5 }), "alpha");
+      assert.equal(wordAt(buffer, { row: 0, col: 9 }), "alpha");
       assert.equal(wordAt(buffer, { row: 0, col: 17 }), null);
     });
 
@@ -2140,6 +2142,21 @@ describe("vim-surf", () => {
         row: 0,
         col: 0,
       });
+    });
+
+    test("searchWordForward from mid-word searches the whole word, not its tail", () => {
+      const start = createState(["grape grape"], {
+        height: 2,
+        follow: false,
+      });
+      const midWord = { ...start, cursor: { row: 0, col: 2 } };
+      const found = runAll(midWord, "searchWordForward");
+      assert.equal(found.searchQuery, "grape");
+      assert.deepEqual(visibleSlice(found).rows[0].matches, [
+        { start: 0, end: 5 },
+        { start: 6, end: 11 },
+      ]);
+      assert.deepEqual(found.cursor, { row: 0, col: 6 });
     });
 
     test("clearSearch paints no matches but keeps the pattern", () => {

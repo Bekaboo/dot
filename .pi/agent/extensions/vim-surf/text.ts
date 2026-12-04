@@ -761,7 +761,12 @@ export function bracketAhead(
   return null;
 }
 
-/** The word at or after the cursor on its line (letters, digits and underscore), or null. */
+/**
+ * The word on the cursor's line that `*` and `#` search for: the run of word
+ * characters (letters, digits and underscore) the cursor sits in, or the first
+ * such run after it when the cursor sits on a non-word character. Null when
+ * the line has no word at or after the cursor.
+ */
 export function wordAt(
   lines: readonly string[],
   cur: Pos,
@@ -772,6 +777,7 @@ export function wordAt(
   let start = lineOffset(line, cur);
   while (start < text.length && !isWordChar(text[start])) start++;
   if (start >= text.length) return null;
+  while (start > 0 && isWordChar(text[start - 1])) start--;
   let end = start;
   while (end < text.length && isWordChar(text[end])) end++;
   return text.slice(start, end);
