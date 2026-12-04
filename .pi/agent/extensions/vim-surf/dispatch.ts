@@ -132,11 +132,17 @@ const CHAR_MOTIONS: ReadonlyMap<Action, CharMotion> = new Map<
 /** Digits up to 9999, as vim counts are. */
 const MAX_COUNT = 9999;
 
-/** Actions that open an operator and wait for its motion or object. */
+/**
+ * Actions that open an operator and wait for its motion or object. The shifts
+ * are operators too: `>` and `<` take any motion or object and always cover
+ * whole rows, so their keymap entry is also their double-key form (`>>`).
+ */
 const OPERATOR_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "yank",
   "delete",
   "change",
+  "indentLine",
+  "outdentLine",
 ]);
 
 /** What runs the actions a keymap resolves; the prompt editor replaces the table. */

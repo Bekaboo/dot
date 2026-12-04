@@ -5803,6 +5803,59 @@ describe("vim-surf", () => {
       });
     });
 
+    test("the shifts are operators over motions and text objects", () => {
+      const at = open();
+      at.type("one\ntwo\n\nthree");
+      at.leave();
+      at.press("fileStart");
+      at.type("=>j");
+      assert.equal(at.text(), "  one\n  two\n\nthree");
+
+      at.press("fileStart");
+      at.type("<ip");
+      assert.equal(
+        at.text(),
+        "one\ntwo\n\nthree",
+        "`ip` covers the paragraph's own rows, not the blank line past it",
+      );
+
+      at.press("fileEnd");
+      at.type(">ap");
+      assert.equal(at.text(), "one\ntwo\n\n  three");
+
+      at.press("repeatChange");
+      assert.equal(
+        at.text(),
+        "one\ntwo\n\n    three",
+        "`.` repeats the motion the shift covered",
+      );
+    });
+
+    test("a count repeats the shift over that many rows", () => {
+      const at = open();
+      at.type("one\ntwo\nthree");
+      at.leave();
+      at.press("fileStart");
+      at.press("indentLine", 2);
+      assert.equal(at.text(), "  one\n  two\nthree");
+
+      at.press("fileStart");
+      at.press("outdentLine", 2);
+      assert.equal(at.text(), "one\ntwo\nthree");
+    });
+
+    test("a shift with no range reports nothing to shift", () => {
+      const at = open();
+      at.type("one");
+      at.leave();
+      at.type(">fz");
+      assert.equal(at.text(), "one");
+      assert.deepEqual(
+        at.calls.notified.map(([text]) => text),
+        ["Nothing to indent"],
+      );
+    });
+
     test("visual selections delete, change and put", async () => {
       const at = open();
       at.type("one two three");

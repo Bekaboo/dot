@@ -1188,7 +1188,7 @@ function promptRunner(hooks: PromptHooks): ActionRunner {
   };
 }
 
-/** The prompt's operator: yank, delete or change the range it found. */
+/** The prompt's operator: yank, delete, change, shift or reformat the range it found. */
 function promptOperator(
   state: State,
   effects: ActionEffects,
@@ -1196,7 +1196,7 @@ function promptOperator(
   range: OperatorRange | null,
 ): State {
   if (range === null) {
-    effects.notify(action === "yank" ? "Nothing to yank" : "Nothing to change");
+    effects.notify(nothingTo(action));
     return clearOperator(state);
   }
   if ("code" in range) {
@@ -1226,7 +1226,30 @@ function promptOperator(
   if (action === "reflow" || action === "reflowKeep") {
     return reflowRange(state, range);
   }
+  // A shift takes whole rows, whatever motion or object found the range.
+  if (action === "indentLine" || action === "outdentLine") {
+    return indentRange(
+      clearOperator(state),
+      range.start.row,
+      range.end.row,
+      action === "indentLine" ? 1 : -1,
+    );
+  }
   return clearOperator(state);
+}
+
+/** What an operator says when its motion found nothing to cover. */
+function nothingTo(action: Action): string {
+  switch (action) {
+    case "yank":
+      return "Nothing to yank";
+    case "indentLine":
+      return "Nothing to indent";
+    case "outdentLine":
+      return "Nothing to outdent";
+    default:
+      return "Nothing to change";
+  }
 }
 
 /**
@@ -1723,7 +1746,7 @@ function joinTwo(state: State, row: number): State {
   });
 }
 
-/** `>>` and `<<`: add or remove one indent step on each row. */
+/** `>>` and `<<`: add or remove one indent step on each row, as `>motion` does. */
 function indentRange(
   state: State,
   start: number,
@@ -1746,8 +1769,9 @@ function indentSelection(state: State, direction: 1 | -1): State {
   return indentRange(left, bounds.start.row, bounds.end.row, direction);
 }
 
+/** One row's shift: an empty row stays empty, as vim's does. */
 function indentLine(line: string, direction: 1 | -1): string {
-  if (direction > 0) return INDENT + line;
+  if (direction > 0) return line === "" ? line : INDENT + line;
   const removed = line.startsWith(INDENT)
     ? INDENT.length
     : line.startsWith(" ")

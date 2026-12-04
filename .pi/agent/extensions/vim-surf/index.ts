@@ -35,7 +35,9 @@
  *   - `i`/`a`/`I`/`A` insert, `o`/`O` open a line, `R` overtypes
  *   - `d`/`c` with motions and text objects, `dd`/`cc` whole lines
  *   - `v` after `d`/`c`/`y` forces a character-wise, inclusive motion
- *   - `x`/`X`, `s`/`S`, `r<char>`, `~`, `D`/`C`, `J`, `>>`/`<<`
+ *   - `x`/`X`, `s`/`S`, `r<char>`, `~`, `D`/`C`, `J`
+ *   - `>`/`<` and `>>`/`<<` shift rows; like `d`, `>` takes any motion or
+ *     text object and always covers whole rows: `>ip`, `<ap`, `>j`
  *   - `gu`/`gU` case operators, `gq`/`gw` reflow
  *   - `u`/`ctrl+r` undo and redo, `.` repeats the last change, `g;`/`g,` walk
  *     the change list
