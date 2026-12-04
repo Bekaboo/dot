@@ -336,7 +336,7 @@ export function leaveVisual(state: State): State {
     ...state,
     mode: "normal",
     anchor: null,
-    visualObject: null,
+    objectKeys: [],
   };
   if (mode === "normal" || mode === "search" || anchor === null) return left;
   return {

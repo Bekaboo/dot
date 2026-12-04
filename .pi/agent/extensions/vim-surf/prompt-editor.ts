@@ -918,7 +918,7 @@ class PromptSession {
       charWaiting: null,
       replaceWaiting: null,
       markWaiting: null,
-      visualObject: null,
+      objectKeys: [],
       height,
       top: 0,
       following: false,
@@ -1743,7 +1743,7 @@ function startPromptOperator(
 ): State {
   return {
     ...state,
-    operator: { count, key: "g", action, object: null, force: false },
+    operator: { count, key: "g", action, force: false },
     count: null,
     pending: [],
   };

@@ -29,8 +29,6 @@ export interface Operator {
   readonly key: string;
   /** The action the operator runs when its range arrives. */
   readonly action: Action;
-  /** `i` or `a` typed: the object prefix, waiting for the object's key. */
-  readonly object: "i" | "a" | null;
   /** `v` typed: force the motion characterwise and inclusive. */
   readonly force: boolean;
 }
@@ -172,8 +170,11 @@ export interface State {
   readonly anchor: Pos | null;
   /** The last selection left behind, which `gv` reselects; null before one. */
   readonly lastVisual: VisualSelection | null;
-  /** `i` or `a` typed in a selection, waiting for the object's key. */
-  readonly visualObject: "i" | "a" | null;
+  /**
+   * Keys of a text object's sequence, while an operator or a selection waits
+   * for the object they name; empty outside one.
+   */
+  readonly objectKeys: readonly string[];
   /**
    * The last yank, in the shape the clipboard takes: whole rows end with a
    * newline. `p` and `P` put it where there is no clipboard to read; null
@@ -299,7 +300,7 @@ export function createState(
     mode: "normal",
     anchor: null,
     lastVisual: null,
-    visualObject: null,
+    objectKeys: [],
     register: null,
     pending: [],
     operator: null,
@@ -392,7 +393,7 @@ export function isIdle(state: State): boolean {
     state.charWaiting === null &&
     state.replaceWaiting === null &&
     state.markWaiting === null &&
-    state.visualObject === null &&
+    state.objectKeys.length === 0 &&
     state.prompt === null
   );
 }
@@ -403,6 +404,7 @@ export function clearOperator(state: State): State {
     ...state,
     operator: null,
     operatorKeys: [],
+    objectKeys: [],
     charWaiting: null,
     replaceWaiting: null,
     count: null,

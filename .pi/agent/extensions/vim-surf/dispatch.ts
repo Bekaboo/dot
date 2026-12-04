@@ -15,7 +15,7 @@ import {
   SCREEN_EDGES,
   screenRow,
 } from "./actions.ts";
-import type { Action, Keymap } from "./config.ts";
+import type { Action, Keymap, ObjectSpec, Resolution } from "./config.ts";
 import { resolveKeys, typedChar } from "./config.ts";
 import { jumped } from "./jumplist.ts";
 import { markChar, markPos, setMark } from "./marks.ts";
@@ -42,7 +42,6 @@ import {
   bigClassAt,
   classAt,
   FORWARD_CHAR_MOTIONS,
-  isObjectPrefix,
   lineAt,
   OPPOSITE_CHAR_MOTION,
   searchStart,
@@ -203,20 +202,28 @@ export function handleKey(
       operate,
     );
   }
-  if (state.visualObject !== null) {
-    return selectObject(state, state.visualObject, token);
-  }
   const visual = state.mode !== "normal";
   const held = state.pending.length > 0;
+  // In a selection an object's keys name what it selects, as vim's visual mode
+  // does; a key that names none ends the keys held for one.
+  if (visual && !held) {
+    if (state.objectKeys.length > 0 && isCountDigit(token, state.count)) {
+      return { ...state, count: extendCount(state.count, token) };
+    }
+    const object = resolveObjectKeys(keymap, state.objectKeys, token);
+    if (object.action !== undefined) return selectObject(state, object.action);
+    if (object.pending.length > 0) {
+      return { ...state, objectKeys: object.pending };
+    }
+    if (state.objectKeys.length > 0) {
+      return { ...state, objectKeys: [], count: null };
+    }
+  }
   // An operator opens before the keymap sees it: `y` is also the start of
   // `yy`, so the keymap alone would only ever hold it.
   const opens = keymap.single.get(token);
   if (!(visual || held) && opens !== undefined && OPERATOR_ACTIONS.has(opens)) {
     return startOperator(state, token, opens);
-  }
-  // In a selection `i` and `a` name a text object, as vim's visual mode does.
-  if (visual && !held && isObjectPrefix(token)) {
-    return { ...state, visualObject: token };
   }
   // Digits in front of a key repeat it; `0` without a count is the line start.
   if (!held && isCountDigit(token, state.count)) {
@@ -247,7 +254,6 @@ function startOperator(state: State, key: string, action: Action): State {
       count: state.count ?? 1,
       key,
       action,
-      object: null,
       force: false,
     },
     operatorKeys: [],
@@ -269,25 +275,26 @@ function handleOperatorKey(
   operate: OperatorApplier,
 ): State {
   if (token === "escape") return clearOperator(state);
-  if (operator.object !== null) {
-    const object = objectAt(
-      state,
-      operator.object,
-      token,
-      operator.count * (state.count ?? 1),
-    );
-    if (object === null) return clearOperator(state);
-    return operate(clearOperator(state), effects, operator.action, {
-      start: object.start,
-      end: object.end,
-      linewise: object.linewise && !operator.force,
-    });
-  }
-  if (state.operatorKeys.length === 0 && isObjectPrefix(token)) {
-    return { ...state, operator: { ...operator, object: token } };
-  }
   if (isCountDigit(token, state.count)) {
     return { ...state, count: extendCount(state.count, token) };
+  }
+  // A text object's keys name the operator's range; a key that names none ends
+  // the keys held for one, as vim drops an operator it cannot complete.
+  if (state.operatorKeys.length === 0) {
+    const resolution = resolveObjectKeys(keymap, state.objectKeys, token);
+    if (resolution.action !== undefined) {
+      return operateObject(
+        state,
+        effects,
+        operator,
+        resolution.action,
+        operate,
+      );
+    }
+    if (resolution.pending.length > 0) {
+      return { ...state, objectKeys: resolution.pending };
+    }
+    if (state.objectKeys.length > 0) return clearOperator(state);
   }
   const times = operator.count * (state.count ?? 1);
   // The operator's own key is still a prefix, so `yy` resolves as the sequence
@@ -589,45 +596,68 @@ function countedAction(action: Action, counted: boolean): Action {
 }
 
 /**
- * The text object around the cursor: `.` names the chat block it is in, and
- * every other key one of the text's own objects.
+ * One key fed to the object table: the object whose sequence it completes, the
+ * keys of a longer sequence it starts, or neither.
  *
- * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
- * @param key - The character typed after the prefix.
- * @param count - How many objects, or for `.` how many blocks to step out.
+ * @param pending - The object's keys typed so far.
+ */
+function resolveObjectKeys(
+  keymap: Keymap,
+  pending: readonly string[],
+  token: string,
+): Resolution<ObjectSpec> {
+  return resolveKeys(keymap.objects, pending, token);
+}
+
+/**
+ * The text object around the cursor: the chat block the kind names is the
+ * dispatcher's own, every other kind the text's.
+ *
+ * @param count - How many objects, or for the chat block how many blocks to step out.
  */
 function objectAt(
   state: State,
-  prefix: "i" | "a",
-  key: string,
+  spec: ObjectSpec,
   count: number,
 ): TextObject | null {
-  if (key === ".") return blockObject(state, prefix === "a", count);
+  if (spec.kind === "block")
+    return blockObject(state, spec.side === "outer", count);
   return textObject(
     state.lines,
     state.breaks,
     state.cursor,
-    prefix,
-    key,
+    spec.side,
+    spec.kind,
     count,
   );
 }
 
+/** Run an operator on a text object that has just been named. */
+function operateObject(
+  state: State,
+  effects: ActionEffects,
+  operator: Operator,
+  spec: ObjectSpec,
+  operate: OperatorApplier,
+): State {
+  const object = objectAt(state, spec, operator.count * (state.count ?? 1));
+  if (object === null) return clearOperator(state);
+  return operate(clearOperator(state), effects, operator.action, {
+    start: object.start,
+    end: object.end,
+    linewise: object.linewise && !operator.force,
+  });
+}
+
 /**
- * The key after `i` or `a` in a selection: the object it names becomes the
- * selection, in the kind the object has -- a paragraph is linewise, the rest
- * charwise -- whatever the selection was before, as vim does.
- *
- * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
- * @param token - The key naming the object, or a digit of the count.
+ * A completed object in a selection becomes the selection, in the kind the
+ * object has -- a paragraph is linewise, the rest charwise -- whatever the
+ * selection was before, as vim does.
  */
-function selectObject(state: State, prefix: "i" | "a", token: string): State {
-  if (isCountDigit(token, state.count)) {
-    return { ...state, count: extendCount(state.count, token) };
-  }
-  const object = objectAt(state, prefix, token, state.count ?? 1);
-  const picked: State = { ...state, visualObject: null, count: null };
-  // A key that names no object leaves the selection as it was.
+function selectObject(state: State, spec: ObjectSpec): State {
+  const object = objectAt(state, spec, state.count ?? 1);
+  const picked: State = { ...state, objectKeys: [], count: null };
+  // An object that surrounds nothing leaves the selection as it was.
   if (object === null) return picked;
   return {
     ...picked,

@@ -28,6 +28,7 @@ import {
   compileEditorKeys,
   compileKeys,
   DEFAULT_KEYS,
+  DEFAULT_OBJECTS,
   DEFAULT_SCROLLOFF,
   DEFAULT_SHIFTWIDTH,
   ENTRY_KEYS,
@@ -168,9 +169,8 @@ const keymap = compileKeys();
 const tokensOf = (action) => parseKeySpec(DEFAULT_KEYS[action][0]);
 
 /**
- * The tokens of a text object, which cannot be named by an action: `i` or `a`
- * and the object's own key are read by the dispatcher itself, so nothing in
- * `vimSurf.keys` can remap them.
+ * The default tokens of a text object. `vimSurf.objects` names objects rather
+ * than actions, so `tokensOf` cannot read them.
  */
 const objectTokens = {
   innerBlock: ["i", "."],
@@ -737,6 +737,26 @@ describe("vim-surf", () => {
       assert.deepEqual(resolveKeys(keymap, ["g"], "Q"), { pending: [] });
     });
 
+    test("every object's default keys reach that object", () => {
+      for (const [name, def] of Object.entries(DEFAULT_OBJECTS)) {
+        for (const spec of def.keys) {
+          const tokens = parseKeySpec(spec);
+          let pending = [];
+          let reached;
+          for (const token of tokens) {
+            const resolution = resolveKeys(keymap.objects, pending, token);
+            pending = resolution.pending;
+            reached = resolution.action ?? reached;
+          }
+          assert.deepEqual(
+            reached,
+            { side: def.side, kind: def.kind },
+            `${name} on ${spec}`,
+          );
+        }
+      }
+    });
+
     test("settings replace only the actions they name", () => {
       const custom = compileKeys({ downOrNextPrompt: ["ctrl+n"] });
       assert.deepEqual(resolveKeys(custom, [], "ctrl+n"), {
@@ -918,6 +938,66 @@ describe("vim-surf", () => {
         action: "closeInsert",
         pending: [],
       });
+    });
+
+    test("vimSurf.objects replaces the keys of the objects it names, the rest kept", () => {
+      const config = readConfig({
+        vimSurf: {
+          objects: {
+            innerWord: "qw",
+            outerParen: [],
+            innerBlock: ["i.", "i<space>"],
+          },
+        },
+      });
+      const objects = config.keys.objects;
+      assert.deepEqual(resolveKeys(objects, [], "q"), { pending: ["q"] });
+      assert.deepEqual(resolveKeys(objects, ["q"], "w"), {
+        action: { side: "inner", kind: "word" },
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(objects, ["i"], "p"), {
+        action: { side: "inner", kind: "paragraph" },
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(objects, ["i"], "space"), {
+        action: { side: "inner", kind: "block" },
+        pending: [],
+      });
+      assert.deepEqual(
+        resolveKeys(objects, ["a"], "("),
+        { pending: [] },
+        "an empty list turns an object off",
+      );
+      assert.deepEqual(
+        resolveKeys(objects, ["a"], "w"),
+        { action: { side: "outer", kind: "word" }, pending: [] },
+        "the objects not named keep their default keys",
+      );
+      assert.deepEqual(config.promptKeys.objects, objects);
+    });
+
+    test("bad object settings fail loudly, naming the property", () => {
+      assert.throws(
+        () => readConfig({ vimSurf: { objects: { innerWords: "iw" } } }),
+        /vimSurf\.objects\.innerWords: not a text object/,
+      );
+      assert.throws(
+        () => readConfig({ vimSurf: { objects: [] } }),
+        /vimSurf\.objects must be an object/,
+      );
+      assert.throws(
+        () => compileKeys({}, { innerWord: "i2w" }),
+        /vimSurf\.objects\.innerWord: "i2w" holds a count digit/,
+      );
+      assert.throws(
+        () => compileKeys({}, { innerWord: "ip" }),
+        /vimSurf\.objects\.innerParagraph: "ip" is already bound to innerWord/,
+      );
+      assert.throws(
+        () => compileKeys({}, { innerWord: "nope+" }),
+        /vimSurf\.objects\.innerWord: .* is not a key/,
+      );
     });
 
     test("bad settings fail loudly, naming the property", () => {
@@ -1982,7 +2062,7 @@ describe("vim-surf", () => {
         "tui.editor.deleteWordBackward": "ctrl+backspace",
         "tui.editor.deleteCharBackward": "ctrl+x",
       });
-      const keys = compileKeys({}, remapped);
+      const keys = compileKeys({}, {}, remapped);
       const pressed = (state, ...list) => press(keys, state, ...list);
       const start = createState(["alpha beta"], { height: 2, follow: false });
       const typed = type(runAll(start, "searchForward"), "alpha beta");
@@ -3696,6 +3776,25 @@ describe("vim-surf", () => {
       assert.equal(
         copied(dotted, { row: 0, col: 5 }, "y", "a", "W"),
         "foo.bar ",
+      );
+    });
+
+    test("vimSurf.objects gives a text object its own keys", () => {
+      const lines = ["foo bar baz"];
+      const keys = compileKeys({}, { innerWord: ["qw", "qW"] });
+      const at = (...tokens) =>
+        tokens.reduce(
+          (current, token) => hit(current, token, keys),
+          reader(lines, { row: 0, col: 5 }),
+        );
+      assert.deepEqual(at("y", "q", "W").effect, {
+        type: "copy",
+        text: "bar",
+      });
+      assert.equal(
+        at("y", "i", "w").effect,
+        undefined,
+        "the entry replaces the default keys",
       );
     });
 
@@ -6033,7 +6132,7 @@ describe("vim-surf", () => {
           factory = next;
         },
       };
-      const keys = options.keys ?? compileEditorKeys({}, keybindings);
+      const keys = options.keys ?? compileEditorKeys({}, {}, keybindings);
       installPromptEntry(
         ui,
         "escape",
@@ -6121,6 +6220,17 @@ describe("vim-surf", () => {
       at.press("lineEnd");
       assert.deepEqual(at.cursor(), { line: 1, col: 9 });
       assert.equal(at.text(), "one two\nthree four", "moving never types");
+    });
+
+    test("text objects take the prompt's own keys too", () => {
+      const keys = compileEditorKeys({}, { innerWord: "qw" });
+      const at = open({ keys });
+      at.type("alpha beta");
+      at.leave();
+      at.press("fileStart");
+      for (const key of ["d", "q", "w"]) at.wrapped.handleInput(key);
+      assert.equal(at.text(), " beta");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
     });
 
     test("downOrNextPrompt and upOrPrevPrompt at the bar's edges bring Pi's prompt history", () => {
@@ -6965,7 +7075,7 @@ describe("vim-surf", () => {
     });
 
     test("a remapped reader key edits the prompt too", () => {
-      const keys = compileEditorKeys({ right: "K" }, keybindings);
+      const keys = compileEditorKeys({ right: "K" }, {}, keybindings);
       const at = open({ keys });
       at.type("alpha");
       at.leave();
@@ -7522,12 +7632,12 @@ describe("vim-surf", () => {
         linewise: false,
       };
       assert.deepEqual(
-        textObject(lines, [" "], { row: 0, col: 0 }, "a", "w", 3),
+        textObject(lines, [" "], { row: 0, col: 0 }, "outer", "word", 3),
         three,
         "the count carries on over a wrap",
       );
       assert.deepEqual(
-        textObject(lines, [], { row: 0, col: 0 }, "a", "w", 3),
+        textObject(lines, [], { row: 0, col: 0 }, "outer", "word", 3),
         three,
         "and over a line break",
       );

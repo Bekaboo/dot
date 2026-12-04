@@ -151,14 +151,37 @@ export interface TextObject {
   readonly linewise: boolean;
 }
 
+/**
+ * Whether an object keeps its delimiters: `inner` leaves them out, `outer`
+ * takes them in, as vim's `i` and `a` do.
+ */
+export type ObjectSide = "inner" | "outer";
+
+/** What a text object covers, as `vimSurf.objects` names its halves. */
+export type ObjectKind =
+  | "word"
+  | "bigWord"
+  | "paragraph"
+  | "sentence"
+  | "tag"
+  | "file"
+  | "paren"
+  | "square"
+  | "brace"
+  | "angle"
+  | "doubleQuote"
+  | "singleQuote"
+  | "backtick";
+
+/** The kinds a count repeats forward; tags and sentences count themselves. */
+type RepeatedKind = Exclude<ObjectKind, "tag" | "sentence">;
+
 const BRACKET_CLOSERS: Readonly<Record<string, string>> = {
   "(": ")",
   "[": "]",
   "{": "}",
   "<": ">",
 };
-
-const QUOTES: ReadonlySet<string> = new Set(['"', "'", "`"]);
 
 /**
  * The newline a text that covers whole rows ends with, as a linewise yank's
@@ -841,54 +864,29 @@ export const searchStart = (cursor: Pos, at: Pos, forward: boolean): Pos =>
     ? at
     : cursor;
 
-/** The bracket a text object names; `b`, `B` and the closing characters are aliases. */
-function objectBracket(key: string): string | undefined {
-  switch (key) {
-    case "(":
-    case ")":
-    case "b":
-      return "(";
-    case "[":
-    case "]":
-      return "[";
-    case "{":
-    case "}":
-    case "B":
-      return "{";
-    case "<":
-    case ">":
-      return "<";
-  }
-  return undefined;
-}
-
-/** Whether a token is the `i` or `a` that prefixes a text object. */
-export const isObjectPrefix = (token: string): token is "i" | "a" =>
-  token === "i" || token === "a";
-
 /**
- * The text `i` or `a` plus `key` selects around `cur`, repeated `count` times
- * forward as `2aw` does, except for tag blocks and sentences, whose counts vim
- * applies itself: tags step out to enclosing blocks, sentences walk whole
- * sentences and the blanks between them; null when the key names no object or
- * none surrounds the cursor.
+ * The text one object selects around `cur`, repeated `count` times forward as
+ * `2aw` does, except for tag blocks and sentences, whose counts vim applies
+ * itself: tags step out to enclosing blocks, sentences walk whole sentences and
+ * the blanks between them; null when none surrounds the cursor.
  *
- * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
- * @param key - The character typed after the prefix.
+ * @param side - `inner` for the object alone, `outer` to include its delimiters.
+ * @param kind - What the object covers.
  * @param breaks - What joins each row to the next.
  */
 export function textObject(
   lines: readonly string[],
   breaks: Breaks,
   cur: Pos,
-  prefix: "i" | "a",
-  key: string,
+  side: ObjectSide,
+  kind: ObjectKind,
   count = 1,
 ): TextObject | null {
-  const around = prefix === "a";
-  if (key === "t") return tagObject(lines, cur, around, count);
-  if (key === "s") return sentenceObject(lines, breaks, cur, around, count);
-  let object = objectAt(lines, breaks, cur, around, key);
+  const around = side === "outer";
+  if (kind === "tag") return tagObject(lines, cur, around, count);
+  if (kind === "sentence")
+    return sentenceObject(lines, breaks, cur, around, count);
+  let object = objectAt(lines, breaks, cur, side, kind);
   if (object === null) return null;
   for (let step = 1; step < Math.max(1, count); step++) {
     // The next object starts at the character after this one, which is the
@@ -897,7 +895,7 @@ export function textObject(
       ? { row: object.end.row + 1, col: 0 }
       : charAfter(lines, object.end);
     if (after === null || after.row >= lines.length) break;
-    const next = objectAt(lines, breaks, after, around, key);
+    const next = objectAt(lines, breaks, after, side, kind);
     if (next === null || next.linewise !== object.linewise) break;
     object = { start: object.start, end: next.end, linewise: object.linewise };
   }
@@ -909,17 +907,34 @@ function objectAt(
   lines: readonly string[],
   breaks: Breaks,
   cur: Pos,
-  around: boolean,
-  key: string,
+  side: ObjectSide,
+  kind: RepeatedKind,
 ): TextObject | null {
-  if (key === "w") return wordObject(lines, breaks, cur, false, around);
-  if (key === "W") return wordObject(lines, breaks, cur, true, around);
-  if (key === "p") return paragraphObject(lines, cur, around);
-  if (key === "f") return bufferObject(lines);
-  const open = objectBracket(key);
-  if (open !== undefined) return bracketObject(lines, cur, open, around);
-  if (QUOTES.has(key)) return quoteObject(lines, cur, key, around);
-  return null;
+  const around = side === "outer";
+  switch (kind) {
+    case "word":
+      return wordObject(lines, breaks, cur, false, around);
+    case "bigWord":
+      return wordObject(lines, breaks, cur, true, around);
+    case "paragraph":
+      return paragraphObject(lines, cur, around);
+    case "file":
+      return bufferObject(lines);
+    case "paren":
+      return bracketObject(lines, cur, "(", around);
+    case "square":
+      return bracketObject(lines, cur, "[", around);
+    case "brace":
+      return bracketObject(lines, cur, "{", around);
+    case "angle":
+      return bracketObject(lines, cur, "<", around);
+    case "doubleQuote":
+      return quoteObject(lines, cur, '"', around);
+    case "singleQuote":
+      return quoteObject(lines, cur, "'", around);
+    case "backtick":
+      return quoteObject(lines, cur, "`", around);
+  }
 }
 
 /** One tag block: where its open tag and its close tag start and end. */
