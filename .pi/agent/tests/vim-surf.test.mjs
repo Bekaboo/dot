@@ -3474,6 +3474,25 @@ describe("vim-surf", () => {
       );
     });
 
+    test("a text object can name the whole buffer", () => {
+      const lines = ["a b", "c d", "e f"];
+      const yank = tokensOf("yank");
+      assert.equal(
+        copied(lines, { row: 1, col: 2 }, ...yank, "i", "f"),
+        "a b\nc d\ne f\n",
+      );
+      assert.equal(
+        copied(lines, { row: 1, col: 2 }, ...yank, "a", "f"),
+        "a b\nc d\ne f\n",
+        "nothing lies outside the buffer, so both are its rows",
+      );
+      assert.equal(
+        copied(lines, { row: 2, col: 0 }, ...yank, "2", "i", "f"),
+        "a b\nc d\ne f\n",
+        "a count names no buffer past the only one",
+      );
+    });
+
     test("bracket and quote objects cover the text inside or around them", () => {
       const call = ["call(abc, def)"];
       assert.equal(copied(call, { row: 0, col: 5 }, "y", "i", "("), "abc, def");

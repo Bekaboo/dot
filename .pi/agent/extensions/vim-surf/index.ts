@@ -57,6 +57,7 @@
  *   - `yi"`/`ya"`, and the same with `'` and `` ` ``
  *   - `yit`/`yat`: the tag block around the cursor, its count stepping out to
  *     the enclosing ones
+ *   - `yif`/`yaf`: every row of the buffer, both spelling the same object
  *   - `Y` copies to the end of the line
  *   - `y.` copies the code block under the cursor, else the chat block it is
  *     in: a user message, a tool block, a thinking block or a response

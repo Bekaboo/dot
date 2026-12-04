@@ -906,6 +906,7 @@ function objectAt(
   if (key === "w") return wordObject(lines, breaks, cur, false, around);
   if (key === "W") return wordObject(lines, breaks, cur, true, around);
   if (key === "p") return paragraphObject(lines, cur, around);
+  if (key === "f") return bufferObject(lines);
   const open = objectBracket(key);
   if (open !== undefined) return bracketObject(lines, cur, open, around);
   if (QUOTES.has(key)) return quoteObject(lines, cur, key, around);
@@ -1098,6 +1099,20 @@ function paragraphObject(
   return {
     start: { row: start, col: 0 },
     end: { row: end, col: Math.max(0, (lines[end]?.length ?? 0) - 1) },
+    linewise: true,
+  };
+}
+
+/**
+ * The whole buffer, which `af` and `if` name alike: nothing lies outside the
+ * buffer to leave out of the inside, so the two select the same rows.
+ */
+function bufferObject(lines: readonly string[]): TextObject | null {
+  if (lines.length === 0) return null;
+  const last = lines.length - 1;
+  return {
+    start: { row: 0, col: 0 },
+    end: { row: last, col: Math.max(0, (lines[last]?.length ?? 0) - 1) },
     linewise: true,
   };
 }
