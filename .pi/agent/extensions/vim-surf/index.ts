@@ -65,9 +65,11 @@
  *   - `yit`/`yat`: the tag block around the cursor, its count stepping out to
  *     the enclosing ones
  *   - `yif`/`yaf`: every row of the buffer, both spelling the same object
+ *   - `yi.`/`ya.`: the chat block around the cursor -- an assistant message's
+ *     thinking or its response, one user message, one tool block -- with `a.`
+ *     keeping the blank rows that separate it from the next block; a count
+ *     steps out to the whole message
  *   - `Y` copies to the end of the line
- *   - `y.` copies the code block under the cursor, else the chat block it is
- *     in: a user message, a tool block, a thinking block or a response
  *   - `p` puts the system clipboard in the prompt after the cursor, and `P`
  *     before it, so anything copied elsewhere pastes too; with no clipboard to
  *     read, the last yank

@@ -74,7 +74,7 @@ export interface ChatTranscript {
   /**
    * The visible part of its message each row came from, when the message stacks
    * several: an assistant message draws its thinking apart from its answer, so
-   * `y.` copies one of them rather than both.
+   * `i.` copies one of them rather than both.
    */
   part: unknown[];
   /** Session entry id the row's message came from, per row; null when unnamed. */
@@ -322,8 +322,8 @@ function sameRows(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * The visible part of a message each rendered row came from, so `y.` can copy
- * one of them. An assistant message stacks its thinking and its answer as
+ * The visible part of a message each rendered row came from, so `i.` can
+ * select one of them. An assistant message stacks its thinking and its answer as
  * separate children; every other block is one part of its own, so this is empty.
  *
  * @param rows - Rows the message itself rendered, which the parts must add up to.
@@ -343,7 +343,7 @@ function readParts(child: object, width: number, rows: number): unknown[] {
   }
   if (parts.length !== rows) return [];
   // A blank spacer belongs with the part before it, or with the first part
-  // after it when it opens the message, so `y.` on a blank row copies a block.
+  // after it when it opens the message, so `i.` on a blank row finds a block.
   let before: unknown = null;
   for (let at = 0; at < parts.length; at++) {
     if (parts[at] === null) parts[at] = before;
@@ -579,6 +579,7 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
   let message = -1;
   let anchor: string | null = null;
   let activeBlock: unknown;
+  let activePart: unknown;
   let at = 0;
   for (const leaf of leaves) {
     const { owner, block: cached } = leaf;
@@ -588,6 +589,7 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
       user[message] = isUserMessage(owner);
       anchor = messageEntry(owner) ?? anchor;
       if (foldKind(owner) !== null) activeBlock = owner;
+      activePart = message;
     }
     const count = cached.lines.length;
     for (let index = 0; index < count; index++) {
@@ -596,7 +598,10 @@ function assembleTranscript(leaves: readonly LeafEntry[]): ChatTranscript {
       breaks[at] = cached.breaks[index] ?? HARD_BREAK;
       meta[at] = message;
       block[at] = activeBlock;
-      part[at] = cached.parts[index] ?? message;
+      // A blank leaf keeps the part before it, so a separator row still names
+      // the block it closes rather than the message's own index.
+      activePart = cached.parts[index] ?? activePart;
+      part[at] = activePart;
       anchors[at] = anchor;
       at++;
     }

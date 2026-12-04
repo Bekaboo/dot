@@ -1203,7 +1203,6 @@ function keepRange(
   effects: ActionEffects,
   range: OperatorRange,
 ): State {
-  if ("code" in range) return state;
   const text = range.linewise
     ? linewiseRegister(state, range.start.row, range.end.row)
     : rangeText(state.lines, state.breaks, range.start, range.end);
@@ -1249,11 +1248,6 @@ function applyOperator(
   range: OperatorRange,
   shiftwidth: number,
 ): State {
-  if ("code" in range) {
-    return action === "yank"
-      ? runAction(state, "yankCode", effects)
-      : clearOperator(state);
-  }
   if (action === "yank") {
     return range.linewise
       ? copyRows(state, effects, range.start.row, range.end.row)
@@ -1711,7 +1705,6 @@ function transformRange(
   range: OperatorRange,
   lower: boolean,
 ): State {
-  if ("code" in range) return clearOperator(state);
   const bounds: Bounds = range.linewise
     ? {
         start: { row: range.start.row, col: 0 },
@@ -1890,7 +1883,6 @@ function reflowSelection(state: State, effects: ActionEffects): State {
 
 /** Reflow the rows an operator range touches. */
 function reflowRange(state: State, range: OperatorRange): State {
-  if ("code" in range) return clearOperator(state);
   const low = Math.min(range.start.row, range.end.row);
   const high = Math.max(range.start.row, range.end.row);
   return reflowRows(clearOperator(state), low, high, undefined);

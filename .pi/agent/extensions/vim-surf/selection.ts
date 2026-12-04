@@ -20,7 +20,6 @@ import {
 import {
   type Bounds,
   clamp,
-  codeBlockAt,
   comparePos,
   FINAL_NEWLINE,
   HARD_BREAK,
@@ -31,6 +30,7 @@ import {
   prevPos,
   type Range,
   selectionOnRow,
+  type TextObject,
 } from "./text.ts";
 
 export const SELECT_MODES: Record<
@@ -200,48 +200,92 @@ export function copyRows(
   );
 }
 
-/** An operator that found nothing says so instead of copying an empty string. */
-export function nothingToYank(state: State, effects: ActionEffects): State {
-  effects.notify("Nothing to yank");
-  return clearOperator(state);
-}
-
 /**
- * What `y.` copies: the fenced code block under the cursor, else the chat block
- * it is in -- one user message, tool block, thinking block or response.
+ * The chat block around the cursor: `i.` takes the rows of the block, blank
+ * rows at either end left out, and `a.` the blank rows that separate it from
+ * the next block, or the ones before it when none follows, as `ap` does.
  *
- * @returns The block's text, or null when the block holds nothing at all.
+ * A block is the part of a message a row drew -- an assistant message's
+ * thinking or its answer. A count of 2 steps out to the whole message: a user
+ * message, a tool block or an assistant message. The chat names both, so a
+ * cursor on the blank row between two blocks takes the block before it.
+ * Without that metadata the block is the run of rows around the cursor, as `ip`
+ * takes a paragraph.
+ *
+ * @param around - Whether the blank rows around the block are part of it.
+ * @param count - How many blocks to step out, as `2it` steps out to the
+ *   enclosing tag.
+ * @returns The block's rows, or null when the cursor is on none.
  */
-export function blockText(state: State): string | null {
-  const code = codeBlockAt(state.lines, state.cursor.row, state.breaks);
-  if (code !== null) return code;
-  const range = blockRange(state);
-  return range === null ? null : rowsText(state, range.start, range.end);
-}
-
-/**
- * Rows of the chat block the cursor is in, blank rows at either end left out.
- * Rows of one message are a block; an assistant message splits its thinking
- * from its answer, which `lineParts` marks. Without chat metadata the block is
- * the run of rows around the cursor, as `yip` takes a paragraph.
- */
-function blockRange(state: State): Range | null {
-  const { lines, cursor, lineMeta, lineParts } = state;
-  const keyed = lineParts.length > 0 || lineMeta.length > 0;
-  const key = (row: number): unknown => lineParts[row] ?? lineMeta[row];
-  let start = cursor.row;
-  let end = cursor.row;
-  if (keyed) {
-    const own = key(cursor.row);
-    while (start > 0 && key(start - 1) === own) start--;
-    while (end + 1 < lines.length && key(end + 1) === own) end++;
-  } else if (!isBlankRow(lines, cursor.row)) {
-    while (start > 0 && !isBlankRow(lines, start - 1)) start--;
-    while (end + 1 < lines.length && !isBlankRow(lines, end + 1)) end++;
-  }
+export function blockObject(
+  state: State,
+  around: boolean,
+  count = 1,
+): TextObject | null {
+  const span = blockSpan(state, Math.max(1, count) - 1);
+  if (span === null) return null;
+  const { lines } = state;
+  let start = span.start;
+  let end = span.end;
   while (start <= end && isBlankRow(lines, start)) start++;
   while (end >= start && isBlankRow(lines, end)) end--;
-  return start <= end ? { start, end } : null;
+  if (start > end) return null;
+  if (around) {
+    let after = end + 1;
+    while (after < lines.length && isBlankRow(lines, after)) after++;
+    if (after > end + 1) {
+      end = after - 1;
+    } else {
+      let before = start - 1;
+      while (before >= 0 && isBlankRow(lines, before)) before--;
+      start = before + 1;
+    }
+  }
+  return {
+    start: { row: start, col: 0 },
+    end: { row: end, col: Math.max(0, (lines[end]?.length ?? 0) - 1) },
+    linewise: true,
+  };
+}
+
+/**
+ * The rows around the cursor that share one block key at nesting `level`, the
+ * rows of the block left untrimmed; `level` 0 is a part of a message and 1 the
+ * whole message, so a count steps from one to the other.
+ */
+function blockSpan(state: State, level: number): Range | null {
+  const keys = blockKeys(state, level);
+  const { lines, cursor } = state;
+  if (keys === null) {
+    if (level > 0 || isBlankRow(lines, cursor.row)) return null;
+    let start = cursor.row;
+    let end = cursor.row;
+    while (start > 0 && !isBlankRow(lines, start - 1)) start--;
+    while (end + 1 < lines.length && !isBlankRow(lines, end + 1)) end++;
+    return { start, end };
+  }
+  const own = keys[cursor.row];
+  let start = cursor.row;
+  let end = cursor.row;
+  while (start > 0 && keys[start - 1] === own) start--;
+  while (end + 1 < lines.length && keys[end + 1] === own) end++;
+  return { start, end };
+}
+
+/**
+ * The row keys of the block at nesting `level`: 0 the part of a message, 1 the
+ * whole message, and null past the outermost block or without chat metadata.
+ */
+function blockKeys(state: State, level: number): readonly unknown[] | null {
+  switch (level) {
+    case 0:
+      if (state.lineParts.length > 0) return state.lineParts;
+      return state.lineMeta.length > 0 ? state.lineMeta : null;
+    case 1:
+      return state.lineMeta.length > 0 ? state.lineMeta : null;
+    default:
+      return null;
+  }
 }
 
 /** Start a visual mode, or leave it when it is already on; the anchor stays put when switching between them. */

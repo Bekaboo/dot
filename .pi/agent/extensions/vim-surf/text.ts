@@ -1,6 +1,6 @@
 /**
  * The buffer's text: positions, character classes, vim motions and text
- * objects, and the code blocks, files and URIs a row names.
+ * objects, and the files and URIs a row names.
  *
  * Everything works on rows as plain strings and knows no reader, so it is
  * tested against arrays. `clamp` and `MAX_COL` are here because every layer
@@ -145,7 +145,7 @@ export interface CharHit {
 }
 
 /** A text object's characters, end included, and whether it takes whole rows. */
-interface TextObject {
+export interface TextObject {
   readonly start: Pos;
   readonly end: Pos;
   readonly linewise: boolean;
@@ -159,8 +159,6 @@ const BRACKET_CLOSERS: Readonly<Record<string, string>> = {
 };
 
 const QUOTES: ReadonlySet<string> = new Set(['"', "'", "`"]);
-
-const FENCE = /^\s*(```|~~~)/;
 
 /**
  * The newline a text that covers whole rows ends with, as a linewise yank's
@@ -1333,58 +1331,6 @@ function isEscaped(line: string, col: number): boolean {
   let slashes = 0;
   for (let at = col - 1; at >= 0 && line[at] === "\\"; at--) slashes++;
   return slashes % 2 === 1;
-}
-
-/**
- * The fenced code block that contains `row`, without its fences or the fence's
- * indentation; null when the row is outside one. Fences come from the text
- * itself, so a block Pi's Markdown renderer already drew (indented, fences
- * dropped) is not found.
- */
-export function codeBlockAt(
-  lines: readonly string[],
-  row: number,
-  breaks: Breaks = [],
-): string | null {
-  let open = -1;
-  let marker = "";
-  let indent = "";
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index] ?? "";
-    const match = FENCE.exec(line);
-    if (match === null) continue;
-    if (open < 0) {
-      open = index;
-      marker = match[1];
-      indent = /^\s*/.exec(line)?.[0] ?? "";
-      continue;
-    }
-    if (match[1] !== marker) continue;
-    if (row >= open && row <= index)
-      return fenceBody(lines, breaks, open, index, indent);
-    open = -1;
-  }
-  // An unterminated block runs to the end of the buffer.
-  return open >= 0 && row >= open
-    ? fenceBody(lines, breaks, open, lines.length, indent)
-    : null;
-}
-
-/** The rows between two fences without the fence's own indentation, so pasted code keeps its columns. */
-function fenceBody(
-  lines: readonly string[],
-  breaks: Breaks,
-  open: number,
-  close: number,
-  indent: string,
-): string {
-  let text = "";
-  for (let row = open + 1; row < close; row++) {
-    if (row > open + 1) text += breaks[row - 1] ?? HARD_BREAK;
-    const line = lines[row] ?? "";
-    text += line.startsWith(indent) ? line.slice(indent.length) : line;
-  }
-  return text;
 }
 
 /** How many times `char` occurs in `text`. */

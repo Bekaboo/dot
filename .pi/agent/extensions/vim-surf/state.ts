@@ -25,7 +25,7 @@ export type Mode =
 export interface Operator {
   /** Digits typed before the operator. */
   readonly count: number;
-  /** The key that started it, so `yy` and `y.` can still be found as sequences. */
+  /** The key that started it, so `yy` can still be found as a sequence. */
   readonly key: string;
   /** The action the operator runs when its range arrives. */
   readonly action: Action;
@@ -122,14 +122,11 @@ export type ActionRunner = (
 ) => State;
 
 /** The text an operator covers: characters end included, or whole rows. */
-export type OperatorRange =
-  | {
-      readonly linewise: boolean;
-      readonly start: Pos;
-      readonly end: Pos;
-    }
-  /** `y.` and the prompt's paragraph block, which the applier resolves itself. */
-  | { readonly code: true };
+export type OperatorRange = {
+  readonly linewise: boolean;
+  readonly start: Pos;
+  readonly end: Pos;
+};
 
 /** Apply an operator to the range it found; null when the motion found nothing. */
 export type OperatorApplier = (
@@ -157,7 +154,7 @@ export interface State {
    * another branch, where row numbers have moved.
    */
   readonly lineAnchors: readonly (string | null)[];
-  /** The visible part of its message each row came from; `y.` copies one as a block. */
+  /** The visible part of its message each row came from; `i.` copies one as a block. */
   readonly lineParts: readonly unknown[];
   readonly cursor: Pos;
   /** Column a vertical motion aims for; null means the cursor column. */
@@ -235,7 +232,7 @@ interface CreateOptions {
   userMessages?: readonly boolean[];
   /** Session entry id per row, which marks anchor to; empty without the chat. */
   lineAnchors?: readonly (string | null)[];
-  /** The visible part of its message each row came from, for `y.`. */
+  /** The visible part of its message each row came from, for `i.`/`a.`. */
   lineParts?: readonly unknown[];
   height?: number;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */

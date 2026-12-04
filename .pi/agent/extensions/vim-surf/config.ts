@@ -111,7 +111,6 @@ export const DEFAULT_KEYS = {
   yankToEnd: ["Y"],
   swapEnds: ["o"],
   swapSides: ["O"],
-  yankCode: ["y."],
   putAfter: ["p"],
   putBefore: ["P"],
   openUri: ["gx"],

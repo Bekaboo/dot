@@ -22,9 +22,7 @@ import {
   searchWord,
 } from "./search.ts";
 import {
-  blockText,
   leaveVisual,
-  nothingToYank,
   reselect,
   rowsText,
   SELECT_MODES,
@@ -345,13 +343,6 @@ export function runAction(
       return swapEnds(state);
     case "swapSides":
       return swapEnds(state, true);
-    case "yankCode": {
-      const text = blockText(state);
-      // `y.` copies a whole chat block or code block, which puts as rows.
-      return text === null
-        ? nothingToYank(state, effects)
-        : yanked(state, effects, text, true);
-    }
     case "openUri": {
       const selection = selectedContent(state);
       const uri =

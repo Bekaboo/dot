@@ -70,6 +70,7 @@ import {
   searchCount,
   searchPositions,
 } from "../extensions/vim-surf/search.ts";
+import { blockObject } from "../extensions/vim-surf/selection.ts";
 import {
   createState,
   scrollBy,
@@ -77,7 +78,6 @@ import {
   setLines,
 } from "../extensions/vim-surf/state.ts";
 import {
-  codeBlockAt,
   fileAt,
   linkAt,
   matchingBracket,
@@ -173,6 +173,8 @@ const tokensOf = (action) => parseKeySpec(DEFAULT_KEYS[action][0]);
  * `vimSurf.keys` can remap them.
  */
 const objectTokens = {
+  innerBlock: ["i", "."],
+  aroundBlock: ["a", "."],
   innerSentence: ["i", "s"],
   aroundSentence: ["a", "s"],
 };
@@ -401,25 +403,7 @@ describe("vim-surf", () => {
     });
   });
 
-  describe("blocks and references", () => {
-    test("a fenced block is found from any of its rows, without the fences", () => {
-      const buffer = ["text", "```ts", "const a = 1;", "```", "after"];
-      assert.equal(codeBlockAt(buffer, 2), "const a = 1;");
-      assert.equal(
-        codeBlockAt(buffer, 1),
-        "const a = 1;",
-        "the fence row counts as inside",
-      );
-      assert.equal(codeBlockAt(buffer, 0), null);
-      assert.equal(codeBlockAt(["```", "open ended"], 1), "open ended");
-      assert.equal(codeBlockAt(["~~~", "x", "~~~"], 1), "x");
-      assert.equal(
-        codeBlockAt(["  ```sh", "  make test", "  ```"], 1),
-        "make test",
-        "the fence's own indentation is dropped",
-      );
-    });
-
+  describe("references", () => {
     test("findInLine takes every occurrence, or only whole words", () => {
       assert.deepEqual(findInLine("cat concatenate cat", "cat"), [
         { start: 0, end: 3 },
@@ -639,7 +623,7 @@ describe("vim-surf", () => {
       assert.deepEqual(parseKeySpec("escape"), ["escape"]);
       assert.deepEqual(parseKeySpec("gg"), ["g", "g"]);
       assert.deepEqual(parseKeySpec("]]"), ["]", "]"]);
-      assert.deepEqual(parseKeySpec("y."), ["y", "."]);
+      assert.deepEqual(parseKeySpec("g."), ["g", "."]);
       assert.equal(parseKeySpec("ctrl+ctrl+d"), undefined);
     });
 
@@ -1010,6 +994,13 @@ describe("vim-surf", () => {
      */
     const press = (keys, state, ...list) =>
       list.reduce((current, token) => hit(current, token, keys).state, state);
+
+    /** Press keys in order and report the last state with its own effects. */
+    const pressAll = (keys, state, ...list) => {
+      let result = withViews(state, []);
+      for (const token of list) result = hit(result.state, token, keys);
+      return result;
+    };
 
     /** A buffer of `count` numbered rows. */
     const numbered = (count) =>
@@ -1395,11 +1386,19 @@ describe("vim-surf", () => {
       });
     });
 
-    test("yankCode and a linewise motion copy their rows with the newline a put reads them by", () => {
-      assert.deepEqual(act(open(), "yankCode").effect, {
-        type: "copy",
-        text: "question two\ntail\n",
-      });
+    test("a linewise text object and a linewise motion copy their rows with the newline a put reads them by", () => {
+      assert.deepEqual(
+        pressAll(
+          keymap,
+          open(),
+          ...tokensOf("yank"),
+          ...objectTokens.innerBlock,
+        ).effect,
+        {
+          type: "copy",
+          text: "question two\ntail\n",
+        },
+      );
       const { yank, down } = DEFAULT_KEYS;
       const operator = hit(runAll(open(), "fileStart"), yank[0], keymap);
       assert.deepEqual(hit(operator.state, down[0], keymap).effect, {
@@ -2799,43 +2798,84 @@ describe("vim-surf", () => {
       );
     });
 
-    test("yankCode copies the fenced code under the cursor, else the chat block it is in", () => {
-      const buffer = ["```js", "let a = 1;", "```", "text"];
+    test("the block object takes the chat block under the cursor, its around form the blank rows that follow it", () => {
+      const buffer = ["first", "", "second", ""];
       const state = createState(buffer, {
         height: 4,
         follow: false,
-        lineMeta: [0, 0, 0, 1],
+        lineMeta: [0, 0, 1, 1],
         userMessages: [true, false],
       });
-      assert.deepEqual(act(act(state, "down"), "yankCode").effect, {
-        type: "copy",
-        text: "let a = 1;\n",
+      const object = (row, around, count = 1) =>
+        blockObject({ ...state, cursor: { row, col: 0 } }, around, count);
+      assert.deepEqual(object(0, false), {
+        start: { row: 0, col: 0 },
+        end: { row: 0, col: 4 },
+        linewise: true,
       });
       assert.deepEqual(
-        act(act(act(act(state, "down"), "down"), "down"), "yankCode").effect,
-        { type: "copy", text: "text\n" },
+        object(0, true),
+        { start: { row: 0, col: 0 }, end: { row: 1, col: 0 }, linewise: true },
+        "the around form keeps the blank row that separates the block from the next one",
+      );
+      assert.deepEqual(
+        object(1, false),
+        { start: { row: 0, col: 0 }, end: { row: 0, col: 4 }, linewise: true },
+        "a separator row takes the block before it",
       );
     });
 
-    test("yankCode leaves the blank rows around a block out", () => {
-      const state = createState(["", "answer", ""], {
+    test("the around block takes the blank rows before a block that ends the buffer", () => {
+      const state = createState(["", "last"], {
+        height: 2,
+        follow: false,
+        lineMeta: [0, 1],
+        userMessages: [true, false],
+      });
+      assert.deepEqual(
+        blockObject({ ...state, cursor: { row: 1, col: 0 } }, true),
+        {
+          start: { row: 0, col: 0 },
+          end: { row: 1, col: 3 },
+          linewise: true,
+        },
+      );
+    });
+
+    test("a block count steps out from a thinking block to its whole message", () => {
+      const thinking = { name: "thinking" };
+      const answer = { name: "answer" };
+      const state = createState(["thinking one", "thinking two", "answer"], {
         height: 3,
         follow: false,
         lineMeta: [0, 0, 0],
-        userMessages: [false],
+        lineParts: [thinking, thinking, answer],
       });
-      assert.deepEqual(act(act(state, "down"), "yankCode").effect, {
-        type: "copy",
-        text: "answer\n",
+      const object = (count) =>
+        blockObject({ ...state, cursor: { row: 0 } }, false, count);
+      assert.deepEqual(object(1), {
+        start: { row: 0, col: 0 },
+        end: { row: 1, col: 11 },
+        linewise: true,
       });
+      assert.deepEqual(object(2), {
+        start: { row: 0, col: 0 },
+        end: { row: 2, col: 5 },
+        linewise: true,
+      });
+      assert.equal(object(3), null, "the message is the outermost block");
     });
 
-    test("yankCode says there is nothing to yank on a block of blank rows", () => {
+    test("the block object drops the operator on a block that holds nothing", () => {
       const state = createState([""], { height: 1, follow: false });
-      assert.deepEqual(act(state, "yankCode").effect, {
-        type: "notice",
-        text: "Nothing to yank",
-      });
+      const result = pressAll(
+        keymap,
+        state,
+        ...tokensOf("yank"),
+        ...objectTokens.innerBlock,
+      );
+      assert.equal(result.effect, undefined);
+      assert.equal(result.state.operator, null);
     });
 
     test("openUri opens the URI or file path under the cursor, and says when there is none", () => {
@@ -3927,9 +3967,17 @@ describe("vim-surf", () => {
       });
     });
 
-    test("yankLine and yankCode still take the row and the code block", () => {
+    test("yankLine and the block object still take whole rows", () => {
       const code = ["```js", "let a = 1;", "```"];
-      assert.equal(copied(code, { row: 1, col: 0 }, "y", "."), "let a = 1;\n");
+      assert.equal(
+        copied(
+          code,
+          { row: 1, col: 0 },
+          ...tokensOf("yank"),
+          ...objectTokens.innerBlock,
+        ),
+        "```js\nlet a = 1;\n```\n",
+      );
       assert.equal(
         copied(["alpha beta"], { row: 0, col: 4 }, "y", "y"),
         "alpha beta\n",
@@ -5050,7 +5098,7 @@ describe("vim-surf", () => {
       assert.deepEqual(copied, ["alp"]);
     });
 
-    test("yankCode copies one thinking block or one response of an assistant message", async () => {
+    test("the block object copies one thinking block or one response of an assistant message", async () => {
       const spacer = { render: () => [""] };
       const assistant = {
         setHideThinkingBlock() {},
@@ -5071,11 +5119,14 @@ describe("vim-surf", () => {
       const { view } = mount([assistant], {
         copy: async (text) => copied.push(text),
       });
-      view.perform("yankCode");
-      view.perform("up");
-      view.perform("up");
-      view.perform("up");
-      view.perform("yankCode");
+      const copyBlock = () => {
+        for (const token of [...tokensOf("yank"), ...objectTokens.innerBlock]) {
+          view.handleInput(token);
+        }
+      };
+      copyBlock();
+      view.perform("up", 2);
+      copyBlock();
       await tick();
       assert.deepEqual(copied, ["the answer\nand more\n", "weighing it\n"]);
     });
@@ -5142,12 +5193,14 @@ describe("vim-surf", () => {
       assert.deepEqual(notices, [["Open failed: no browser", "error"]]);
     });
 
-    test("an action with no target warns instead of doing nothing", () => {
+    test("an operator with no target warns instead of doing nothing", () => {
       const notices = [];
       const { view } = mount([""], {
         notify: (text, level) => notices.push([text, level]),
       });
-      view.perform("yankCode");
+      view.handleInput("y");
+      view.handleInput("f");
+      view.handleInput("q");
       assert.deepEqual(notices, [["Nothing to yank", "warning"]]);
     });
 

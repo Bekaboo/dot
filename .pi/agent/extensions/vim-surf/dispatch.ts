@@ -20,7 +20,13 @@ import { resolveKeys, typedChar } from "./config.ts";
 import { jumped } from "./jumplist.ts";
 import { markChar, markPos, setMark } from "./marks.ts";
 import { handleSearchKey } from "./search.ts";
-import { charRange, copyRange, copyRows, linewiseRows } from "./selection.ts";
+import {
+  blockObject,
+  charRange,
+  copyRange,
+  copyRows,
+  linewiseRows,
+} from "./selection.ts";
 import type {
   ActionEffects,
   ActionRunner,
@@ -31,7 +37,7 @@ import type {
   State,
 } from "./state.ts";
 import { clearOperator, firstNonBlank, move } from "./state.ts";
-import type { CharMotion, MotionTarget } from "./text.ts";
+import type { CharMotion, MotionTarget, TextObject } from "./text.ts";
 import {
   bigClassAt,
   classAt,
@@ -198,8 +204,8 @@ export function handleKey(
   }
   const visual = state.mode !== "normal";
   const held = state.pending.length > 0;
-  // An operator opens before the keymap sees it: `y` is also the start of `yy`
-  // and `y.`, so the keymap alone would only ever hold it.
+  // An operator opens before the keymap sees it: `y` is also the start of
+  // `yy`, so the keymap alone would only ever hold it.
   const opens = keymap.single.get(token);
   if (!(visual || held) && opens !== undefined && OPERATOR_ACTIONS.has(opens)) {
     return startOperator(state, token, opens);
@@ -260,10 +266,8 @@ function handleOperatorKey(
 ): State {
   if (token === "escape") return clearOperator(state);
   if (operator.object !== null) {
-    const object = textObject(
-      state.lines,
-      state.breaks,
-      state.cursor,
+    const object = objectAt(
+      state,
       operator.object,
       token,
       operator.count * (state.count ?? 1),
@@ -282,8 +286,8 @@ function handleOperatorKey(
     return { ...state, count: extendCount(state.count, token) };
   }
   const times = operator.count * (state.count ?? 1);
-  // The operator's own key is still a prefix, so `yy` and `y.` resolve as the
-  // sequences the settings bind; a key that starts no sequence resolves alone.
+  // The operator's own key is still a prefix, so `yy` resolves as the sequence
+  // the settings bind; a key that starts no sequence resolves alone.
   const held =
     state.operatorKeys.length > 0
       ? state.operatorKeys
@@ -323,11 +327,6 @@ function handleOperatorKey(
       operator.action,
       rowsRange(state.cursor.row, state.cursor.row + times - 1),
     );
-  }
-  if (action === "yankCode") {
-    return operate(clearOperator(moved), effects, operator.action, {
-      code: true,
-    });
   }
   // The percent jump is absolute, so a repeated motion would not scale it.
   if (action === "percentJump") {
@@ -435,7 +434,6 @@ function yankOperator(
     effects.notify("Nothing to yank");
     return clearOperator(state);
   }
-  if ("code" in range) return runAction(state, "yankCode", effects);
   return range.linewise
     ? copyRows(state, effects, range.start.row, range.end.row)
     : copyRange(state, effects, range.start, range.end);
@@ -587,6 +585,31 @@ function countedAction(action: Action, counted: boolean): Action {
 }
 
 /**
+ * The text object around the cursor: `.` names the chat block it is in, and
+ * every other key one of the text's own objects.
+ *
+ * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
+ * @param key - The character typed after the prefix.
+ * @param count - How many objects, or for `.` how many blocks to step out.
+ */
+function objectAt(
+  state: State,
+  prefix: "i" | "a",
+  key: string,
+  count: number,
+): TextObject | null {
+  if (key === ".") return blockObject(state, prefix === "a", count);
+  return textObject(
+    state.lines,
+    state.breaks,
+    state.cursor,
+    prefix,
+    key,
+    count,
+  );
+}
+
+/**
  * The key after `i` or `a` in a selection: the object it names becomes the
  * selection, in the kind the object has -- a paragraph is linewise, the rest
  * charwise -- whatever the selection was before, as vim does.
@@ -598,14 +621,7 @@ function selectObject(state: State, prefix: "i" | "a", token: string): State {
   if (isCountDigit(token, state.count)) {
     return { ...state, count: extendCount(state.count, token) };
   }
-  const object = textObject(
-    state.lines,
-    state.breaks,
-    state.cursor,
-    prefix,
-    token,
-    state.count ?? 1,
-  );
+  const object = objectAt(state, prefix, token, state.count ?? 1);
   const picked: State = { ...state, visualObject: null, count: null };
   // A key that names no object leaves the selection as it was.
   if (object === null) return picked;
