@@ -2820,6 +2820,38 @@ describe("vim-surf", () => {
       assert.deepEqual(copied.state.cursor, { row: 0, col: 0 });
     });
 
+    test("fileEnd and fileStart keep a block's column", () => {
+      const buffer = ["abcdef", "ghijkl", "mnopqr"];
+      const bottom = runAll(
+        createState(buffer, { height: 3, follow: false }),
+        "right",
+        "right",
+        "selectBlock",
+        "fileEnd",
+      );
+      assert.equal(bottom.mode, "visual-block");
+      assert.deepEqual(bottom.cursor, { row: 2, col: 2 });
+      assert.deepEqual(
+        act(bottom, "yank").effect,
+        { type: "copy", text: "c\ni\no" },
+        "the rectangle keeps the column it started in",
+      );
+
+      const top = runAll(
+        createState(buffer, { height: 3, follow: false }),
+        "fileEnd",
+        "right",
+        "right",
+        "selectBlock",
+        "fileStart",
+      );
+      assert.deepEqual(top.cursor, { row: 0, col: 2 });
+      assert.deepEqual(act(top, "yank").effect, {
+        type: "copy",
+        text: "c\ni\no",
+      });
+    });
+
     test("selectBlock clips each row to its own length", () => {
       const state = runAll(
         createState(["abcdef", "ghi", "jklmno"], { height: 3, follow: false }),
@@ -6511,6 +6543,30 @@ describe("vim-surf", () => {
       right.type("!");
       right.leave();
       assert.equal(right.text(), "aa!\nbb!\ncc!");
+    });
+
+    test("a block change replaces the rectangle on every selected row", () => {
+      const replace = (action) => {
+        const at = open();
+        at.type("abcdef\nghijkl\nmnopqr");
+        at.leave();
+        at.press("fileStart");
+        at.press("right", 2);
+        at.press("selectBlock");
+        at.press("down", 2);
+        at.press("right");
+        at.press(action);
+        at.type("word");
+        at.leave();
+        return at.text();
+      };
+      const expected = "abwordef\nghwordkl\nmnwordqr";
+      assert.equal(replace("substitute"), expected);
+      assert.equal(
+        replace("change"),
+        expected,
+        "c changes a block the way s does",
+      );
     });
 
     test("a Visual replace changes every selected character", () => {

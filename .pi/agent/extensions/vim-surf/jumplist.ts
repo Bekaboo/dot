@@ -103,10 +103,20 @@ export function walkJumps(state: State, step: 1 | -1): State {
   );
 }
 
-/** Put the cursor on the start of `row`, clamped to the buffer, as a jump. */
+/**
+ * Put the cursor on `row`, clamped to the buffer, as a jump. It lands on the
+ * row's start, except in a Visual block, where it keeps the column the block
+ * aims for so `ctrl+v G` grows the rectangle straight down.
+ */
 export function jumpTo(state: State, row: number): State {
+  const target = clamp(Math.floor(row), 0, lastRow(state));
+  if (state.mode !== "visual-block") {
+    return jumped(state, { row: target, col: 0 });
+  }
+  const want = state.wantCol ?? state.cursor.col;
   return jumped(state, {
-    row: clamp(Math.floor(row), 0, lastRow(state)),
-    col: 0,
+    row: target,
+    col: clampCol(state, target, want),
+    want,
   });
 }

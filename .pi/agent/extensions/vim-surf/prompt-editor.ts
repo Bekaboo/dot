@@ -271,6 +271,7 @@ class PromptSession {
       redo: () => this.redo(),
       repeat: (_state, count) => this.replay(count),
       insertBlock: (state, left) => this.beginBlockInsert(state, left),
+      changeBlock: (state) => this.beginBlockChange(state),
       lastInsert: () => this.lastInsertPos,
       changeJump: (state, step, count) => this.changeJump(state, step, count),
       displayMove: (state, action, count) =>
@@ -801,15 +802,34 @@ class PromptSession {
   private beginBlockInsert(state: State, left: boolean): State {
     const bounds = selectionBounds(state);
     if (bounds === null) return leaveVisual(state);
+    const col = left ? bounds.start.col : bounds.end.col + 1;
+    return this.startBlockInsert(state, bounds.start.row, bounds.end.row, col);
+  }
+
+  /** `c` or `s` over a block: type once where the rectangle was. */
+  private beginBlockChange(state: State): State {
+    const bounds = selectionBounds(state);
+    if (bounds === null) return leaveVisual(state);
+    const cleared = deleteBlock(leaveVisual(state), bounds);
+    return this.startBlockInsert(
+      cleared,
+      bounds.start.row,
+      bounds.end.row,
+      bounds.start.col,
+    );
+  }
+
+  /** Start typing once for rows `start` through `end`, at `col` on each. */
+  private startBlockInsert(
+    state: State,
+    start: number,
+    end: number,
+    col: number,
+  ): State {
     const targets: Array<{ row: number; col: number }> = [];
-    for (let row = bounds.start.row; row <= bounds.end.row; row++) {
+    for (let row = start; row <= end; row++) {
       const length = state.lines[row]?.length ?? 0;
-      targets.push({
-        row,
-        col: left
-          ? Math.min(bounds.start.col, length)
-          : Math.min(bounds.end.col + 1, length),
-      });
+      targets.push({ row, col: Math.min(col, length) });
     }
     this.blockInsert = { targets, original: [...state.lines] };
     const first = targets[0];
@@ -1149,6 +1169,8 @@ interface PromptHooks {
   repeat(state: State, count: number): State;
   /** Start a Visual-block insert, left of the block or right of it. */
   insertBlock(state: State, left: boolean): State;
+  /** Start typing once for every row of a block, in place of its rectangle. */
+  changeBlock(state: State): State;
   /** Where INSERT last stopped, or null before the first one. */
   lastInsert(): Pos | null;
   /** Go `count` entries older or newer in the change list. */
@@ -1372,7 +1394,7 @@ function runEdit(
         : clearOperator(state);
     case "change":
       return isVisual(state)
-        ? changeSelection(rememberSelection(state, effects))
+        ? changeSelection(rememberSelection(state, effects), hooks)
         : clearOperator(state);
     case "deleteChar": {
       if (isVisual(state))
@@ -1401,7 +1423,7 @@ function runEdit(
     }
     case "substitute": {
       if (isVisual(state))
-        return changeSelection(rememberSelection(state, effects));
+        return changeSelection(rememberSelection(state, effects), hooks);
       const end = targetAfter(state, count - 1);
       return changeChars(
         rememberChars(state, effects, state.cursor, end),
@@ -1609,18 +1631,10 @@ function deleteSelection(state: State): State {
 }
 
 /** Delete the selection and start typing where it was. */
-function changeSelection(state: State): State {
+function changeSelection(state: State, hooks: PromptHooks): State {
   const bounds = selectionBounds(state);
   if (bounds === null) return leaveVisual(state);
-  if (bounds.block) {
-    const cleared = deleteBlock(leaveVisual(state), bounds);
-    return {
-      ...cleared,
-      mode: "insert",
-      cursor: { row: bounds.start.row, col: bounds.start.col },
-      wantCol: null,
-    };
-  }
+  if (bounds.block) return hooks.changeBlock(state);
   const left = leaveVisual(state);
   if (bounds.linewise) {
     return changeRows(left, bounds.start.row, bounds.end.row);
