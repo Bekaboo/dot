@@ -6569,6 +6569,42 @@ describe("vim-surf", () => {
       );
     });
 
+    test("undo and redo take a block change as one step", () => {
+      const at = open();
+      at.type("abcdef\nghijkl\nmnopqr");
+      at.leave();
+      at.press("fileStart");
+      at.press("right", 2);
+      at.press("selectBlock");
+      at.press("down", 2);
+      at.press("right");
+      at.press("substitute");
+      at.type("word");
+      at.leave();
+      assert.equal(at.text(), "abwordef\nghwordkl\nmnwordqr");
+      at.press("undo");
+      assert.equal(at.text(), "abcdef\nghijkl\nmnopqr");
+      at.press("redo");
+      assert.equal(at.text(), "abwordef\nghwordkl\nmnwordqr");
+    });
+
+    test("undo and redo take a block insert as one step", () => {
+      const at = open();
+      at.type("aa\nbb\ncc");
+      at.leave();
+      at.press("fileStart");
+      at.press("selectBlock");
+      at.press("down", 2);
+      at.press("insertLineStart");
+      at.type("XY");
+      at.leave();
+      assert.equal(at.text(), "XYaa\nXYbb\nXYcc");
+      at.press("undo");
+      assert.equal(at.text(), "aa\nbb\ncc");
+      at.press("redo");
+      assert.equal(at.text(), "XYaa\nXYbb\nXYcc");
+    });
+
     test("a Visual replace changes every selected character", () => {
       const at = open();
       at.type("abcd");

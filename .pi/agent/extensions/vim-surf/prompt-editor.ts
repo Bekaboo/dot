@@ -155,6 +155,17 @@ interface Snapshot {
   readonly cursor: PromptCursor;
 }
 
+/** Pi's own undo stack, whose entries a block's insert session merges. */
+interface UndoStackLike {
+  readonly length: number;
+  pop(): unknown;
+}
+
+/** Pi's undo stack behind the private field its types declare. */
+function editorUndo(editor: EditorLike): UndoStackLike | undefined {
+  return (editor as unknown as { undoStack?: UndoStackLike }).undoStack;
+}
+
 /** The prompt editor the wrapper below last built, when it built one. */
 let promptEditor: PromptSession | undefined;
 
@@ -235,6 +246,8 @@ class PromptSession {
     }>;
     readonly original: readonly string[];
   } | null = null;
+  /** Undo entries before a block's edits that stay as its one undo step. */
+  private blockUndoKeep: number | null = null;
   /** Where INSERT last stopped, which `gi` returns to. */
   private lastInsertPos: Pos | null = null;
   /** The cells a change was made at, oldest first, and the one last reached. */
@@ -358,6 +371,7 @@ class PromptSession {
     });
     this.replaceOriginal = [];
     this.writeState(this.state);
+    this.collapseBlockUndo();
   }
 
   /** `R`: overwrite the grapheme under the cursor and move past it. */
@@ -840,19 +854,41 @@ class PromptSession {
     };
   }
 
+  /** Drop the undo entries a block's typing added after its one undo step. */
+  private collapseBlockUndo(): void {
+    const keep = this.blockUndoKeep;
+    this.blockUndoKeep = null;
+    const stack = editorUndo(this.editor);
+    if (keep === null || stack === undefined) return;
+    while (stack.length > keep) stack.pop();
+  }
+
   /** Start an insert command: write the text it changed, then type where it says. */
   private beginInsert(state: State): void {
+    const block = this.blockInsert !== null;
+    const before = block ? this.undoDepth() : 0;
     if (!this.replaying) {
       this.insertRecord = this.pendingRecord;
       this.pendingRecord = [];
       this.redoStack = [];
     }
     this.writeState({ ...state, mode: "normal" });
+    // A block's typing may coalesce with the insert before it, so keep a
+    // snapshot of the text it started from even when nothing was written yet.
+    if (block && this.undoDepth() === before) {
+      this.editor.pushUndoSnapshot?.();
+    }
     this.state = state;
+    this.blockUndoKeep = block ? this.undoDepth() : null;
     this.replaceOriginal =
       state.mode === "replace"
         ? [...(this.editor.state?.lines ?? state.lines)]
         : [];
+  }
+
+  /** Entries Pi's undo stack holds now. */
+  private undoDepth(): number {
+    return editorUndo(this.editor)?.length ?? 0;
   }
 
   /** Build the vim state from what the editor holds now, keeping the session's marks. */
