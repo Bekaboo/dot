@@ -5969,6 +5969,27 @@ describe("vim-surf", () => {
       );
     });
 
+    test("a Visual put over the end of a line keeps the text before it", async () => {
+      const put = async (action) => {
+        const at = open({ clipboard: "ijkl" });
+        at.type("abcd efgh");
+        at.leave();
+        at.press("fileStart");
+        at.press("wordNext");
+        at.press("select");
+        at.press("wordEnd");
+        at.press(action);
+        await tick();
+        return at.text();
+      };
+      assert.equal(await put("putBefore"), "abcd ijkl");
+      assert.equal(
+        await put("putAfter"),
+        "abcd ijkl",
+        "a Visual p replaces the selection from where it starts just as P does",
+      );
+    });
+
     test("a put prefers the system clipboard and falls back to the register", async () => {
       const at = open({ clipboard: undefined });
       at.type("one two");

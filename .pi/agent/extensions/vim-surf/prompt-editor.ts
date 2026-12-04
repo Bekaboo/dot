@@ -1046,7 +1046,11 @@ class PromptSession {
       const cleared = bounds.linewise
         ? deleteRows(left, bounds.start.row, bounds.end.row)
         : deleteChars(left, bounds.start, bounds.end);
-      next = putText(cleared, text, false, count);
+      // Both visual puts put the text where the selection began. Deleting leaves
+      // the cursor on the last character before it, which clamping drops when
+      // the selection reached the end of the line; the start itself still says
+      // where the text goes, so it keeps the space the selection followed.
+      next = putText({ ...cleared, cursor: bounds.start }, text, false, count);
       // Vim's Visual `p` leaves the text it replaced in the unnamed register,
       // so a later put can reach it; Visual `P` leaves the register alone.
       if (after) {
