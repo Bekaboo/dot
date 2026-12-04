@@ -31,8 +31,8 @@ export const DEFAULT_SCROLLOFF = 0;
 export const DEFAULT_KEYS = {
   down: ["j", "down"],
   up: ["k", "up"],
-  displayDown: ["gj"],
-  displayUp: ["gk"],
+  displayDown: ["gj", "g<down>"],
+  displayUp: ["gk", "g<up>"],
   left: ["h", "left"],
   right: ["l", "right"],
   wordNext: ["w"],
@@ -414,18 +414,40 @@ export function canonicalKeyId(raw: string): string | undefined {
   );
 }
 
+/** A `<name>` group at the start of `rest`, the vim spelling of one named key. */
+const KEY_GROUP = /^<([^<>]+)>/;
+
 /**
  * Tokens one key spec stands for: `"ctrl+d"` and `"G"` are one token, `"gg"`
- * two. Undefined when a character or a name is not a key.
+ * two, and `"g<down>"` a character followed by a named key. Undefined when a
+ * character or a name is not a key.
+ *
+ * A `<...>` group that names no key is taken as literal characters, so `"<<"`
+ * stays the two brackets it is.
  */
 export function parseKeySpec(spec: string): readonly string[] | undefined {
   const key = canonicalKeyId(spec);
   if (key !== undefined) return [key];
-  const chars = [...spec.trim()];
-  // `+` is a modifier separator, so a sequence never contains one:
-  // `ctrl+ctrld` is a typo, not eight keys.
-  if (chars.length < 2 || chars.includes("+")) return undefined;
-  return chars.every(isPrintable) ? chars : undefined;
+  const tokens: string[] = [];
+  let rest = spec.trim();
+  while (rest !== "") {
+    const group = KEY_GROUP.exec(rest);
+    if (group !== null) {
+      const named = canonicalKeyId(group[1]);
+      if (named !== undefined) {
+        tokens.push(named);
+        rest = rest.slice(group[0].length);
+        continue;
+      }
+    }
+    const [char] = rest;
+    // `+` is a modifier separator, so a sequence never contains one:
+    // `ctrl+ctrld` is a typo, not eight keys.
+    if (char === "+" || !isPrintable(char)) return undefined;
+    tokens.push(charToken(char));
+    rest = rest.slice(char.length);
+  }
+  return tokens.length > 0 ? tokens : undefined;
 }
 
 /**

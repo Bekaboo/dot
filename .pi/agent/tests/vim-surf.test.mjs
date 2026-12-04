@@ -632,6 +632,24 @@ describe("vim-surf", () => {
       assert.equal(parseKeySpec("ctrl+ctrl+d"), undefined);
     });
 
+    test("a spec names keys in angle brackets, as vim spells them", () => {
+      assert.deepEqual(parseKeySpec("g<down>"), ["g", "down"]);
+      assert.deepEqual(parseKeySpec("g<Up>"), ["g", "up"]);
+      assert.deepEqual(parseKeySpec("<pageup>"), ["pageUp"]);
+      assert.deepEqual(parseKeySpec("g<ctrl+d>"), ["g", "ctrl+d"]);
+      // A group that names no key stays the characters the user wrote.
+      assert.deepEqual(parseKeySpec("g<nope>"), [
+        "g",
+        "<",
+        "n",
+        "o",
+        "p",
+        "e",
+        ">",
+      ]);
+      assert.deepEqual(parseKeySpec("<<"), ["<", "<"]);
+    });
+
     test("modifier order and shift+letter mean the same on both sides", () => {
       assert.equal(canonicalKeyId("shift+ctrl+a"), "ctrl+shift+a");
       assert.equal(canonicalKeyId("shift+g"), "G");
@@ -686,6 +704,14 @@ describe("vim-surf", () => {
       assert.deepEqual(resolveKeys(keymap, [], "g"), { pending: ["g"] });
       assert.deepEqual(resolveKeys(keymap, ["g"], "g"), {
         action: "fileStart",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(keymap, ["g"], "down"), {
+        action: "displayDown",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(keymap, ["g"], "up"), {
+        action: "displayUp",
         pending: [],
       });
       assert.deepEqual(resolveKeys(keymap, [], "]"), { pending: ["]"] });
@@ -5571,6 +5597,8 @@ describe("vim-surf", () => {
       if (token === "delete") return "\x1b[3~";
       if (token === "home") return "\x1bOH";
       if (token === "end") return "\x1bOF";
+      if (token === "up") return "\x1b[A";
+      if (token === "down") return "\x1b[B";
       if (token.startsWith("ctrl+") && token.length === 6) {
         return String.fromCharCode(token[5].toUpperCase().charCodeAt(0) - 64);
       }
@@ -6052,6 +6080,21 @@ describe("vim-surf", () => {
       assert.equal(at.cursor().col, down);
       at.press("displayLineEnd");
       assert.ok(at.cursor().col < 25, "g$ stops at the end of its screen row");
+    });
+
+    test("g with an arrow key is the screen-row motion too", () => {
+      const at = open();
+      at.type("abcdefghijklmnopqrstuvwxyz");
+      at.leave();
+      at.press("fileStart");
+      at.wrapped.render(10);
+      at.wrapped.handleInput("g");
+      at.wrapped.handleInput(bytes("down"));
+      assert.equal(at.cursor().line, 0);
+      assert.ok(at.cursor().col > 0, "g<Down> moves within the wrapped line");
+      at.wrapped.handleInput("g");
+      at.wrapped.handleInput(bytes("up"));
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
     });
 
     test("a search query keeps the spaces it types", () => {

@@ -18,7 +18,8 @@
  *   - `i` returns and keeps typing (INSERT)
  *   - `esc` or `ctrl+c` closes or leaves a selection
  * - Move:
- *   - `j`/`k` by a line of the message, `gj`/`gk` by a row of the screen
+ *   - `j`/`k` by a line of the message, `gj`/`gk` (also `g<down>`/`g<up>`)
+ *     by a row of the screen
  *   - `w`, `b`, `e`, the WORDS `W`, `B`, `E`, and `ge`/`gE` back
  *   - `0` and `$` within one line, `g0` and `g$` within one row; `gg`/`G` to
  *     the ends of the buffer or, given a count, to that line, `{`/`}` between
