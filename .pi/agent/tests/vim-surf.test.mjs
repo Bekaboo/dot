@@ -790,19 +790,19 @@ describe("vim-surf", () => {
     test("a bad setting fails loudly and names the property", () => {
       assert.throws(
         () => compileKeys({ downn: "j" }),
-        /vimSurf\.keys\.downn: not an action/,
+        /vimSurf\.actions\.downn: not an action/,
       );
       assert.throws(
         () => compileKeys({ down: "ctrl+ctrl+j" }),
-        /vimSurf\.keys\.down: .* is not a key/,
+        /vimSurf\.actions\.down: .* is not a key/,
       );
       assert.throws(
         () => compileKeys({ down: 7 }),
-        /vimSurf\.keys\.down: expected a key/,
+        /vimSurf\.actions\.down: expected a key/,
       );
       assert.throws(
         () => compileKeys({ down: "j" }),
-        /vimSurf\.keys\.downOrNextPrompt: "j" is already bound to down/,
+        /vimSurf\.actions\.downOrNextPrompt: "j" is already bound to down/,
       );
     });
 
@@ -919,10 +919,10 @@ describe("vim-surf", () => {
       );
     });
 
-    test("vimSurf.keys replaces the default keys of the actions it names", () => {
+    test("vimSurf.actions replaces the default keys of the actions it names", () => {
       const config = readConfig({
         vimSurf: {
-          keys: { down: ["ctrl+n"], upOrPrevPrompt: [], fileStart: "Q" },
+          actions: { down: ["ctrl+n"], upOrPrevPrompt: [], fileStart: "Q" },
         },
       });
       assert.deepEqual(resolveKeys(config.keys, [], "ctrl+n"), {
@@ -1010,12 +1010,12 @@ describe("vim-surf", () => {
         /vimSurf must be an object/,
       );
       assert.throws(
-        () => readConfig({ vimSurf: { keys: { jump: "j" } } }),
-        /vimSurf\.keys\.jump: not an action/,
+        () => readConfig({ vimSurf: { actions: { jump: "j" } } }),
+        /vimSurf\.actions\.jump: not an action/,
       );
       assert.throws(
-        () => readConfig({ vimSurf: { keys: [] } }),
-        /vimSurf\.keys must be an object/,
+        () => readConfig({ vimSurf: { actions: [] } }),
+        /vimSurf\.actions must be an object/,
       );
       assert.throws(
         () => readConfig({ vimSurf: { keyz: {} } }),

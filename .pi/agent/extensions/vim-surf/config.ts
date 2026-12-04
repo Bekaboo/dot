@@ -1,5 +1,5 @@
 /**
- * Settings and keys: the reader's defaults, how `vimSurf.keys` and
+ * Settings and bindings: the reader's defaults, how `vimSurf.actions` and
  * `vimSurf.objects` compile into a keymap, and how `settings.json` becomes a
  * `Config`.
  *
@@ -32,7 +32,7 @@ export const DEFAULT_SHIFTWIDTH = 2;
 
 /**
  * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
- * `vimSurf.keys` are this object's keys.
+ * `vimSurf.actions` are this object's keys.
  *
  * `j` and `k` ask for the next or previous line and, at the last or first one,
  * for Pi's next or previous prompt, which only the prompt editor has. The
@@ -276,7 +276,7 @@ export interface Keymap extends Sequences<Action> {
   readonly objects: Sequences<ObjectSpec>;
   /** Keys the search prompt runs itself, before its editing keys see them. */
   readonly promptControls: ReadonlyMap<string, PromptControl>;
-  /** The search prompt's editing keys, from Pi's editor bindings rather than `vimSurf.keys`. */
+  /** The search prompt's editing keys, from Pi's editor bindings rather than `vimSurf.actions`. */
   readonly promptEdits: ReadonlyMap<string, PromptEdit>;
 }
 
@@ -444,13 +444,13 @@ export const KEY_OPTIONS: KeyOptions = {
   decodePrintable: decodeKittyPrintable,
 };
 
-/** The keys settings.json may put under `vimSurf`; errors list them. */
+/** The settings `settings.json` may put under `vimSurf`; errors list them. */
 const SETTINGS = [
   "open",
   "fromPrompt",
   "scrolloff",
   "shiftwidth",
-  "keys",
+  "actions",
   "objects",
 ] as const;
 
@@ -539,9 +539,9 @@ export function parseKeySpec(spec: string): readonly string[] | undefined {
 }
 
 /**
- * Compile `vimSurf.keys` and `vimSurf.objects` over the defaults.
+ * Compile `vimSurf.actions` and `vimSurf.objects` over the defaults.
  *
- * @param overrides - The `vimSurf.keys` object; each entry replaces that action's keys.
+ * @param actions - The `vimSurf.actions` object; each entry replaces that action's keys.
  * @param objects - The `vimSurf.objects` object; each entry replaces that object's keys.
  * @param keybindings - Pi's keybindings, which the search prompt edits, submits
  *   and aborts by; defaults to the bindings Pi installed for this session.
@@ -549,32 +549,32 @@ export function parseKeySpec(spec: string): readonly string[] | undefined {
  *   two actions on one sequence.
  */
 export function compileKeys(
-  overrides: Record<string, unknown> = {},
+  actions: Record<string, unknown> = {},
   objects: Record<string, unknown> = {},
   keybindings: KeybindingsManager = getKeybindings(),
 ): Keymap {
-  const keys = compileTable(
+  const table = compileTable(
     READER_ACTIONS,
     (action) => DEFAULT_KEYS[action],
-    overrides,
-    "vimSurf.keys",
+    actions,
+    "vimSurf.actions",
     "an action",
   );
   return {
-    actions: keys.actions,
-    prefixes: keys.prefixes,
-    single: keys.single,
+    actions: table.actions,
+    prefixes: table.prefixes,
+    single: table.single,
     objects: compileObjects(objects),
-    ...compileSearchKeys(keys.single, keybindings),
+    ...compileSearchKeys(table.single, keybindings),
   };
 }
 
 /**
- * Compile the prompt editor's keys: the reader's, remapped as `vimSurf.keys`
+ * Compile the prompt editor's keys: the reader's, remapped as `vimSurf.actions`
  * says, plus the editing keys. A prompt-only action is not configurable yet;
  * the settings name reader actions only.
  *
- * @param overrides - The `vimSurf.keys` object; each entry replaces that action's keys.
+ * @param actions - The `vimSurf.actions` object; each entry replaces that action's keys.
  * @param objects - The `vimSurf.objects` object; each entry replaces that object's keys.
  * @param keybindings - Pi's keybindings, which the search prompt edits, submits
  *   and aborts by; defaults to the bindings Pi installed for this session.
@@ -582,31 +582,31 @@ export function compileKeys(
  *   two actions on one sequence.
  */
 export function compileEditorKeys(
-  overrides: Record<string, unknown> = {},
+  actions: Record<string, unknown> = {},
   objects: Record<string, unknown> = {},
   keybindings: KeybindingsManager = getKeybindings(),
 ): Keymap {
   // A reader override must not turn a transcript-only action back on in the
   // prompt, where its effects do nothing.
   const enabled = Object.fromEntries(
-    Object.entries(overrides).filter(
+    Object.entries(actions).filter(
       ([name]) =>
         (PROMPT_KEYS[name as keyof typeof PROMPT_KEYS]?.length ?? 0) > 0,
     ),
   );
-  const keys = compileTable(
+  const table = compileTable(
     PROMPT_ACTIONS,
     (action) => PROMPT_KEYS[action as keyof typeof PROMPT_KEYS],
     enabled,
-    "vimSurf.keys",
+    "vimSurf.actions",
     "an action",
   );
   return {
-    actions: keys.actions,
-    prefixes: keys.prefixes,
-    single: keys.single,
+    actions: table.actions,
+    prefixes: table.prefixes,
+    single: table.single,
     objects: compileObjects(objects),
-    ...compileSearchKeys(keys.single, keybindings),
+    ...compileSearchKeys(table.single, keybindings),
   };
 }
 
@@ -648,7 +648,7 @@ export function compileObjects(
  * @param names - Everything the table can name, in the order errors list them.
  * @param defaults - The keys a name has when the settings say nothing.
  * @param overrides - The settings object: a name to a key spec or a list of them.
- * @param settings - Settings path the errors name, e.g. `vimSurf.keys`.
+ * @param settings - Settings path the errors name, e.g. `vimSurf.actions`.
  * @param noun - What the names are, for the unknown-name error.
  * @param check - Why a parsed sequence is not allowed, if it is not.
  */
@@ -784,9 +784,9 @@ export function readConfig(settings: unknown): Config {
       );
     }
   }
-  const keys = raw.keys ?? {};
-  if (!isRecord(keys))
-    throw new Error(`${SETTINGS_KEY}.keys must be an object`);
+  const actions = raw.actions ?? {};
+  if (!isRecord(actions))
+    throw new Error(`${SETTINGS_KEY}.actions must be an object`);
   const objects = raw.objects ?? {};
   if (!isRecord(objects))
     throw new Error(`${SETTINGS_KEY}.objects must be an object`);
@@ -797,8 +797,8 @@ export function readConfig(settings: unknown): Config {
     scrolloff: scrolloffSetting(raw.scrolloff),
     shiftwidth: shiftwidthSetting(raw.shiftwidth),
     pad,
-    keys: compileKeys(keys, objects),
-    promptKeys: compileEditorKeys(keys, objects),
+    keys: compileKeys(actions, objects),
+    promptKeys: compileEditorKeys(actions, objects),
   };
 }
 

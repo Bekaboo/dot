@@ -9,7 +9,7 @@
  * Esc in the prompt's vim NORMAL mode enters the reader too (`vimSurf.fromPrompt`);
  * overlays keep their own Esc, because the prompt editor never sees their keys.
  *
- * Default keys, all replaceable in `vimSurf.keys` and `vimSurf.objects`, count
+ * Default keys, all replaceable in `vimSurf.actions` and `vimSurf.objects`, count
  * are supported, e.g. `5j`, `3gg`, `2ctrl+d`, `5yy`.
  *
  * - Entering and exit the transcript zone:
