@@ -78,8 +78,10 @@ const MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "matchBracket",
   "fileStart",
   "fileEnd",
-  "userMessageNext",
-  "userMessagePrev",
+  "sectionNext",
+  "sectionPrev",
+  "sectionEndNext",
+  "sectionEndPrev",
   "charNext",
   "charPrev",
   "tillNext",
@@ -100,8 +102,10 @@ const LINEWISE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "fileEnd",
   "paragraphNext",
   "paragraphPrev",
-  "userMessageNext",
-  "userMessagePrev",
+  "sectionNext",
+  "sectionPrev",
+  "sectionEndNext",
+  "sectionEndPrev",
 ]);
 
 /** Motions that leave the character they land on out of the operator's range. */

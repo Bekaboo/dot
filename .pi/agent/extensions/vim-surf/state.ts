@@ -479,20 +479,47 @@ export function clickAt(
   return move(state, { row, col: clampCol(state, row, col) });
 }
 
-/** Start of the next (or previous) message the user sent; forward past the last one goes to the end. */
-export function messageStart(state: State, forward: boolean): Pos {
-  const isUserStart = (row: number): boolean =>
-    (row === 0 || state.lineMeta[row] !== state.lineMeta[row - 1]) &&
-    state.userMessages[state.lineMeta[row]] === true;
+/** Which end of a section a motion lands on. */
+export type SectionEdge = "start" | "end";
+
+/** Whether `row` opens a section: the first row of a message the user sent. */
+function isSectionStart(state: State, row: number): boolean {
+  const message = state.lineMeta[row];
+  return (
+    (row === 0 || message !== state.lineMeta[row - 1]) &&
+    state.userMessages[message] === true
+  );
+}
+
+/** Whether `row` closes a section: the buffer's last row, or one before the next section. */
+function isSectionEnd(state: State, row: number): boolean {
+  return row === lastRow(state) || isSectionStart(state, row + 1);
+}
+
+/**
+ * The row the next (or previous) section starts or ends on. A section is a
+ * message the user sent together with the assistant and tool messages that
+ * answer it, so one starts where a user message does and ends just before the
+ * next one does.
+ *
+ * A forward motion with no section ahead goes to the end of the buffer, as vim's
+ * `]]` does; a backward one with none behind stays where it is.
+ */
+export function section(
+  state: State,
+  edge: SectionEdge,
+  forward: boolean,
+): Pos {
+  const isEdge = edge === "start" ? isSectionStart : isSectionEnd;
   const here = Math.min(state.cursor.row, lastRow(state));
   if (forward) {
     for (let row = here + 1; row < state.lines.length; row++) {
-      if (isUserStart(row)) return { row, col: 0 };
+      if (isEdge(state, row)) return { row, col: 0 };
     }
     return { row: lastRow(state), col: 0 };
   }
   for (let row = here - 1; row >= 0; row--) {
-    if (isUserStart(row)) return { row, col: 0 };
+    if (isEdge(state, row)) return { row, col: 0 };
   }
   return state.cursor;
 }

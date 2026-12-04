@@ -30,7 +30,9 @@
  *     the second one the other way
  *   - `%` to the matching bracket
  *   - `[count]%` that far down the transcript, the `percentJump` action
- *   - `[[`/`]]` to go to the previous/next user message
+ *   - `[[`/`]]` to go to the start of the previous/next section and `[]`/`][`
+ *     to the end of the previous/next one; a section is a message the user
+ *     sent together with the replies it got
  * - Edit (the prompt's NORMAL mode; INSERT is Pi's own editor):
  *   - `i`/`a`/`I`/`A` insert, `o`/`O` open a line, `R` overtypes
  *   - `d`/`c` with motions and text objects, `dd`/`cc` whole lines

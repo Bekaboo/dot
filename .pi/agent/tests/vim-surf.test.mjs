@@ -711,7 +711,7 @@ describe("vim-surf", () => {
       });
       assert.deepEqual(resolveKeys(keymap, [], "]"), { pending: ["]"] });
       assert.deepEqual(resolveKeys(keymap, ["]"], "]"), {
-        action: "userMessageNext",
+        action: "sectionNext",
         pending: [],
       });
       assert.deepEqual(resolveKeys(keymap, [], "Z"), { pending: ["Z"] });
@@ -1320,26 +1320,90 @@ describe("vim-surf", () => {
       assert.deepEqual(effects, [{ type: "copy", text: "row 0\nrow 1\n" }]);
     });
 
-    test("userMessageNext and userMessagePrev move between the messages the user sent", () => {
+    test("sectionNext and sectionPrev move between the starts of the sections the user began", () => {
       const top = runAll(open(), "fileStart");
-      assert.deepEqual(runAll(top, "userMessageNext").cursor, {
+      assert.deepEqual(runAll(top, "sectionNext").cursor, {
         row: 3,
         col: 0,
       });
       assert.deepEqual(
-        runAll(top, "userMessageNext", "userMessageNext").cursor,
+        runAll(top, "sectionNext", "sectionNext").cursor,
         { row: 4, col: 0 },
         "past the last one: the end",
       );
       assert.deepEqual(
-        runAll(top, "userMessageNext", "userMessageNext", "userMessagePrev")
-          .cursor,
+        runAll(top, "sectionNext", "sectionNext", "sectionPrev").cursor,
         { row: 3, col: 0 },
       );
       assert.deepEqual(
-        runAll(top, "userMessagePrev").cursor,
+        runAll(top, "sectionPrev").cursor,
         { row: 0, col: 0 },
         "before the first one stays",
+      );
+    });
+
+    test("sectionEndNext and sectionEndPrev move to the last row of a section", () => {
+      const top = runAll(open(), "fileStart");
+      assert.deepEqual(runAll(top, "sectionEndNext").cursor, {
+        row: 2,
+        col: 0,
+      });
+      assert.deepEqual(
+        runAll(top, "sectionEndNext", "sectionEndNext").cursor,
+        { row: 4, col: 0 },
+        "the last section ends at the end of the buffer",
+      );
+      assert.deepEqual(
+        runAll(top, "sectionEndNext", "sectionEndNext", "sectionEndNext")
+          .cursor,
+        { row: 4, col: 0 },
+        "nothing ends past the last one",
+      );
+      assert.deepEqual(
+        runAll(top, "sectionEndPrev").cursor,
+        { row: 0, col: 0 },
+        "before the first end stays",
+      );
+      assert.deepEqual(runAll(top, "sectionEndNext", "sectionEndPrev").cursor, {
+        row: 2,
+        col: 0,
+      });
+      const counted = runAll(top, "sectionEndNext", 2);
+      assert.deepEqual(counted.cursor, { row: 4, col: 0 });
+      assert.deepEqual(
+        runAll(counted, "jumpBackward").cursor,
+        { row: 0, col: 0 },
+        "the whole counted move is one jump entry",
+      );
+    });
+
+    test("a section runs over every reply the user's message got", () => {
+      const state = createState(
+        ["ask", "answer", "", "tool", "", "next ask", "next answer"],
+        {
+          height: 7,
+          follow: false,
+          lineMeta: [0, 1, 1, 2, 2, 3, 4],
+          userMessages: [true, false, false, true, false],
+        },
+      );
+      const top = runAll(state, "fileStart");
+      assert.deepEqual(runAll(top, "sectionNext").cursor, {
+        row: 5,
+        col: 0,
+      });
+      assert.deepEqual(runAll(top, "sectionEndNext").cursor, {
+        row: 4,
+        col: 0,
+      });
+      assert.deepEqual(runAll(top, "sectionEndNext", "sectionEndNext").cursor, {
+        row: 6,
+        col: 0,
+      });
+      assert.deepEqual(
+        runAll(top, "sectionEndNext", "sectionEndNext", "sectionEndPrev")
+          .cursor,
+        { row: 4, col: 0 },
       );
     });
 
@@ -3984,7 +4048,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("userMessageNext copies the rows up to the next message, userMessagePrev from the one before", () => {
+    test("sectionNext copies the rows up to the next section, sectionPrev from its first row", () => {
       const lines = ["msg one", "reply one", "msg two", "reply two"];
       const at = (row) =>
         reader(
@@ -3996,12 +4060,37 @@ describe("vim-surf", () => {
           },
         );
       assert.equal(
-        pressState(at(0), "y", "]", "]").effects[0].text,
+        pressState(at(0), ...tokensOf("yank"), ...tokensOf("sectionNext"))
+          .effects[0].text,
         "msg one\nreply one\n",
       );
       assert.equal(
-        pressState(at(2), "y", "[", "[").effects[0].text,
+        pressState(at(2), ...tokensOf("yank"), ...tokensOf("sectionPrev"))
+          .effects[0].text,
         "msg one\nreply one\nmsg two\n",
+      );
+    });
+
+    test("sectionEndNext and sectionEndPrev copy whole rows through the end they land on", () => {
+      const lines = ["msg one", "reply one", "msg two", "reply two"];
+      const at = (row) =>
+        reader(
+          lines,
+          { row, col: 0 },
+          {
+            lineMeta: [0, 1, 2, 3],
+            userMessages: [true, false, true, false],
+          },
+        );
+      assert.equal(
+        pressState(at(0), ...tokensOf("yank"), ...tokensOf("sectionEndNext"))
+          .effects[0].text,
+        "msg one\nreply one\n",
+      );
+      assert.equal(
+        pressState(at(3), ...tokensOf("yank"), ...tokensOf("sectionEndPrev"))
+          .effects[0].text,
+        "reply one\nmsg two\nreply two\n",
       );
     });
 

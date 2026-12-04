@@ -87,9 +87,9 @@ export function rangeText(
 }
 
 /**
- * The rows a linewise motion covers. A section motion stops on the row that
- * opens the next block, so `}` leaves the blank row out and `]]` the message
- * row it lands on.
+ * The rows a linewise motion covers. A motion forward to the start of the next
+ * block leaves that row out, so `}` drops the blank row and `]]` the message
+ * row; the section end motions land on a section's own last row and keep it.
  */
 export function linewiseRows(
   lines: readonly string[],
@@ -102,7 +102,7 @@ export function linewiseRows(
       return [from, Math.max(from, isBlankRow(lines, to) ? to - 1 : to)];
     case "paragraphPrev":
       return [isBlankRow(lines, to) ? Math.min(to + 1, from) : to, from];
-    case "userMessageNext":
+    case "sectionNext":
       return [from, Math.max(from, to - 1)];
     default:
       break;

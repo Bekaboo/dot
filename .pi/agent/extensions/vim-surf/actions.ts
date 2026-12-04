@@ -44,10 +44,11 @@ import {
   lastCluster,
   lastRow,
   maxTop,
-  messageStart,
   move,
+  type SectionEdge,
   scrollBy,
   scrollMargin,
+  section,
 } from "./state.ts";
 import type {
   CharHit,
@@ -87,6 +88,17 @@ import {
   wordEndBackward,
   wordForward,
 } from "./text.ts";
+
+/** The end of a section each motion lands on, and which way it goes. */
+const SECTION_MOTIONS: Record<
+  "sectionNext" | "sectionPrev" | "sectionEndNext" | "sectionEndPrev",
+  readonly [SectionEdge, boolean]
+> = {
+  sectionNext: ["start", true],
+  sectionPrev: ["start", false],
+  sectionEndNext: ["end", true],
+  sectionEndPrev: ["end", false],
+};
 
 /** The target under the cursor: the link the chat drew, else the text of its line. */
 function uriUnder(state: State, styled: readonly string[]): string | null {
@@ -232,12 +244,14 @@ function counted(
       return scrollBy(state, count);
     case "scrollUp":
       return scrollBy(state, -count);
-    case "userMessageNext":
-    case "userMessagePrev": {
-      const forward = action === "userMessageNext";
+    case "sectionNext":
+    case "sectionPrev":
+    case "sectionEndNext":
+    case "sectionEndPrev": {
+      const [edge, forward] = SECTION_MOTIONS[action];
       let at = state;
       for (let step = 0; step < count; step++) {
-        at = { ...at, cursor: messageStart(at, forward) };
+        at = { ...at, cursor: section(at, edge, forward) };
       }
       return jumped(state, at.cursor);
     }
@@ -404,10 +418,13 @@ export function runAction(
     case "screenMiddle":
     case "screenBottom":
       return move(state, screenRow(state, SCREEN_EDGES[action], times));
-    case "userMessageNext":
-      return jumped(state, messageStart(state, true));
-    case "userMessagePrev":
-      return jumped(state, messageStart(state, false));
+    case "sectionNext":
+    case "sectionPrev":
+    case "sectionEndNext":
+    case "sectionEndPrev": {
+      const [edge, forward] = SECTION_MOTIONS[action];
+      return jumped(state, section(state, edge, forward));
+    }
     case "searchForward":
     case "searchBackward":
       return openSearch(state, action === "searchForward");
@@ -606,10 +623,13 @@ function motion(
       const at = bracketAhead(lines, state.cursor, state.breaks);
       return at === null ? null : matchingBracket(lines, at);
     }
-    case "userMessageNext":
-      return messageStart(state, true);
-    case "userMessagePrev":
-      return messageStart(state, false);
+    case "sectionNext":
+    case "sectionPrev":
+    case "sectionEndNext":
+    case "sectionEndPrev": {
+      const [edge, forward] = SECTION_MOTIONS[action];
+      return section(state, edge, forward);
+    }
     case "fileEnd":
       return { row: lines.length - 1, col: 0 };
     case "fileStart":
