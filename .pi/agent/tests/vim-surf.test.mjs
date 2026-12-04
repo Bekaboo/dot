@@ -5007,6 +5007,31 @@ describe("vim-surf", () => {
       ]);
     });
 
+    test("a put waits for the yank's clipboard write before reading it", async () => {
+      const pasted = [];
+      let release;
+      const written = new Promise((resolve) => {
+        release = resolve;
+      });
+      let ready = false;
+      const { view } = mount(["alpha"], {
+        copy: async () => {
+          await written;
+          ready = true;
+        },
+        readClipboard: async () => (ready ? "alpha\n" : null),
+        paste: (text, after, count, cursor) =>
+          pasted.push([text, after, count, cursor]),
+      });
+      view.perform("yankLine");
+      view.perform("putAfter");
+      await tick();
+      assert.deepEqual(pasted, [], "the read waits for the write");
+      release();
+      await tick();
+      assert.deepEqual(pasted, [["alpha\n", true, 1, { row: 0, col: 0 }]]);
+    });
+
     test("a put with an empty clipboard says so and keeps the reader open", async () => {
       const notices = [];
       const pasted = [];

@@ -2,11 +2,74 @@
  * The system clipboard: what `y` copies and what `p` pastes.
  *
  * Both directions are pi's own: writes through `copyToClipboard`, reads through
- * the native clipboard, which some terminals do not have.
+ * the same platform clipboard that writes to, so a Wayland copy reads back as
+ * a Wayland paste; some terminals have no clipboard at all.
  */
+
+import { spawn } from "node:child_process";
 
 import { copyToClipboard } from "@earendil-works/pi-coding-agent";
 import { getNativeClipboard } from "@earendil-works/pi-tui";
+
+/** How long a clipboard command may run before the read gives up on it. */
+const CLIPBOARD_TIMEOUT_MS = 5000;
+
+/** A clipboard reader: the command and its arguments. */
+interface ClipboardCommand {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+/**
+ * The clipboards the platform has, in the order pi's own copy tries them.
+ * Wayland and X11 keep separate ones, and pi-tui's native helper reads only
+ * X11, so under Wayland with XWayland a native read would find the stale X11
+ * clipboard rather than the text `wl-copy` wrote.
+ */
+function readerCommands(): readonly ClipboardCommand[] {
+  const commands: ClipboardCommand[] = [];
+  if (process.env.TERMUX_VERSION)
+    commands.push({ command: "termux-clipboard-get", args: [] });
+  if (process.platform !== "linux") return commands;
+  if (process.env.WAYLAND_DISPLAY)
+    commands.push({
+      command: "wl-paste",
+      args: ["--no-newline", "--type", "text"],
+    });
+  if (process.env.DISPLAY) {
+    commands.push({
+      command: "xclip",
+      args: ["-selection", "clipboard", "-out"],
+    });
+    commands.push({ command: "xsel", args: ["--clipboard", "--output"] });
+  }
+  return commands;
+}
+
+/** The text a clipboard command prints; undefined when it is missing or fails. */
+function runReader({
+  command,
+  args,
+}: ClipboardCommand): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "ignore"],
+      signal: AbortSignal.timeout(CLIPBOARD_TIMEOUT_MS),
+    });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (text: string | undefined): void => {
+      if (settled) return;
+      settled = true;
+      resolve(text);
+    };
+    child.on("error", () => finish(undefined));
+    child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    child.on("close", (code) =>
+      finish(code === 0 ? Buffer.concat(chunks).toString("utf8") : undefined),
+    );
+  });
+}
 
 /** Put a text on the system clipboard. */
 export function writeClipboard(text: string): Promise<void> {
@@ -15,5 +78,9 @@ export function writeClipboard(text: string): Promise<void> {
 
 /** What the system clipboard holds, or undefined where there is none to read. */
 export async function readClipboard(): Promise<string | null | undefined> {
+  for (const reader of readerCommands()) {
+    const text = await runReader(reader);
+    if (text !== undefined) return text === "" ? null : text;
+  }
   return await getNativeClipboard()?.getText();
 }

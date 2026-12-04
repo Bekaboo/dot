@@ -176,6 +176,8 @@ export class SurfView implements Component {
     readonly offset: number;
     readonly col: number;
   } | null = null;
+  /** The last clipboard write, awaited before a put reads it back. */
+  private clipboardWrite: Promise<void> = Promise.resolve();
   private readonly deps: SurfDeps;
   private readonly style: PaintStyle;
 
@@ -194,10 +196,11 @@ export class SurfView implements Component {
     close: (insert, cursor) => this.deps.close(insert, cursor),
     leave: (request) => this.deps.leave(request),
     notify: (text) => this.deps.notify(text, "warning"),
-    copy: (text) =>
-      void this.deps
-        .copy(text)
-        .catch((error: unknown) => this.fail("Copy failed", error)),
+    copy: (text) => {
+      this.clipboardWrite = this.clipboardWrite
+        .then(() => this.deps.copy(text))
+        .catch((error: unknown) => this.fail("Copy failed", error));
+    },
     paste: (register, after, count) =>
       void this.put(register, after, count).catch((error: unknown) =>
         this.fail("Paste failed", error),
@@ -495,8 +498,10 @@ export class SurfView implements Component {
     count: number,
   ): Promise<void> {
     // The read is asynchronous, so the put lands where the cursor was, not
-    // wherever a key pressed in the meantime left it.
+    // wherever a key pressed in the meantime left it. The write before it is
+    // awaited too: a clipboard read racing its own yank would find it empty.
     const cursor = this.state.cursor;
+    await this.clipboardWrite;
     const clipboard = await this.deps.readClipboard();
     const fallback = register ?? lastRegister();
     const text = clipboard === undefined ? fallback : clipboard;
