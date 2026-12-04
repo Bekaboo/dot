@@ -31,7 +31,7 @@ function isCaseSensitive(query: string): boolean {
 }
 
 /** Compiled literal matcher for repeated line scans; case-sensitive needs no regex. */
-type SearchMatcher =
+export type SearchMatcher =
   | { readonly literal: string }
   | { readonly pattern: RegExp };
 
