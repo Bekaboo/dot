@@ -65,7 +65,7 @@
  *     before it, so anything copied elsewhere pastes too; with no clipboard to
  *     read, the last yank
  * - Search:
- *   - `/` and `?` with `n`/`N`
+ *   - `/` and `?` with `n`/`N`, in the prompt as well as the transcript
  *   - `alt+/`/`alt+?` the same, but only inside the selection
  *   - `ctrl+g`/`ctrl+t` step the preview to the next and previous match
  *   - `*`/`#` for the word or selection under the cursor

@@ -120,6 +120,7 @@ export function findPosIndex(positions: readonly Pos[], target: Pos): number {
  *
  * @param wholeWord - Count only whole-word matches, as `*` and `#` do.
  * @param breaks - What joins each row to the next.
+ * @param scope - Selection a scoped search stays inside; null counts every row.
  */
 export function searchCount(
   lines: readonly string[],
@@ -127,9 +128,16 @@ export function searchCount(
   query: string,
   wholeWord = false,
   breaks: Breaks = [],
+  scope: Bounds | null = null,
 ): { readonly index: number; readonly count: number } {
   if (query === "") return { index: 0, count: 0 };
-  const hits = searchPositions(lines, breaks, compileSearch(query), wholeWord);
+  const hits = searchPositions(
+    lines,
+    breaks,
+    compileSearch(query),
+    wholeWord,
+    scope,
+  );
   const found = hits.findIndex(
     (hit) => hit.row === cursor.row && hit.col === cursor.col,
   );

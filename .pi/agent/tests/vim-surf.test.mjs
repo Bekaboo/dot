@@ -54,11 +54,13 @@ import {
   findScrollRect,
   foldAllBlocks,
   foldBlock,
+  hostRect,
   paintRows,
   plain,
   readChat,
   regionFromRect,
   searchBox,
+  searchBoxFrame,
   visibleSlice,
 } from "../extensions/vim-surf/rows.ts";
 import {
@@ -1724,6 +1726,17 @@ describe("vim-surf", () => {
         index: 0,
         count: 3,
       });
+      assert.deepEqual(
+        searchCount(buffer, { row: 0, col: 0 }, "o", false, [], {
+          start: { row: 0, col: 0 },
+          end: { row: 0, col: 6 },
+          linewise: false,
+          block: false,
+          toLineEnd: false,
+        }),
+        { index: 1, count: 2 },
+        "a scoped search counts only the matches the selection holds",
+      );
     });
 
     test("the query applies as it is typed, from where the search started", () => {
@@ -4158,6 +4171,49 @@ describe("vim-surf", () => {
       assert.doesNotMatch(plain(long[2]), /│\/q/, "and drops its head");
     });
 
+    test("the box's frame is its own rows, for a host that draws it itself", () => {
+      const box = searchBoxFrame(40, "/two", 4, DEFAULT_STYLE);
+      assert.equal(box.rows.length, 3, "the frame and its one query line");
+      assert.equal(box.width, 32, "thirty-two columns, as the reader draws it");
+      assert.equal(box.margin, 1, "one column clear of the host's right edge");
+      assert.match(plain(box.rows[0]), /^┌─{30}┐$/);
+      assert.match(plain(box.rows[1]), /^│\/two {26}│$/);
+      assert.match(plain(box.rows[2]), /^└─{30}┘$/);
+    });
+
+    test("hostRect finds the box of the container that draws a component", () => {
+      const editor = { kind: "editor" };
+      const wrapper = { children: [editor] };
+      const holder = { children: [wrapper] };
+      const tui = {
+        currentLayout: {
+          root: {
+            component: { kind: "root" },
+            rect: { x: 0, y: 0, width: 80, height: 24 },
+            children: [
+              {
+                component: { children: [holder] },
+                rect: { x: 0, y: 10, width: 80, height: 8 },
+                children: [
+                  {
+                    component: holder,
+                    rect: { x: 0, y: 20, width: 80, height: 3 },
+                    children: [],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      };
+      assert.deepEqual(
+        hostRect(tui, editor),
+        { x: 0, y: 20, width: 80, height: 3 },
+        "the closest container wins over the one around it",
+      );
+      assert.equal(hostRect({}, editor), undefined, "no frame, no box");
+    });
+
     test("the search box keeps the query cursor in view", () => {
       const rows = ["alpha", "beta", "gamma", "delta"];
       const home = searchBox(rows, 40, "/alpha beta", 1, MARK_STYLE);
@@ -5431,8 +5487,61 @@ describe("vim-surf", () => {
   describe("prompt editor", () => {
     const keybindings = new KeybindingsManager(TUI_KEYBINDINGS);
     const theme = { borderColor: (text) => text, selectList: {} };
-    const tui = () => ({ terminal: { rows: 24 }, requestRender() {} });
+    /** Row the prompt bar's top rule is drawn at in these tests' frame. */
+    const BAR_ROW = 20;
     const SEP = "\u0000";
+
+    /**
+     * A TUI stand-in: the terminal, Pi's last layout frame with the editor's
+     * container box in it, and the overlay stack the search box lands on.
+     *
+     * @param overlays - Overlays shown, which the tests read and hide.
+     * @param editor - Holds the editor once it is built; the container holds it.
+     * @param options - `columns` of the terminal, and `layout: false` for a TUI
+     *   that keeps no layout frame, as Pi's plain renderer does not.
+     */
+    function tui(overlays, editor, options = {}) {
+      const columns = options.columns ?? 80;
+      // Pi draws the editor inside a container, and the frame carries the
+      // container's box: the editor has no layout node of its own.
+      const holder = {
+        get children() {
+          return editor.current === undefined ? [] : [editor.current];
+        },
+      };
+      return {
+        terminal: { rows: 24, columns },
+        requestRender() {},
+        get currentLayout() {
+          if (options.layout === false) return undefined;
+          return {
+            root: {
+              component: { kind: "root" },
+              rect: { x: 0, y: 0, width: columns, height: 24 },
+              children: [
+                {
+                  component: holder,
+                  rect: { x: 0, y: BAR_ROW, width: columns, height: 3 },
+                  children: [],
+                },
+              ],
+            },
+          };
+        },
+        showOverlay(component, overlayOptions) {
+          const overlay = {
+            component,
+            options: overlayOptions,
+            hidden: false,
+            hide() {
+              overlay.hidden = true;
+            },
+          };
+          overlays.push(overlay);
+          return overlay;
+        },
+      };
+    }
 
     /** The terminal bytes for one key token, as the editor decodes them. */
     function bytes(token) {
@@ -5460,7 +5569,16 @@ describe("vim-surf", () => {
      */
     function open(options = {}) {
       keepRegister("");
-      const editor = new Editor(tui(), theme);
+      const calls = {
+        entered: 0,
+        copied: [],
+        notified: [],
+        clipboard: options.clipboard,
+        overlays: [],
+      };
+      const ref = { current: undefined };
+      const editor = new Editor(tui(calls.overlays, ref, options), theme);
+      ref.current = editor;
       let factory = () => editor;
       const ui = {
         getEditorComponent: () => factory,
@@ -5469,12 +5587,6 @@ describe("vim-surf", () => {
         },
       };
       const keys = options.keys ?? compileEditorKeys({}, keybindings);
-      const calls = {
-        entered: 0,
-        copied: [],
-        notified: [],
-        clipboard: options.clipboard,
-      };
       installPromptEntry(
         ui,
         "escape",
@@ -5937,6 +6049,17 @@ describe("vim-surf", () => {
       assert.deepEqual(at.cursor(), { line: 0, col: 11 });
     });
 
+    test("the word under the cursor searches the prompt", () => {
+      const at = open();
+      at.type("one two one");
+      at.leave();
+      at.press("fileStart");
+      at.press("searchWordForward");
+      assert.deepEqual(at.cursor(), { line: 0, col: 8 });
+      at.press("searchNext");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 }, "it wraps");
+    });
+
     test("a character delete fills the register a put reads", async () => {
       const at = open({ clipboard: null });
       at.type("abc");
@@ -6018,6 +6141,133 @@ describe("vim-surf", () => {
       assert.deepEqual(at.cursor(), { line: 0, col: 8 });
       at.press("searchNext");
       assert.deepEqual(at.cursor(), { line: 0, col: 0 }, "it wraps");
+    });
+
+    test("the query is drawn in a box just above the prompt bar", () => {
+      const at = open();
+      at.type("one two one");
+      at.leave();
+      at.press("fileStart");
+      at.press("searchForward");
+      at.type("one");
+      const box = at.calls.overlays[0];
+      assert.ok(box !== undefined, "the box is an overlay of its own");
+      assert.equal(box.options.nonCapturing, true, "the bar keeps the keys");
+      assert.equal(
+        box.options.row,
+        BAR_ROW - 3,
+        "the three rows ending where the bar begins",
+      );
+      assert.equal(
+        box.options.col,
+        80 - 32 - 1,
+        "at the terminal's right edge",
+      );
+      const rows = box.component.render(box.options.width).map(plain);
+      assert.match(rows[0], /^┌─+┐$/);
+      assert.match(rows[1], /│\/one/, "the query sits in the box");
+      assert.match(rows[1], /2\/2/, "with the match count beside it");
+      assert.match(rows[2], /^└─+┘$/);
+      const bar = at.wrapped.render(80);
+      assert.equal(bar.length, 3, "the bar keeps its rows");
+      assert.equal(plain(bar[1]), "one two one", "and its text");
+      at.wrapped.handleInput("\r");
+      assert.equal(box.hidden, true, "the box goes with the query");
+      at.press("searchBackward");
+      const backward = at.calls.overlays[1];
+      assert.match(
+        plain(backward.component.render(backward.options.width)[1]),
+        /│\?/,
+        "`?` asks the other way",
+      );
+    });
+
+    test("a TUI with no layout frame keeps the box in the bar", () => {
+      const at = open({ layout: false });
+      at.type("one two one");
+      at.leave();
+      at.press("fileStart");
+      at.press("searchForward");
+      at.type("one");
+      assert.equal(at.calls.overlays.length, 0, "there is no overlay to place");
+      const rows = at.wrapped.render(80).map(plain);
+      assert.equal(rows.length, 3, "the bar keeps its height");
+      assert.match(rows[0], /┌─+┐/, "the box top covers the bar's top rule");
+      assert.match(rows[1], /│\/one/, "the query covers the text row");
+      assert.match(rows[2], /└─+┘/, "the box bottom its bottom rule");
+    });
+
+    test("the prompt paints the matches the query has", () => {
+      const at = open();
+      at.type("one two one two");
+      at.leave();
+      at.press("fileStart");
+      assert.doesNotMatch(at.wrapped.render(80).join("\n"), /\x1b\[4m/);
+      at.press("searchForward");
+      at.type("two");
+      const painted = at.wrapped.render(80).join("\n");
+      assert.match(
+        painted,
+        /\x1b\[4mtwo\x1b\[24m/,
+        "a match away from the cursor is underlined",
+      );
+      at.press("cancel");
+      assert.doesNotMatch(
+        at.wrapped.render(80).join("\n"),
+        /\x1b\[4m/,
+        "cancelling the prompt takes the highlights away",
+      );
+    });
+
+    test("a query with no match says so in the box", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
+      at.press("searchForward");
+      at.type("zzz");
+      const box = at.calls.overlays[0];
+      const rows = box.component.render(box.options.width).map(plain);
+      assert.match(rows[1], /│\/zzz/, "the query sits in the box");
+      assert.match(rows[1], /No matches/);
+    });
+
+    test("the highlights come back when Pi's INSERT hands the text over", () => {
+      const at = open();
+      at.type("one two");
+      at.leave();
+      at.press("fileStart");
+      at.press("searchForward");
+      at.type("two");
+      at.wrapped.handleInput("\r");
+      at.press("insertBefore");
+      at.type("X");
+      assert.doesNotMatch(
+        at.wrapped.render(30).join("\n"),
+        /\x1b\[4m/,
+        "INSERT moves the text without the prompt reading where",
+      );
+      at.leave();
+      const painted = at.wrapped.render(30).join("\n");
+      assert.match(painted, /\x1b\[4mtwo\x1b\[24m/, "NORMAL reads it back");
+    });
+
+    test("a scoped search counts only the matches inside the selection", () => {
+      const at = open();
+      at.type("one two one");
+      at.leave();
+      at.press("fileStart");
+      at.press("select");
+      at.press("wordNext");
+      at.press("searchForwardWithinSelection");
+      at.type("one");
+      const box = at.calls.overlays[0];
+      const rows = box.component.render(box.options.width).map(plain);
+      assert.match(rows[1], /│\/one/, "the query sits in the box");
+      assert.match(
+        rows[1],
+        /1\/1/,
+        "the match past the selection is not counted",
+      );
     });
 
     test("the prompt leaves NORMAL for the reader, never INSERT", () => {

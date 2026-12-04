@@ -185,9 +185,7 @@ export function withCursorMarker(style: PaintStyle): PaintStyle {
 
 type Kind = "plain" | "cursor" | "selection" | "match" | "matchCurrent";
 
-/** Rows the search box takes, the share of the width it wants, and its floor. */
-const SEARCH_BOX_ROWS = 3;
-
+/** The share of the width the search box wants, and its floor. */
 const SEARCH_BOX_SHARE = 0.4;
 
 const SEARCH_BOX_MIN_WIDTH = 32;
@@ -195,7 +193,8 @@ const SEARCH_BOX_MIN_WIDTH = 32;
 /** Columns and rows the box keeps clear of the chat's edges, as Pi's search does. */
 const SEARCH_BOX_MARGIN = 1;
 
-interface Rect {
+/** A box in the terminal's own coordinates. */
+export interface Rect {
   x: number;
   y: number;
   width: number;
@@ -976,42 +975,33 @@ function paintStyledRow(
 }
 
 /**
- * Draw the search prompt in a box at the top-right corner, the way Pi's own
- * transcript search looks, rather than spending a row of the transcript on it.
- * The box is painted over the first rows, so the reader keeps its whole
- * viewport while the query is typed.
+ * One row of a search prompt, exactly `width` columns: the query with its
+ * cursor, and what the query matches so far, faintly at the right.
  *
- * @param rows - Painted rows, top first.
- * @param width - Columns each row has.
  * @param prompt - `/` or `?` followed by what has been typed.
- * @param style - Cursor paint for the cell after the query.
+ * @param cursor - Offset in `prompt` of the cell after the query's cursor.
+ * @param style - Paint for the cursor cell, `withCursorMarker` when the
+ *   terminal draws the cursor itself.
  * @param result - What the query matched so far, shown faintly at the right.
- * @returns The rows with the box composited in.
  */
-export function searchBox(
-  rows: string[],
-  width: number,
+export function searchLine(
   prompt: string,
   cursor: number,
+  width: number,
   style: PaintStyle,
   result = "",
-): string[] {
-  const boxWidth = Math.min(
-    width - SEARCH_BOX_MARGIN,
-    Math.max(SEARCH_BOX_MIN_WIDTH, Math.round(width * SEARCH_BOX_SHARE)),
-  );
-  const inner = Math.max(0, boxWidth - 2);
-  // The count keeps its two spaces clear of the query, or goes when the box is
+): string {
+  // The count keeps its two spaces clear of the query, or goes when the row is
   // too narrow to hold both.
   const label =
-    result === "" || visibleWidth(result) + 2 > inner
+    result === "" || visibleWidth(result) + 2 > width
       ? ""
       : style.dim(` ${result} `);
-  const inputWidth = Math.max(0, inner - visibleWidth(label));
+  const inputWidth = Math.max(0, width - visibleWidth(label));
   const total = visibleWidth(prompt);
   const at = visibleWidth(prompt.slice(0, cursor));
-  // A query wider than its part of the box scrolls just enough to keep the
-  // cursor in it, one column of the box being its cursor cell.
+  // A query wider than its part of the row scrolls just enough to keep the
+  // cursor in it, one column going to the cursor cell.
   const shown = Math.max(1, inputWidth - 1);
   const from = total > shown ? clamp(at - (shown - 1), 0, total - shown) : 0;
   const text = total > shown ? sliceByColumn(prompt, from, shown) : prompt;
@@ -1021,19 +1011,93 @@ export function searchBox(
     cursorCol: sliceByColumn(prompt.slice(0, cursor), from, at - from).length,
     matches: [],
   };
-  const line = `│${paintRow(input, inputWidth, style)}${label}│`;
-  const fits = rows.length >= SEARCH_BOX_ROWS + SEARCH_BOX_MARGIN;
-  const box = fits
-    ? [`┌${"─".repeat(inner)}┐`, line, `└${"─".repeat(inner)}┘`]
-    : [line];
-  const start = width - boxWidth - SEARCH_BOX_MARGIN;
+  return paintRow(input, inputWidth, style) + label;
+}
+
+/** The search box's frame: the rows it draws and the columns it takes. */
+export interface SearchBoxFrame {
+  /** Top rule, query line and bottom rule, `width` columns each. */
+  readonly rows: readonly string[];
+  /** Columns the frame covers. */
+  readonly width: number;
+  /** Columns it keeps clear of the host's right edge. */
+  readonly margin: number;
+}
+
+/**
+ * The search box for a host `width` columns wide: its frame with the query
+ * inside, as its own rows rather than composited over a block.
+ *
+ * @param width - Columns the host has.
+ * @param prompt - `/` or `?` followed by what has been typed.
+ * @param cursor - Offset in `prompt` of the cell after the query's cursor.
+ * @param style - Cursor paint for the cell after the query.
+ * @param result - What the query matched so far, shown faintly at the right.
+ */
+export function searchBoxFrame(
+  width: number,
+  prompt: string,
+  cursor: number,
+  style: PaintStyle,
+  result: string,
+): SearchBoxFrame {
+  const boxWidth = Math.min(
+    width - SEARCH_BOX_MARGIN,
+    Math.max(SEARCH_BOX_MIN_WIDTH, Math.round(width * SEARCH_BOX_SHARE)),
+  );
+  const inner = Math.max(0, boxWidth - 2);
+  return {
+    rows: [
+      `┌${"─".repeat(inner)}┐`,
+      `│${searchLine(prompt, cursor, inner, style, result)}│`,
+      `└${"─".repeat(inner)}┘`,
+    ],
+    width: boxWidth,
+    margin: SEARCH_BOX_MARGIN,
+  };
+}
+
+/** Where a box takes the rows it covers: one clear of the top, or the top rows. */
+export type BoxPlacement = "inset" | "flush";
+
+/**
+ * Draw the search prompt in a box at the top-right corner, the way Pi's own
+ * transcript search looks, rather than spending a row of the transcript on it.
+ * The box is painted over the first rows, so the reader keeps its whole
+ * viewport while the query is typed.
+ *
+ * @param rows - Painted rows, top first.
+ * @param width - Columns each row has.
+ * @param prompt - `/` or `?` followed by what has been typed.
+ * @param cursor - Offset in `prompt` of the cell after the query's cursor.
+ * @param style - Cursor paint for the cell after the query.
+ * @param result - What the query matched so far, shown faintly at the right.
+ * @param placement - One row clear of the block's top, the reader's placement,
+ *   or flush with it, for a block that has no row to spare. A block too short
+ *   for the box itself keeps its one query line, on its last row.
+ * @returns The rows with the box composited in.
+ */
+export function searchBox(
+  rows: string[],
+  width: number,
+  prompt: string,
+  cursor: number,
+  style: PaintStyle,
+  result = "",
+  placement: BoxPlacement = "inset",
+): string[] {
+  const box = searchBoxFrame(width, prompt, cursor, style, result);
+  const fits = rows.length >= box.rows.length + box.margin;
   // A viewport too short for the box keeps its one line, on the last row.
-  const top = fits ? SEARCH_BOX_MARGIN : rows.length - 1;
+  const top = placement === "flush" ? 0 : fits ? box.margin : rows.length - 1;
+  const frame =
+    placement === "flush" || fits ? box.rows : [box.rows[1] as string];
+  const start = width - box.width - box.margin;
   return rows.map((row, index) => {
-    const drawn = box[index - top];
+    const drawn = frame[index - top];
     return drawn === undefined
       ? row
-      : compositeTuiLine(row, drawn, start, boxWidth, width);
+      : compositeTuiLine(row, drawn, start, box.width, width);
   });
 }
 
@@ -1104,29 +1168,95 @@ export function regionFromRect(
   };
 }
 
-const isBox = (
-  value: unknown,
-): value is { rect?: Rect; children?: unknown[] } =>
+/** One box of pi-tui's layout tree: a component, its box and its children. */
+interface LayoutBox {
+  readonly component?: unknown;
+  readonly scrollView?: unknown;
+  readonly rect?: Rect;
+  readonly children?: unknown[];
+}
+
+const isBox = (value: unknown): value is LayoutBox =>
   typeof value === "object" && value !== null;
+
+/**
+ * Box of the first component in pi-tui's layout tree that `found` accepts,
+ * depth first.
+ *
+ * @param root - The layout frame's root box.
+ * @param found - Whether a box is the one wanted, by the component or scroll
+ *   view it holds.
+ */
+function findBoxRect(
+  root: unknown,
+  found: (box: LayoutBox) => boolean,
+): Rect | undefined {
+  const visit = (box: unknown): Rect | undefined => {
+    if (!isBox(box)) return undefined;
+    if (found(box)) return box.rect;
+    if (!Array.isArray(box.children)) return undefined;
+    for (const child of box.children) {
+      const rect = visit(child);
+      if (rect !== undefined) return rect;
+    }
+    return undefined;
+  };
+  return visit(root);
+}
 
 /** Box of `scrollView` in pi-tui's layout tree, by identity. */
 export function findScrollRect(
   layout: unknown,
   scrollView: unknown,
 ): Rect | undefined {
+  return findBoxRect(
+    (layout as { root?: unknown } | undefined)?.root,
+    (box) => box.scrollView === scrollView,
+  );
+}
+
+/**
+ * Whether `component` draws `child`, directly or inside containers of its own.
+ * The editor sits in a container of Pi's, and other extensions may wrap it in
+ * one more, so the box Pi lays the editor area out in belongs to a container
+ * rather than to the editor.
+ */
+function drawsComponent(component: unknown, child: unknown): boolean {
+  const children = (component as { children?: unknown[] } | undefined)
+    ?.children;
+  if (!Array.isArray(children)) return false;
+  return children.some(
+    (entry) => entry === child || drawsComponent(entry, child),
+  );
+}
+
+/**
+ * Box of the component that draws `child` in Pi's last layout frame, in the
+ * terminal's own coordinates; undefined while Pi keeps no layout frame, as its
+ * plain renderer does not.
+ *
+ * The closest box wins: a component with a layout node of its own is placed by
+ * itself, and one without, as the editor and its container are, is placed as
+ * part of the box that draws it.
+ *
+ * @param tui - Pi's TUI, whose `currentLayout` the fullscreen renderer fills in.
+ * @param child - The component to place, by identity.
+ */
+export function hostRect(tui: unknown, child: unknown): Rect | undefined {
+  const frame = (tui as { currentLayout?: { root?: unknown } }).currentLayout;
   const visit = (box: unknown): Rect | undefined => {
     if (!isBox(box)) return undefined;
-    if ((box as { scrollView?: unknown }).scrollView === scrollView) {
-      return box.rect;
+    if (Array.isArray(box.children)) {
+      for (const entry of box.children) {
+        const deeper = visit(entry);
+        if (deeper !== undefined) return deeper;
+      }
     }
-    if (!Array.isArray(box.children)) return undefined;
-    for (const child of box.children) {
-      const found = visit(child);
-      if (found !== undefined) return found;
-    }
-    return undefined;
+    return box.component === child || drawsComponent(box.component, child)
+      ? box.rect
+      : undefined;
   };
-  return visit((layout as { root?: unknown } | undefined)?.root);
+  return visit(frame?.root);
 }
 
 /**

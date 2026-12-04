@@ -21,7 +21,21 @@ import {
 } from "./config.ts";
 import { handleKey } from "./dispatch.ts";
 import { keepRegister, lastRegister } from "./register.ts";
-import { DEFAULT_STYLE, type PaintStyle } from "./rows.ts";
+import {
+  DEFAULT_STYLE,
+  hostRect,
+  type PaintStyle,
+  type SearchBoxFrame,
+  searchBox,
+  searchBoxFrame,
+} from "./rows.ts";
+import type { SearchMatcher, SearchPrompt } from "./search.ts";
+import {
+  compileSearch,
+  matchesOnRow,
+  scopeHolds,
+  searchCount,
+} from "./search.ts";
 import {
   copyRange,
   copyRows,
@@ -112,8 +126,15 @@ interface EditorLike {
     width: number,
   ): Array<{ logicalLine: number; startCol: number; length: number }>;
   tui?: {
-    terminal?: { rows?: number };
+    terminal?: { rows?: number; columns?: number };
     requestRender?(): void;
+    /** Pi's last layout frame, which its fullscreen renderer keeps. */
+    currentLayout?: unknown;
+    /** A passive overlay over the frame, which leaves the keyboard where it is. */
+    showOverlay?(
+      component: { render(width: number): string[] },
+      options: Record<string, unknown>,
+    ): { hide(): void };
   };
 }
 
@@ -161,6 +182,25 @@ export function enterInsert(): void {
 }
 
 /**
+ * The query's box, drawn as a non-capturing overlay on the rows above the
+ * prompt bar: the rows are covered, not moved, and the keyboard stays on the
+ * editor the query is typed into.
+ */
+class SearchBoxView {
+  private readonly session: PromptSession;
+
+  constructor(session: PromptSession) {
+    this.session = session;
+  }
+
+  render(_width: number): string[] {
+    return [...(this.session.boxFrame()?.rows ?? [])];
+  }
+
+  invalidate(): void {}
+}
+
+/**
  * The prompt's vim session: one wrapped editor, its mode, and its history.
  */
 class PromptSession {
@@ -195,6 +235,10 @@ class PromptSession {
   private changeIndex = -1;
   /** The last clipboard write, awaited before a put reads it back. */
   private clipboardWrite: Promise<void> = Promise.resolve();
+  /** The box over the rows above the bar, while a query is typed. */
+  private searchOverlay: { hide(): void } | null = null;
+  /** The overlay options that place that box, updated before every frame. */
+  private searchBoxOptions: Record<string, unknown> | null = null;
 
   constructor(
     editor: EditorLike,
@@ -409,16 +453,34 @@ class PromptSession {
       this.noteChange(before);
     }
     this.redoing = false;
+    this.syncSearchBox();
   }
 
-  /** Highlight the cells a Visual selection covers on the rendered prompt. */
-  paintVisual(lines: string[], width: number): string[] {
-    if (!isVisual(this.state)) return lines;
-    const bounds = selectionBounds(this.state);
+  /**
+   * Paint what NORMAL shows over Pi's own rendered prompt: the matches of the
+   * last search and the cells a Visual selection covers. A query being typed
+   * gets its box placed on the rows above the bar, or painted into the bar
+   * when the TUI cannot put an overlay there.
+   */
+  paint(lines: string[], width: number): string[] {
+    const painted = this.paintMarks(lines, width);
+    const prompt = this.state.prompt;
+    if (prompt === null) return painted;
+    if (this.searchOverlay === null)
+      return this.paintQuery(painted, width, prompt);
+    this.placeSearchBox();
+    return painted;
+  }
+
+  /** Paint the search matches and, in a Visual mode, the selected cells. */
+  private paintMarks(lines: string[], width: number): string[] {
+    const matcher = this.viewMatcher();
+    const bounds = isVisual(this.state) ? selectionBounds(this.state) : null;
+    if (matcher === null && bounds === null) return lines;
     const layout = this.editor.buildVisualLineMap?.(
       this.editor.lastWidth ?? width,
     );
-    if (bounds === null || layout === undefined) return lines;
+    if (layout === undefined) return lines;
     const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
     const padding = Math.min(this.editor.getPaddingX?.() ?? 0, maxPadding);
     const offset = this.editor.scrollOffset ?? 0;
@@ -427,18 +489,168 @@ class PromptSession {
     for (let index = 0; index < visible; index++) {
       const segment = layout[offset + index];
       if (segment === undefined) continue;
-      const range = selectionColumns(this.state, bounds, segment);
-      if (range === null) continue;
-      out[index + 1] = paintSelection(
+      const marks = this.marksOn(segment, bounds, matcher);
+      if (marks.length === 0) continue;
+      out[index + 1] = paintPromptMarks(
         out[index + 1] ?? "",
         padding,
-        range.from,
-        range.to,
+        marks,
         segment.startCol,
         this.style,
       );
     }
     return out;
+  }
+
+  /** The matcher the prompt's rows paint with, or null when no highlight is on. */
+  private viewMatcher(): SearchMatcher | null {
+    const query = this.state.searchQuery;
+    // INSERT is Pi's own: it edits the text without the prompt's state seeing
+    // it, so which columns a match covers is unknown until NORMAL reads it back.
+    if (
+      this.state.mode === "insert" ||
+      !this.state.searchHighlight ||
+      query === null ||
+      query === ""
+    ) {
+      return null;
+    }
+    return compileSearch(query);
+  }
+
+  /** The runs a Visual selection and the search matches mark on one rendered row. */
+  private marksOn(
+    segment: VisualSegment,
+    bounds: Bounds | null,
+    matcher: SearchMatcher | null,
+  ): PromptMark[] {
+    const marks: PromptMark[] = [];
+    if (bounds !== null) {
+      const range = selectionColumns(this.state, bounds, segment);
+      if (range !== null) marks.push({ ...range, kind: "selection" });
+    }
+    if (matcher === null) return marks;
+    const row = segment.logicalLine;
+    const text = this.state.lines[row] ?? "";
+    const scope = this.state.searchScope;
+    const cursor = this.state.cursor;
+    for (const hit of matchesOnRow(
+      this.state.lines,
+      this.state.breaks,
+      row,
+      matcher,
+      this.state.searchWholeWord,
+    )) {
+      if (scope !== null && !scopeHolds(scope, row, text, hit)) continue;
+      const from = Math.max(hit.start, segment.startCol);
+      const to = Math.min(hit.end, segment.startCol + segment.length);
+      if (to <= from) continue;
+      const current =
+        cursor.row === row && cursor.col >= hit.start && cursor.col < hit.end;
+      marks.push({ from, to, kind: current ? "matchCurrent" : "match" });
+    }
+    return marks;
+  }
+
+  /**
+   * Paint the query into the bar itself, for a TUI that keeps no layout frame
+   * to put the box above it: the box starts flush with the bar's top rule and
+   * overlaps the text, rather than lifting anything it holds.
+   */
+  private paintQuery(
+    lines: string[],
+    width: number,
+    prompt: SearchPrompt,
+  ): string[] {
+    return searchBox(
+      lines,
+      width,
+      this.queryLine(prompt),
+      1 + prompt.cursor,
+      this.style,
+      this.result(prompt),
+      "flush",
+    );
+  }
+
+  /**
+   * Show the box on the rows above the bar while the query is up, and take it
+   * down when the query ends. A TUI with no layout frame to place it, or no
+   * overlay, gets the in-bar box instead.
+   */
+  private syncSearchBox(): void {
+    const open = this.state.prompt !== null;
+    if (open === (this.searchOverlay !== null)) return;
+    if (!open) {
+      this.hideSearchBox();
+      return;
+    }
+    const tui = this.editor.tui;
+    if (tui?.showOverlay === undefined) return;
+    if (hostRect(tui, this.editor) === undefined) return;
+    // Non-capturing: the box draws over the transcript and the keyboard stays
+    // on Pi's editor, so the query keeps taking the keys.
+    const options: Record<string, unknown> = { nonCapturing: true };
+    this.searchBoxOptions = options;
+    this.searchOverlay = tui.showOverlay(new SearchBoxView(this), options);
+    this.placeSearchBox();
+  }
+
+  /** Take the box down, leaving the frame to Pi again. */
+  hideSearchBox(): void {
+    this.searchOverlay?.hide();
+    this.searchOverlay = null;
+    this.searchBoxOptions = null;
+  }
+
+  /**
+   * Size and place the box on the last rows above the prompt bar, before a
+   * frame: it ends where the bar begins, so no row is left between them.
+   */
+  private placeSearchBox(): void {
+    const options = this.searchBoxOptions;
+    const tui = this.editor.tui;
+    if (options === null || tui === undefined) return;
+    const rect = hostRect(tui, this.editor);
+    const box = this.boxFrame();
+    if (rect === undefined || box === null) return;
+    options.width = box.width;
+    options.row = Math.max(0, rect.y - box.rows.length);
+    options.col = Math.max(0, rect.x + rect.width - box.width - box.margin);
+  }
+
+  /** The box for the query as it stands, as the overlay component draws it. */
+  boxFrame(): SearchBoxFrame | null {
+    const prompt = this.state.prompt;
+    const columns = this.editor.tui?.terminal?.columns ?? 0;
+    if (prompt === null || columns < 1) return null;
+    return searchBoxFrame(
+      columns,
+      this.queryLine(prompt),
+      1 + prompt.cursor,
+      this.style,
+      this.result(prompt),
+    );
+  }
+
+  /** The query as vim's command line spells it, `/` or `?` first. */
+  private queryLine(prompt: SearchPrompt): string {
+    return `${this.state.searchForward ? "/" : "?"}${prompt.input}`;
+  }
+
+  /** What the query typed so far matches, for the faint count in the box. */
+  private result(prompt: SearchPrompt): string {
+    if (prompt.input === "") return "";
+    const { index, count } = searchCount(
+      this.state.lines,
+      this.state.cursor,
+      prompt.input,
+      this.state.searchWholeWord,
+      this.state.breaks,
+      this.state.searchScope,
+    );
+    if (count === 0) return "No matches";
+    return index === 0 ? "" : `${index}/${count}`;
   }
 
   /** Keep the keys that made a change, or drop the ones a motion left. */
@@ -1820,6 +2032,9 @@ export function installPromptEntry(
     }
     const handle = editor.handleInput.bind(editor);
     const session = new PromptSession(editor, options, handle);
+    // A replaced editor leaves its box behind otherwise: overlays outlive the
+    // session that asked for them.
+    promptEditor?.hideSearchBox();
     promptEditor = session;
     editor.handleInput = (data: string): void => {
       if (key !== null && session.entersReader(data, key)) {
@@ -1872,18 +2087,29 @@ function selectionColumns(
 }
 
 /**
- * Paint the selected logical columns of a rendered prompt row.
+ * A run of cells on one rendered prompt row that the prompt's marks paint. The
+ * columns are the prompt's own, so a row that soft-wraps one logical line
+ * keeps that line's coordinates.
+ */
+interface PromptMark {
+  readonly from: number;
+  readonly to: number;
+  readonly kind: "selection" | "match" | "matchCurrent";
+}
+
+/**
+ * Paint the marked logical columns of a rendered prompt row, keeping the
+ * escapes Pi drew into it.
  *
  * @param padding - The row's left padding, which is drawn before the text.
- * @param from - First selected column of the logical segment, inclusive.
- * @param to - Column after the selected part, exclusive.
- * @param startCol - Logical column the segment starts at.
+ * @param marks - Runs of logical columns, a selection before the matches it
+ *   covers so the selection wins where they meet.
+ * @param startCol - Logical column the rendered row starts at.
  */
-function paintSelection(
+function paintPromptMarks(
   line: string,
   padding: number,
-  from: number,
-  to: number,
+  marks: readonly PromptMark[],
   startCol: number,
   style: PaintStyle,
 ): string {
@@ -1892,10 +2118,20 @@ function paintSelection(
   let skip = padding;
   let source = startCol;
   let run = "";
+  let kind: PromptMark["kind"] | null = null;
   const flush = (): void => {
     if (run === "") return;
-    out += style.selection(run);
+    out += kind === null ? run : style[kind](run);
     run = "";
+  };
+  const kindOf = (offset: number, units: number): PromptMark["kind"] | null => {
+    let hit: PromptMark["kind"] | null = null;
+    for (const mark of marks) {
+      if (offset >= mark.to || offset + units <= mark.from) continue;
+      if (mark.kind === "selection") return "selection";
+      hit = mark.kind;
+    }
+    return hit;
   };
   const text = (chunk: string): void => {
     for (const { segment } of GRAPHEMES.segment(chunk)) {
@@ -1904,13 +2140,12 @@ function paintSelection(
         skip -= visibleWidth(segment);
         continue;
       }
-      const hit = source < to && source + segment.length > from;
-      if (hit) {
-        run += segment;
-      } else {
+      const next = kindOf(source, segment.length);
+      if (next !== kind) {
         flush();
-        out += segment;
+        kind = next;
       }
+      run += segment;
       source += segment.length;
     }
   };
@@ -1930,7 +2165,8 @@ function hideCursor(editor: EditorLike, session?: PromptSession): EditorLike {
   const render = editor.render?.bind(editor);
   if (render === undefined) return editor;
   editor.render = (width: number): string[] => {
-    const painted = session?.paintVisual(render(width), width) ?? render(width);
+    const lines = render(width);
+    const painted = session?.paint(lines, width) ?? lines;
     // While surfing, the marker that positions the hardware cursor and the fake
     // cursor cell both go: the reader shows the only cursor.
     return surfing
