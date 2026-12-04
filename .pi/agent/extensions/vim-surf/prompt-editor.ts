@@ -45,6 +45,7 @@ import {
   isIdle,
   lastRow,
   move,
+  setHeight,
 } from "./state.ts";
 import type { Bounds, Pos } from "./text.ts";
 import { clamp, comparePos, FINAL_NEWLINE, selectionOnRow } from "./text.ts";
@@ -467,6 +468,11 @@ class PromptSession {
       cursor.line === this.state.cursor.row &&
       cursor.col === this.state.cursor.col
     ) {
+      // The text is the state's own -- a put wrote both -- but the rows it
+      // fills belong to the editor's layout, and a put grows the prompt
+      // without the text here changing. Read them again before the keys that
+      // measure a page read a stale window.
+      this.state = setHeight(this.state, this.height());
       return;
     }
     this.state = this.readState("normal");

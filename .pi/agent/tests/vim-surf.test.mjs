@@ -5763,6 +5763,27 @@ describe("vim-surf", () => {
       assert.equal(rows.text(), "row\nrow\ntail");
     });
 
+    test("a put updates the prompt height the page keys use", async () => {
+      const rows = Array.from({ length: 30 }, (_, index) => `row ${index}`);
+      const at = open({ clipboard: `${rows.join("\n")}\n` });
+      at.type("tail");
+      at.leave();
+      at.press("fileStart");
+      at.press("putAfter");
+      await tick();
+      // Pi's next frame lays the grown prompt out, and the page the motions
+      // measure is the one that frame shows.
+      at.editor.render(80);
+      const page = at.editor.renderedVisibleLineCount;
+
+      at.press("fileStart");
+      at.press("halfPageDown");
+      assert.equal(at.cursor().line, Math.floor(page / 2));
+      at.press("fileStart");
+      at.press("pageDown");
+      assert.equal(at.cursor().line, page - 2);
+    });
+
     test("undo and redo walk the edits", () => {
       const at = open();
       at.type("alpha beta");
