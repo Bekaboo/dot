@@ -5990,6 +5990,28 @@ describe("vim-surf", () => {
       );
     });
 
+    test("a blockwise put replaces the rectangle on every row it covers", async () => {
+      const put = async (clipboard) => {
+        const at = open({ clipboard });
+        at.type("abcd\nefgh\nijkl");
+        at.leave();
+        at.press("fileStart");
+        at.press("right");
+        at.press("selectBlock");
+        at.press("down");
+        at.press("right");
+        at.press("putBefore");
+        await tick();
+        return at.text();
+      };
+      assert.equal(await put("XY"), "aXYd\neXYh\nijkl");
+      assert.equal(
+        await put("12\n"),
+        "12\nad\neh\nijkl",
+        "a register with rows lands once, at the rectangle's corner",
+      );
+    });
+
     test("a put prefers the system clipboard and falls back to the register", async () => {
       const at = open({ clipboard: undefined });
       at.type("one two");

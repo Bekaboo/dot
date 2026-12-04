@@ -1043,14 +1043,21 @@ class PromptSession {
     } else {
       const removed = selectedRegister(base, bounds);
       const left = leaveVisual(base);
+      // Both visual puts replace what the selection covers, so a block removes
+      // its rectangle rather than one run of characters across its rows.
       const cleared = bounds.linewise
         ? deleteRows(left, bounds.start.row, bounds.end.row)
-        : deleteChars(left, bounds.start, bounds.end);
+        : bounds.block
+          ? deleteBlock(left, bounds)
+          : deleteChars(left, bounds.start, bounds.end);
       // Both visual puts put the text where the selection began. Deleting leaves
       // the cursor on the last character before it, which clamping drops when
       // the selection reached the end of the line; the start itself still says
       // where the text goes, so it keeps the space the selection followed.
-      next = putText({ ...cleared, cursor: bounds.start }, text, false, count);
+      const target = { ...cleared, cursor: bounds.start };
+      next = bounds.block
+        ? putOnBlockRows(target, text, count, bounds)
+        : putText(target, text, false, count);
       // Vim's Visual `p` leaves the text it replaced in the unnamed register,
       // so a later put can reach it; Visual `P` leaves the register alone.
       if (after) {
@@ -1942,6 +1949,31 @@ function putText(
   const body = repeated.replace(FINAL_NEWLINE, "");
   if (rows) return putRows(state, body, after);
   return putChars(state, body, after);
+}
+
+/**
+ * A block selection's put: vim puts a register without rows of its own into
+ * every row of the rectangle, and one that has rows once, at its corner.
+ *
+ * @param bounds - The rectangle, whose text has already been deleted.
+ */
+function putOnBlockRows(
+  state: State,
+  text: string,
+  count: number,
+  bounds: Bounds,
+): State {
+  if (text.includes("\n")) return putText(state, text, false, count);
+  const body = text.repeat(Math.max(1, count));
+  let at = state;
+  for (let row = bounds.start.row; row <= bounds.end.row; row++) {
+    at = putChars(
+      { ...at, cursor: { row, col: bounds.start.col } },
+      body,
+      false,
+    );
+  }
+  return at;
 }
 
 function putRows(state: State, body: string, after: boolean): State {
