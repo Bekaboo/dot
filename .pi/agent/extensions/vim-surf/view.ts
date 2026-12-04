@@ -116,7 +116,7 @@ interface SurfDeps {
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
   close(insert: boolean, cursor: Pos): void;
   /** Leave the reader and put `text` in the prompt, as `p` or `P` would. */
-  paste(text: string, after: boolean, cursor: Pos): void;
+  paste(text: string, after: boolean, count: number, cursor: Pos): void;
   /**
    * The system clipboard's text, whole rows marked with a final newline; null
    * when it holds none, and undefined where there is no clipboard to read, as
@@ -198,8 +198,8 @@ export class SurfView implements Component {
       void this.deps
         .copy(text)
         .catch((error: unknown) => this.fail("Copy failed", error)),
-    paste: (register, after) =>
-      void this.put(register, after).catch((error: unknown) =>
+    paste: (register, after, count) =>
+      void this.put(register, after, count).catch((error: unknown) =>
         this.fail("Paste failed", error),
       ),
     open: (target) =>
@@ -487,8 +487,13 @@ export class SurfView implements Component {
    * @param register - The reader's last yank, in the clipboard's shape; null
    *   before the first one.
    * @param after - True for `p`, which puts below the rows or after the character.
+   * @param count - How many times the put repeats, as `3p` asks.
    */
-  private async put(register: string | null, after: boolean): Promise<void> {
+  private async put(
+    register: string | null,
+    after: boolean,
+    count: number,
+  ): Promise<void> {
     // The read is asynchronous, so the put lands where the cursor was, not
     // wherever a key pressed in the meantime left it.
     const cursor = this.state.cursor;
@@ -499,7 +504,7 @@ export class SurfView implements Component {
       this.deps.notify("Nothing to paste", "warning");
       return;
     }
-    this.deps.paste(text, after, cursor);
+    this.deps.paste(text, after, count, cursor);
   }
 
   /** `za`, `zo` and `zc`: fold the thinking or tool output the cursor is in. */

@@ -769,6 +769,7 @@ class PromptSession {
   private async put(
     register: string | null,
     after: boolean,
+    count: number,
     at: Pos,
     source: State,
     keys: string[] | null,
@@ -780,11 +781,12 @@ class PromptSession {
       this.options.notify("Nothing to paste", "warning");
       return;
     }
-    this.putTextAt(text, after, at, source, keys);
+    this.putTextAt(text, after, count, at, source, keys);
   }
 
   /**
-   * Put `text` at `at`, replacing the selection when a Visual mode is on.
+   * Put `text` at `at` `count` times over, replacing the selection when a
+   * Visual mode is on.
    *
    * @param source - The state the put was asked for; an asynchronous read
    *   applies to it, not to whatever a later key left behind.
@@ -793,6 +795,7 @@ class PromptSession {
   private putTextAt(
     text: string,
     after: boolean,
+    count: number,
     at: Pos,
     source: State = this.state,
     keys: string[] | null = null,
@@ -810,14 +813,14 @@ class PromptSession {
     const bounds = selectionBounds(base);
     let next: State;
     if (bounds === null) {
-      next = putText(base, text, after);
+      next = putText(base, text, after, count);
     } else {
       const removed = selectedRegister(base, bounds);
       const left = leaveVisual(base);
       const cleared = bounds.linewise
         ? deleteRows(left, bounds.start.row, bounds.end.row)
         : deleteChars(left, bounds.start, bounds.end);
-      next = putText(cleared, text, false);
+      next = putText(cleared, text, false, count);
       // Vim's Visual `p` leaves the text it replaced in the unnamed register,
       // so a later put can reach it; Visual `P` leaves the register alone.
       if (after) {
@@ -835,9 +838,9 @@ class PromptSession {
   }
 
   /** A paste from the transcript lands where this prompt's cursor stands. */
-  paste(text: string, after: boolean): void {
+  paste(text: string, after: boolean, count: number): void {
     const at = { row: this.state.cursor.row, col: this.state.cursor.col };
-    this.putTextAt(text, after, at);
+    this.putTextAt(text, after, count, at);
   }
 
   /** Take the put's keys for `.`; null while a replay records nothing. */
@@ -860,11 +863,11 @@ class PromptSession {
           this.options.notify("Copy failed", "warning");
         });
     },
-    paste: (register, after) => {
+    paste: (register, after, count) => {
       const keys = this.captureChange();
       const source = this.state;
       const at = { row: source.cursor.row, col: source.cursor.col };
-      void this.put(register, after, at, source, keys).catch(() => {
+      void this.put(register, after, count, at, source, keys).catch(() => {
         this.options.notify("Paste failed", "warning");
       });
     },
@@ -1633,10 +1636,20 @@ function replaceSelectedChars(state: State, char: string): State {
   return place(leaveVisual(state), lines, bounds.start);
 }
 
-/** Put text from `p` or `P` at the cursor, linewise when it ends with a newline. */
-function putText(state: State, text: string, after: boolean): State {
-  const rows = FINAL_NEWLINE.test(text);
-  const body = text.replace(FINAL_NEWLINE, "");
+/**
+ * Put text from `p` or `P` at the cursor, linewise when it ends with a newline;
+ * `count` puts the register's text that many times over, as vim's counted put
+ * does, so whole rows stack again and characters repeat.
+ */
+function putText(
+  state: State,
+  text: string,
+  after: boolean,
+  count: number,
+): State {
+  const repeated = text.repeat(Math.max(1, count));
+  const rows = FINAL_NEWLINE.test(repeated);
+  const body = repeated.replace(FINAL_NEWLINE, "");
   if (rows) return putRows(state, body, after);
   return putChars(state, body, after);
 }
@@ -1750,9 +1763,10 @@ function selectedRegister(state: State, bounds: Bounds): string {
  *
  * @param text - The clipboard's text, whose final newline marks whole rows.
  * @param after - True for `p`, which puts below the rows or after the character.
+ * @param count - How many times the put repeats, as `3p` asks.
  */
-export function pasteIntoPrompt(text: string, after: boolean): void {
-  promptEditor?.paste(text, after);
+export function pasteIntoPrompt(text: string, after: boolean, count = 1): void {
+  promptEditor?.paste(text, after, count);
 }
 
 /**

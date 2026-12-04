@@ -332,7 +332,7 @@ export function runAction(
       );
     case "putAfter":
     case "putBefore":
-      effects.paste(state.register, action === "putAfter");
+      effects.paste(state.register, action === "putAfter", times);
       return state;
     case "yankToEnd":
       // `Y` copies to the end of the line, except in a selection, where vim

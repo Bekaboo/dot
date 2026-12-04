@@ -106,8 +106,8 @@ const recordingEffects = () => {
     },
     notify: (text) => void calls.push({ type: "notice", text }),
     copy: (text) => void calls.push({ type: "copy", text }),
-    paste: (register, after) =>
-      void calls.push({ type: "paste", register, after }),
+    paste: (register, after, count) =>
+      void calls.push({ type: "paste", register, after, count }),
     open: (target) => void calls.push(target),
     fold: (mode) => void calls.push({ type: "fold", mode }),
     foldAll: (mode) => void calls.push({ type: "foldAll", mode }),
@@ -1302,11 +1302,13 @@ describe("vim-surf", () => {
         type: "paste",
         register: null,
         after: true,
+        count: 1,
       });
       assert.deepEqual(put(DEFAULT_KEYS.putBefore[0]), {
         type: "paste",
         register: null,
         after: false,
+        count: 1,
       });
     });
 
@@ -1324,6 +1326,7 @@ describe("vim-surf", () => {
         type: "paste",
         register: "tail\n",
         after: true,
+        count: 1,
       });
     });
 
@@ -4640,14 +4643,17 @@ describe("vim-surf", () => {
       const pasted = [];
       const { view } = mount(["alpha"], {
         readClipboard: async () => "copied elsewhere",
-        paste: (text, after, cursor) => pasted.push([text, after, cursor]),
+        paste: (text, after, count, cursor) =>
+          pasted.push([text, after, count, cursor]),
       });
       view.perform("putAfter");
       view.perform("putBefore");
+      view.perform("putAfter", 100);
       await tick();
       assert.deepEqual(pasted, [
-        ["copied elsewhere", true, { row: 0, col: 0 }],
-        ["copied elsewhere", false, { row: 0, col: 0 }],
+        ["copied elsewhere", true, 1, { row: 0, col: 0 }],
+        ["copied elsewhere", false, 1, { row: 0, col: 0 }],
+        ["copied elsewhere", true, 100, { row: 0, col: 0 }],
       ]);
     });
 
@@ -4673,7 +4679,8 @@ describe("vim-surf", () => {
       const notices = [];
       const { view } = mount(["alpha"], {
         readClipboard: async () => undefined,
-        paste: (text, after, cursor) => pasted.push([text, after, cursor]),
+        paste: (text, after, count, cursor) =>
+          pasted.push([text, after, count, cursor]),
         notify: (text, level) => notices.push([text, level]),
       });
       view.perform("putAfter");
@@ -4686,8 +4693,8 @@ describe("vim-surf", () => {
       view.perform("putBefore");
       await tick();
       assert.deepEqual(pasted, [
-        ["alpha\n", true, { row: 0, col: 0 }],
-        ["alpha\n", false, { row: 0, col: 0 }],
+        ["alpha\n", true, 1, { row: 0, col: 0 }],
+        ["alpha\n", false, 1, { row: 0, col: 0 }],
       ]);
     });
 
@@ -5735,6 +5742,25 @@ describe("vim-surf", () => {
       clipboard.press("putAfter");
       await tick();
       assert.equal(clipboard.text(), "one twofrom system");
+    });
+
+    test("a counted put repeats the text it puts", async () => {
+      const chars = open({ clipboard: "x" });
+      chars.type("ab");
+      chars.leave();
+      chars.press("fileStart");
+      chars.press("lineEnd");
+      chars.press("putAfter", 3);
+      await tick();
+      assert.equal(chars.text(), "abxxx");
+
+      const rows = open({ clipboard: "row\n" });
+      rows.type("tail");
+      rows.leave();
+      rows.press("fileStart");
+      rows.press("putBefore", 2);
+      await tick();
+      assert.equal(rows.text(), "row\nrow\ntail");
     });
 
     test("undo and redo walk the edits", () => {

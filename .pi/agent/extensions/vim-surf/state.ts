@@ -102,7 +102,11 @@ export interface ActionEffects {
   leave(request: Leave): boolean;
   notify(text: string): void;
   copy(text: string): void;
-  paste(register: string | null, after: boolean): void;
+  /**
+   * Put the clipboard at the cursor, `count` times over as vim's counted put
+   * does; `after` is `p`, which puts below the rows or after the character.
+   */
+  paste(register: string | null, after: boolean, count: number): void;
   open(target: OpenTarget): void;
   fold(mode: FoldMode): void;
   foldAll(mode: FoldAllMode): void;

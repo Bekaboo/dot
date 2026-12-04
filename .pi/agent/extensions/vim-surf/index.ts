@@ -377,9 +377,9 @@ class Surf {
         this.returnToPrompt(tui, done, cursor);
         if (insert) enterInsert();
       },
-      paste: (text, after, cursor) => {
+      paste: (text, after, count, cursor) => {
         this.returnToPrompt(tui, done, cursor);
-        pasteIntoPrompt(text, after);
+        pasteIntoPrompt(text, after, count);
       },
     });
   }
