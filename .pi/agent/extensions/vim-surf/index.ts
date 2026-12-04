@@ -37,7 +37,8 @@
  *   - `v` after `d`/`c`/`y` forces a character-wise, inclusive motion
  *   - `x`/`X`, `s`/`S`, `r<char>`, `~`, `D`/`C`, `J`
  *   - `>`/`<` and `>>`/`<<` shift rows; like `d`, `>` takes any motion or
- *     text object and always covers whole rows: `>ip`, `<ap`, `>j`
+ *     text object and always covers whole rows: `>ip`, `<ap`, `>j`. One step
+ *     is `vimSurf.shiftwidth` columns
  *   - `gu`/`gU` case operators, `gq`/`gw` reflow
  *   - `u`/`ctrl+r` undo and redo, `.` repeats the last change, `g;`/`g,` walk
  *     the change list
@@ -183,6 +184,7 @@ class Surf {
         () => this.requestOpen(),
         {
           keys: this.config.promptKeys,
+          shiftwidth: this.config.shiftwidth,
           readClipboard,
           copy: writeClipboard,
           notify: (text, level) => ctx.ui.notify(text, level),

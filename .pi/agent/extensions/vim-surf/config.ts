@@ -24,6 +24,9 @@ const SETTINGS_FILE = "settings.json";
 /** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
 export const DEFAULT_SCROLLOFF = 0;
 
+/** Columns `>` and `<` shift a row by, vim's `shiftwidth`. */
+export const DEFAULT_SHIFTWIDTH = 2;
+
 /**
  * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
  * `vimSurf.keys` are this object's keys.
@@ -353,6 +356,8 @@ export interface Config {
   readonly thinkingHidden: boolean;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
   readonly scrolloff: number;
+  /** Columns `>` and `<` shift a row by; vim's `shiftwidth`. */
+  readonly shiftwidth: number;
   /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
   readonly pad: number;
   /** Keys the transcript reader dispatches. */
@@ -607,6 +612,7 @@ export function readConfig(settings: unknown): Config {
       fromPrompt: ENTRY_KEYS.fromPrompt[0],
       thinkingHidden,
       scrolloff: DEFAULT_SCROLLOFF,
+      shiftwidth: DEFAULT_SHIFTWIDTH,
       pad,
       keys: compileKeys(),
       promptKeys: compileEditorKeys(),
@@ -618,10 +624,11 @@ export function readConfig(settings: unknown): Config {
       name !== "open" &&
       name !== "fromPrompt" &&
       name !== "scrolloff" &&
+      name !== "shiftwidth" &&
       name !== "keys"
     ) {
       throw new Error(
-        `${SETTINGS_KEY}.${name}: not a setting (open, fromPrompt, scrolloff, keys)`,
+        `${SETTINGS_KEY}.${name}: not a setting (open, fromPrompt, scrolloff, shiftwidth, keys)`,
       );
     }
   }
@@ -633,6 +640,7 @@ export function readConfig(settings: unknown): Config {
     fromPrompt: promptKey(raw.fromPrompt),
     thinkingHidden,
     scrolloff: scrolloffSetting(raw.scrolloff),
+    shiftwidth: shiftwidthSetting(raw.shiftwidth),
     pad,
     keys: compileKeys(keys),
     promptKeys: compileEditorKeys(keys),
@@ -669,6 +677,17 @@ function scrolloffSetting(value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
     throw new Error(
       `${SETTINGS_KEY}.scrolloff: ${JSON.stringify(value)} is not a whole number of rows`,
+    );
+  }
+  return value;
+}
+
+/** `vimSurf.shiftwidth`: columns `>` and `<` shift a row by, at least one. */
+function shiftwidthSetting(value: unknown): number {
+  if (value === undefined) return DEFAULT_SHIFTWIDTH;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error(
+      `${SETTINGS_KEY}.shiftwidth: ${JSON.stringify(value)} is not a whole number of columns`,
     );
   }
   return value;

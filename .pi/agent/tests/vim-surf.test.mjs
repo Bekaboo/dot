@@ -29,6 +29,7 @@ import {
   compileKeys,
   DEFAULT_KEYS,
   DEFAULT_SCROLLOFF,
+  DEFAULT_SHIFTWIDTH,
   ENTRY_KEYS,
   loadConfig,
   normalizeKey,
@@ -874,6 +875,19 @@ describe("vim-surf", () => {
         assert.throws(
           () => readConfig({ vimSurf: { scrolloff: bad } }),
           /vimSurf\.scrolloff/,
+          JSON.stringify(bad),
+        );
+      }
+    });
+
+    test("shiftwidth is a whole number of columns, two unless it is set", () => {
+      assert.equal(readConfig({}).shiftwidth, DEFAULT_SHIFTWIDTH);
+      assert.equal(readConfig({ vimSurf: {} }).shiftwidth, 2);
+      assert.equal(readConfig({ vimSurf: { shiftwidth: 4 } }).shiftwidth, 4);
+      for (const bad of [0, -2, 1.5, "4", null]) {
+        assert.throws(
+          () => readConfig({ vimSurf: { shiftwidth: bad } }),
+          /vimSurf\.shiftwidth/,
           JSON.stringify(bad),
         );
       }
@@ -5640,6 +5654,7 @@ describe("vim-surf", () => {
         },
         {
           keys,
+          shiftwidth: options.shiftwidth,
           readClipboard: options.readClipboard ?? (async () => calls.clipboard),
           copy:
             options.copy ??
@@ -5842,6 +5857,30 @@ describe("vim-surf", () => {
       at.press("fileStart");
       at.press("outdentLine", 2);
       assert.equal(at.text(), "one\ntwo\nthree");
+    });
+
+    test("shiftwidth sets how far `>` and `<` move a row", () => {
+      const at = open({ shiftwidth: 4 });
+      at.type("one\ntwo");
+      at.leave();
+      at.press("fileStart");
+      at.press("indentLine", 2);
+      assert.equal(at.text(), "    one\n    two");
+
+      at.press("fileStart");
+      at.press("outdentLine", 2);
+      assert.equal(at.text(), "one\ntwo");
+
+      at.press("insertBefore");
+      at.type("  ");
+      at.leave();
+      at.press("fileStart");
+      at.press("outdentLine");
+      assert.equal(
+        at.text(),
+        "one\ntwo",
+        "a short indent loses the spaces it has, not a whole step",
+      );
     });
 
     test("a shift with no range reports nothing to shift", () => {

@@ -15,6 +15,7 @@ import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Action, Keymap } from "./config.ts";
 import {
   compileEditorKeys,
+  DEFAULT_SHIFTWIDTH,
   KEY_OPTIONS,
   normalizeKey,
   typedChar,
@@ -48,6 +49,7 @@ import type {
   ActionEffects,
   ActionRunner,
   OpenTarget,
+  OperatorApplier,
   OperatorRange,
   State,
 } from "./state.ts";
@@ -84,6 +86,8 @@ type ClipboardReader = () => Promise<string | null | undefined>;
 export interface PromptOptions {
   /** Keys the prompt dispatches; the reader's, plus the editing keys. */
   readonly keys?: Keymap;
+  /** Columns `>` and `<` shift a row by; `vimSurf.shiftwidth`. */
+  readonly shiftwidth?: number;
   readonly readClipboard?: ClipboardReader;
   readonly copy?: (text: string) => Promise<void>;
   readonly notify?: (
@@ -209,6 +213,7 @@ class PromptSession {
   private readonly options: Required<PromptOptions>;
   private readonly style: PaintStyle;
   private readonly runner: ReturnType<typeof promptRunner>;
+  private readonly operator: OperatorApplier;
   private state: State;
   private redoStack: Snapshot[] = [];
   private redoing = false;
@@ -249,6 +254,7 @@ class PromptSession {
     this.forwardKey = forwardKey;
     this.options = {
       keys: options.keys ?? compileEditorKeys(),
+      shiftwidth: options.shiftwidth ?? DEFAULT_SHIFTWIDTH,
       readClipboard: options.readClipboard ?? readClipboard,
       copy: options.copy ?? writeClipboard,
       notify: options.notify ?? (() => {}),
@@ -258,6 +264,7 @@ class PromptSession {
     this.style = this.options.style;
     this.state = this.readState("insert");
     const hooks: PromptHooks = {
+      shiftwidth: this.options.shiftwidth,
       undo: () => this.undo(),
       redo: () => this.redo(),
       repeat: (_state, count) => this.replay(count),
@@ -268,6 +275,7 @@ class PromptSession {
         this.displayMove(state, action, count),
     };
     this.runner = promptRunner(hooks);
+    this.operator = promptOperator(this.options.shiftwidth);
   }
 
   /** Whether this key leaves the prompt for the reader. */
@@ -442,7 +450,7 @@ class PromptSession {
         token,
         this.options.keys,
         [],
-        { run: this.runner, operate: promptOperator },
+        { run: this.runner, operate: this.operator },
       );
       if (next.mode === "insert" || next.mode === "replace") {
         this.beginInsert(next);
@@ -1101,11 +1109,11 @@ class PromptSession {
 
 /* The prompt's editing table. It shares the reader's state, motions, objects
  * and search; only the edits are new. */
-/** Columns one indent step adds. */
-const INDENT = "  ";
 
-/** What the prompt's own history needs from the editor it edits. */
+/** What the prompt's edits need from the session they run in. */
 interface PromptHooks {
+  /** Columns `>` and `<` shift a row by. */
+  readonly shiftwidth: number;
   /** Take the editor back one change. */
   undo(): State;
   /** Put back the change the last undo took away. */
@@ -1188,17 +1196,30 @@ function promptRunner(hooks: PromptHooks): ActionRunner {
   };
 }
 
-/** The prompt's operator: yank, delete, change, shift or reformat the range it found. */
-function promptOperator(
+/**
+ * The prompt's operator: yank, delete, change, shift or reformat the range it
+ * found.
+ *
+ * @param shiftwidth - Columns a shift adds, `vimSurf.shiftwidth`.
+ */
+function promptOperator(shiftwidth: number): OperatorApplier {
+  return (state, effects, action, range) => {
+    if (range === null) {
+      effects.notify(nothingTo(action));
+      return clearOperator(state);
+    }
+    return applyOperator(state, effects, action, range, shiftwidth);
+  };
+}
+
+/** Apply one operator to the range it found. */
+function applyOperator(
   state: State,
   effects: ActionEffects,
   action: Action,
-  range: OperatorRange | null,
+  range: OperatorRange,
+  shiftwidth: number,
 ): State {
-  if (range === null) {
-    effects.notify(nothingTo(action));
-    return clearOperator(state);
-  }
   if ("code" in range) {
     return action === "yank"
       ? runAction(state, "yankCode", effects)
@@ -1233,6 +1254,7 @@ function promptOperator(
       range.start.row,
       range.end.row,
       action === "indentLine" ? 1 : -1,
+      shiftwidth,
     );
   }
   return clearOperator(state);
@@ -1388,16 +1410,23 @@ function runEdit(
       return isVisual(state) ? joinSelection(state) : joinLines(state, count);
     case "indentLine":
       return isVisual(state)
-        ? indentSelection(state, 1)
-        : indentRange(state, state.cursor.row, state.cursor.row + count - 1, 1);
+        ? indentSelection(state, 1, hooks.shiftwidth)
+        : indentRange(
+            state,
+            state.cursor.row,
+            state.cursor.row + count - 1,
+            1,
+            hooks.shiftwidth,
+          );
     case "outdentLine":
       return isVisual(state)
-        ? indentSelection(state, -1)
+        ? indentSelection(state, -1, hooks.shiftwidth)
         : indentRange(
             state,
             state.cursor.row,
             state.cursor.row + count - 1,
             -1,
+            hooks.shiftwidth,
           );
     case "lowerCase":
       return isVisual(state)
@@ -1746,38 +1775,53 @@ function joinTwo(state: State, row: number): State {
   });
 }
 
-/** `>>` and `<<`: add or remove one indent step on each row, as `>motion` does. */
+/**
+ * `>>` and `<<`: add or remove one shift step on each row, as `>motion` does.
+ *
+ * @param shiftwidth - Columns one step is; vim's `shiftwidth`.
+ */
 function indentRange(
   state: State,
   start: number,
   end: number,
   direction: 1 | -1,
+  shiftwidth: number,
 ): State {
   const [from, to] = orderedRows(state, start, end);
+  const indent = " ".repeat(shiftwidth);
   const lines = [...state.lines];
   for (let row = from; row <= to; row++) {
-    lines[row] = indentLine(lines[row] ?? "", direction);
+    lines[row] = indentLine(lines[row] ?? "", indent, direction);
   }
   return place(state, lines, state.cursor);
 }
 
 /** Indent or outdent every selected row. */
-function indentSelection(state: State, direction: 1 | -1): State {
+function indentSelection(
+  state: State,
+  direction: 1 | -1,
+  shiftwidth: number,
+): State {
   const bounds = selectionBounds(state);
   if (bounds === null) return leaveVisual(state);
   const left = leaveVisual(state);
-  return indentRange(left, bounds.start.row, bounds.end.row, direction);
+  return indentRange(
+    left,
+    bounds.start.row,
+    bounds.end.row,
+    direction,
+    shiftwidth,
+  );
 }
 
-/** One row's shift: an empty row stays empty, as vim's does. */
-function indentLine(line: string, direction: 1 | -1): string {
-  if (direction > 0) return line === "" ? line : INDENT + line;
-  const removed = line.startsWith(INDENT)
-    ? INDENT.length
-    : line.startsWith(" ")
-      ? 1
-      : 0;
-  return line.slice(removed);
+/**
+ * One row's shift: empty rows stay empty, as vim's do, and an outdent takes one
+ * step of the row's own spaces, so a short indent loses what it has.
+ */
+function indentLine(line: string, indent: string, direction: 1 | -1): string {
+  if (direction > 0) return line === "" ? line : indent + line;
+  const spaces = /^ */.exec(line)?.[0].length ?? 0;
+  return line.slice(Math.min(indent.length, spaces));
 }
 
 /** Start `gq` or `gw` when no selection is active; the next key names its range. */
