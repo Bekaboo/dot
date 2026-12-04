@@ -57,7 +57,8 @@
  *     a row the chat wrapped joins the one after it, a line it broke starts a
  *     new one
  *   - `o`/`O` swap ends in visual mode
- *   - `yiw`/`yaw` and `yiW`/`yaW`, paragraphs: `yip`/`yap`
+ *   - `yiw`/`yaw` and `yiW`/`yaW`, paragraphs: `yip`/`yap`, sentences:
+ *     `yis`/`yas`
  *   - `y(`/`y)` copy from the cursor to the previous/next sentence
  *   - `yi(`, `ya(`, `ib`, `aB` and the `[`, `{` and `<` pairs
  *   - `yi"`/`ya"`, and the same with `'` and `` ` ``

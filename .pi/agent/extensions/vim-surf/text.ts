@@ -543,11 +543,24 @@ function charAt(lines: readonly string[], breaks: Breaks, pos: Pos): string {
 const atNewline = (lines: readonly string[], pos: Pos): boolean =>
   pos.col > 0 && pos.col >= (lines[pos.row]?.length ?? 0);
 
-/** `nextPos` past the newline it lands on, as vim's `incl` steps. */
+/**
+ * `nextPos` as vim's `incl` steps: past a newline to the next row's first
+ * character, or onto the row's newline when the buffer ends there. Vim's step
+ * moves the cursor before it reports the buffer's end, which is how a search
+ * that runs out of text stops on that newline.
+ *
+ * @returns The position stepped to; null only when it is a newline at the
+ *   buffer's very end and so cannot step at all.
+ */
 function inclPos(lines: readonly string[], pos: Pos): Pos | null {
-  const next = nextPos(lines, pos);
-  if (next === null) return null;
-  return atNewline(lines, next) ? nextPos(lines, next) : next;
+  const length = lines[pos.row]?.length ?? 0;
+  if (pos.col < length) {
+    if (pos.col + 1 < length) return { row: pos.row, col: pos.col + 1 };
+    return pos.row + 1 < lines.length
+      ? { row: pos.row + 1, col: 0 }
+      : { row: pos.row, col: length };
+  }
+  return pos.row + 1 < lines.length ? { row: pos.row + 1, col: 0 } : null;
 }
 
 /** `prevPos` past the newline it lands on, as vim's `decl` steps. */
@@ -555,12 +568,6 @@ function declPos(lines: readonly string[], pos: Pos): Pos | null {
   const prev = prevPos(lines, pos);
   if (prev === null) return null;
   return atNewline(lines, prev) ? prevPos(lines, prev) : prev;
-}
-
-/** The last row's newline, where a search that runs out of text stops. */
-function endOfText(lines: readonly string[]): Pos {
-  const row = lines.length - 1;
-  return { row, col: (lines[row] ?? "").length };
 }
 
 /** The position after the sentence mark at `pos` and the closers that follow it. */
@@ -589,10 +596,10 @@ function afterSentenceMarks(
  * reads it.
  *
  * @param forward - `)` when true, `(` when false.
- * @returns The sentence's first character; null when the search reaches the
- *   buffer's edge with a count left to walk, or when there are no rows.
+ * @returns The sentence's first character, which may be a row's newline; null
+ *   when the search reaches the buffer's edge, or when there are no rows.
  */
-function sentenceStart(
+function findSentence(
   lines: readonly string[],
   breaks: Breaks,
   cur: Pos,
@@ -658,8 +665,6 @@ function sentenceStart(
         const next = step(lines, pos);
         if (next === null) {
           if (remaining > 0) return null;
-          // The failed `incl` leaves the position on the last row's newline.
-          if (forward) pos = endOfText(lines);
           noskip = true;
           break;
         }
@@ -670,10 +675,7 @@ function sentenceStart(
       for (;;) {
         if (!isSentenceBlank(charAt(lines, breaks, pos))) break;
         const next = inclPos(lines, pos);
-        if (next === null) {
-          pos = endOfText(lines);
-          break;
-        }
+        if (next === null) break;
         pos = next;
       }
     }
@@ -688,7 +690,7 @@ function sentenceStart(
       remaining++;
     }
   }
-  return atNewline(lines, pos) ? null : pos;
+  return pos;
 }
 
 /**
@@ -701,23 +703,24 @@ export function sentenceForward(
   cur: Pos,
   breaks: Breaks = [],
 ): MotionTarget {
-  const pos = sentenceStart(lines, breaks, cur, true);
-  return pos === null
+  const pos = findSentence(lines, breaks, cur, true);
+  return pos === null || atNewline(lines, pos)
     ? { pos: lastPos(lines), ranOut: true }
     : { pos, ranOut: false };
 }
 
 /**
  * Vim's `(`: the first character of the sentence the cursor is in, or of the
- * one before it when the cursor already sits at its start; null only when
- * there are no rows at all.
+ * one before it when the cursor already sits at its start; null when there are
+ * no rows at all or the search stops on a row's newline.
  */
 export function sentenceBackward(
   lines: readonly string[],
   cur: Pos,
   breaks: Breaks = [],
 ): Pos | null {
-  return sentenceStart(lines, breaks, cur, false);
+  const pos = findSentence(lines, breaks, cur, false);
+  return pos === null || atNewline(lines, pos) ? null : pos;
 }
 
 const isBracket = (char: string | undefined): char is string =>
@@ -867,9 +870,10 @@ export const isObjectPrefix = (token: string): token is "i" | "a" =>
 
 /**
  * The text `i` or `a` plus `key` selects around `cur`, repeated `count` times
- * forward as `2aw` does, except for tag blocks, whose count steps outward to
- * enclosing blocks as vim's does; null when the key names no object or none
- * surrounds the cursor.
+ * forward as `2aw` does, except for tag blocks and sentences, whose counts vim
+ * applies itself: tags step out to enclosing blocks, sentences walk whole
+ * sentences and the blanks between them; null when the key names no object or
+ * none surrounds the cursor.
  *
  * @param prefix - `i` for the inside of the object, `a` to include its delimiters.
  * @param key - The character typed after the prefix.
@@ -885,6 +889,7 @@ export function textObject(
 ): TextObject | null {
   const around = prefix === "a";
   if (key === "t") return tagObject(lines, cur, around, count);
+  if (key === "s") return sentenceObject(lines, breaks, cur, around, count);
   let object = objectAt(lines, breaks, cur, around, key);
   if (object === null) return null;
   for (let step = 1; step < Math.max(1, count); step++) {
@@ -1107,6 +1112,120 @@ function paragraphObject(
     end: { row: end, col: Math.max(0, (lines[end]?.length ?? 0) - 1) },
     linewise: true,
   };
+}
+
+/**
+ * Vim's `find_first_blank`: back over the blanks before `from` and then one
+ * character forward. From a sentence's first character that lands on the
+ * blanks after the sentence before it.
+ */
+function findFirstBlank(
+  lines: readonly string[],
+  breaks: Breaks,
+  from: Pos,
+): Pos {
+  let at = from;
+  for (;;) {
+    const prev = declPos(lines, at);
+    if (prev === null) return at;
+    at = prev;
+    if (!isSentenceBlank(charAt(lines, breaks, at)))
+      return inclPos(lines, at) ?? at;
+  }
+}
+
+/**
+ * Vim's `findsent_forward`: walk `count` steps through sentences and the blanks
+ * after them, so that an odd count ends on a sentence's last character and an
+ * even one in the blanks before the next sentence.
+ */
+function findSentencesForward(
+  lines: readonly string[],
+  breaks: Breaks,
+  cur: Pos,
+  count: number,
+): Pos {
+  let at = cur;
+  let atStart = true;
+  for (let left = count; left > 0; left--) {
+    at = findSentence(lines, breaks, at, true) ?? at;
+    if (atStart) at = findFirstBlank(lines, breaks, at);
+    if (left === 1 || atStart) at = declPos(lines, at) ?? at;
+    atStart = !atStart;
+  }
+  return at;
+}
+
+/**
+ * The sentence or sentences around the cursor, as vim's `is` and `as` see
+ * them. The cursor's own sentence comes first, found by the same walk as `(`;
+ * a cursor in the blanks before a sentence takes them as the sentence's own,
+ * and `around` widens the run to the blanks that follow it.
+ *
+ * Vim counts a sentence and the blanks after it as separate steps, so `2is`
+ * takes one sentence with its trailing blanks and `3is` two sentences, as its
+ * own tests expect.
+ *
+ * @param around - `as` when true, `is` when false.
+ */
+function sentenceObject(
+  lines: readonly string[],
+  breaks: Breaks,
+  cur: Pos,
+  around: boolean,
+  count: number,
+): TextObject | null {
+  if (lines.length === 0) return null;
+  // Vim tells a cursor inside a sentence from one in the blanks before a
+  // sentence by skipping those blanks in a copy of the original cursor: the
+  // copy is the start of the following sentence only in the second case.
+  let at = cur;
+  let cursor = findSentence(lines, breaks, cur, true) ?? cur;
+  for (;;) {
+    if (!isSentenceBlank(charAt(lines, breaks, at))) break;
+    const next = inclPos(lines, at);
+    if (next === null) break;
+    at = next;
+  }
+  let start: Pos;
+  let startBlank: boolean;
+  if (comparePos(at, cursor) === 0) {
+    startBlank = true;
+    start = findFirstBlank(lines, breaks, cur);
+  } else {
+    startBlank = false;
+    cursor = findSentence(lines, breaks, cursor, false) ?? cursor;
+    start = cursor;
+  }
+  const steps = around ? count * 2 : count - (startBlank ? 1 : 0);
+  cursor =
+    steps > 0
+      ? findSentencesForward(lines, breaks, cursor, steps)
+      : (declPos(lines, cursor) ?? cursor);
+  if (around) {
+    if (startBlank) {
+      const blank = findFirstBlank(lines, breaks, cursor);
+      cursor = isSentenceBlank(charAt(lines, breaks, blank))
+        ? (declPos(lines, blank) ?? blank)
+        : blank;
+    } else if (!isSentenceBlank(charAt(lines, breaks, cursor))) {
+      start = findFirstBlank(lines, breaks, start);
+    }
+  }
+  // Vim's `incl` decides whether the sentence extends past its last character
+  // by stepping the cursor, and the motion ends where that step left it. A row's
+  // newline is not a character our range can hold, so an end on one shrinks to
+  // the character before it.
+  const stepped = inclPos(lines, cursor);
+  const inclusive = stepped === null || atNewline(lines, stepped);
+  let end: Pos | null = stepped ?? cursor;
+  if (inclusive) {
+    if (atNewline(lines, end)) end = prevPos(lines, end);
+  } else {
+    end = declPos(lines, end);
+  }
+  if (end === null || comparePos(end, start) < 0) return null;
+  return { start, end, linewise: false };
 }
 
 /**

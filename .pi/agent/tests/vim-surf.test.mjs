@@ -167,6 +167,16 @@ const keymap = compileKeys();
  */
 const tokensOf = (action) => parseKeySpec(DEFAULT_KEYS[action][0]);
 
+/**
+ * The tokens of a text object, which cannot be named by an action: `i` or `a`
+ * and the object's own key are read by the dispatcher itself, so nothing in
+ * `vimSurf.keys` can remap them.
+ */
+const objectTokens = {
+  innerSentence: ["i", "s"],
+  aroundSentence: ["a", "s"],
+};
+
 /** pi-tui key decoding, as the extension's entry wires it. */
 const KEY_OPTIONS = { parseKey, decodePrintable: decodeKittyPrintable };
 
@@ -2487,6 +2497,26 @@ describe("vim-surf", () => {
       });
     });
 
+    test("a sentence object selects charwise from a linewise selection", () => {
+      const selected = press(
+        keymap,
+        runAll(
+          createState(["One.  Two."], { height: 2, follow: false }),
+          "selectLine",
+        ),
+        ...objectTokens.aroundSentence,
+      );
+      assert.equal(
+        selected.mode,
+        "visual",
+        "a text object in Visual mode is charwise",
+      );
+      assert.deepEqual(act(selected, "yank").effect, {
+        type: "copy",
+        text: "One.  ",
+      });
+    });
+
     test("a charwise object wins over a linewise selection", () => {
       const selected = press(
         keymap,
@@ -3546,6 +3576,163 @@ describe("vim-surf", () => {
       assert.equal(
         copied(lines, { row: 1, col: 2 }, "y", "i", "p"),
         "a b\nc d\n",
+      );
+    });
+
+    test("a sentence object takes the sentence, its around form the blanks after it", () => {
+      const lines = ["A sentence.  A sentence?  A sentence!"];
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 0 },
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        "A sentence.",
+      );
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 0 },
+          ...tokensOf("yank"),
+          ...objectTokens.aroundSentence,
+        ),
+        "A sentence.  ",
+      );
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 5 },
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        "A sentence.",
+        "from inside the sentence",
+      );
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 13 },
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        "A sentence?",
+      );
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 13 },
+          ...tokensOf("yank"),
+          ...objectTokens.aroundSentence,
+        ),
+        "A sentence?  ",
+      );
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 26 },
+          ...tokensOf("yank"),
+          ...objectTokens.aroundSentence,
+        ),
+        "  A sentence!",
+        "no blanks follow the last sentence, so the ones before it are taken",
+      );
+    });
+
+    test("a counted sentence object walks sentences and the blanks between them", () => {
+      const lines = ["A sentence.  A sentence?  A sentence!"];
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 0 },
+          "2",
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        "A sentence.  ",
+        "vim counts a sentence and the blanks after it as separate steps",
+      );
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 0 },
+          "3",
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        "A sentence.  A sentence?",
+      );
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 0 },
+          "2",
+          ...tokensOf("yank"),
+          ...objectTokens.aroundSentence,
+        ),
+        "A sentence.  A sentence?  ",
+      );
+    });
+
+    test("a sentence runs over rows and past quotes and closing marks", () => {
+      assert.equal(
+        copied(
+          ['A "sentence."  A sentence.'],
+          { row: 0, col: 0 },
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        'A "sentence."',
+      );
+      assert.equal(
+        copied(
+          ["A '([sentence.])'  A sentence."],
+          { row: 0, col: 15 },
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        "A '([sentence.])'",
+      );
+      assert.equal(
+        copied(
+          ["Hello world", "this is one sentence."],
+          { row: 0, col: 0 },
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        "Hello world\nthis is one sentence.",
+      );
+      assert.equal(
+        copied(
+          ["One.", "Two.", "Three."],
+          { row: 0, col: 0 },
+          "3",
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        "One.\nTwo.",
+      );
+    });
+
+    test("in the blanks before a sentence the object takes them, as vim does", () => {
+      const lines = ["One. Two."];
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 4 },
+          ...tokensOf("yank"),
+          ...objectTokens.innerSentence,
+        ),
+        " ",
+      );
+      assert.equal(
+        copied(
+          lines,
+          { row: 0, col: 4 },
+          ...tokensOf("yank"),
+          ...objectTokens.aroundSentence,
+        ),
+        " Two.",
       );
     });
 
