@@ -117,6 +117,8 @@ interface EditorLike {
   /** Pi's own editor state and the operations the prompt's edits share. */
   state?: { lines: string[]; cursorLine: number; cursorCol: number };
   setCursorCol?(col: number): void;
+  /** Step Pi's prompt history one entry older or newer, as its own arrows do. */
+  navigateHistory(direction: 1 | -1): void;
   pushUndoSnapshot?(): void;
   undo?(): void;
   isShowingAutocomplete?(): boolean;
@@ -273,6 +275,7 @@ class PromptSession {
       changeJump: (state, step, count) => this.changeJump(state, step, count),
       displayMove: (state, action, count) =>
         this.displayMove(state, action, count),
+      historyStep: (direction) => this.historyStep(direction),
     };
     this.runner = promptRunner(hooks);
     this.operator = promptOperator(this.options.shiftwidth);
@@ -874,6 +877,19 @@ class PromptSession {
     return Math.max(1, Math.floor(rows * 0.3));
   }
 
+  /**
+   * `j` or `k` with no line left in its direction: step Pi's prompt history,
+   * as its own arrows do past the first and last line of the bar. Pi keeps the
+   * prompt being edited as the draft, so stepping forward again puts it back.
+   */
+  private historyStep(direction: 1 | -1): State {
+    this.editor.navigateHistory(direction);
+    // History is not the prompt's own text changing: `.` does not repeat the
+    // step and the change list keeps the edits it had.
+    this.suppressRecord = true;
+    return this.readState("normal");
+  }
+
   /** `gj`/`gk` and `g0`/`g$`: move by screen row, not logical line. */
   private displayMove(
     state: State,
@@ -1143,6 +1159,8 @@ interface PromptHooks {
     action: "displayDown" | "displayUp" | "displayLineStart" | "displayLineEnd",
     count: number,
   ): State | null;
+  /** Pi's previous (-1) or next (1) prompt, when the cursor is at that edge. */
+  historyStep(direction: 1 | -1): State;
 }
 
 /** Remember the characters a plain edit takes, before taking them. */
@@ -1305,6 +1323,20 @@ function runEdit(
       const moved = hooks.displayMove(state, action, count);
       if (moved !== null) return moved;
       return runAction(state, action, effects, count);
+    }
+    case "downOrNextPrompt":
+    case "upOrPrevPrompt": {
+      const moved = runAction(state, action, effects, count);
+      // Only a bare key on the line it cannot move off asks for the next or
+      // previous prompt: a count, or a selection being extended, is a motion.
+      if (
+        count > 1 ||
+        state.mode !== "normal" ||
+        moved.cursor.row !== state.cursor.row
+      ) {
+        return moved;
+      }
+      return hooks.historyStep(action === "downOrNextPrompt" ? 1 : -1);
     }
     case "insertBefore":
       return insertAt(state, state.cursor);

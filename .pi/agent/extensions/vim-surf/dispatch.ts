@@ -47,6 +47,8 @@ import {
 const MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "down",
   "up",
+  "downOrNextPrompt",
+  "upOrPrevPrompt",
   "displayDown",
   "displayUp",
   "left",
@@ -84,6 +86,8 @@ const MOTIONS: ReadonlySet<Action> = new Set<Action>([
 const LINEWISE_MOTIONS: ReadonlySet<Action> = new Set<Action>([
   "down",
   "up",
+  "downOrNextPrompt",
+  "upOrPrevPrompt",
   "displayDown",
   "displayUp",
   "fileStart",

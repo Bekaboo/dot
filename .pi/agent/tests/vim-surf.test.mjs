@@ -744,27 +744,27 @@ describe("vim-surf", () => {
     });
 
     test("settings replace only the actions they name", () => {
-      const custom = compileKeys({ down: ["ctrl+n"] });
+      const custom = compileKeys({ downOrNextPrompt: ["ctrl+n"] });
       assert.deepEqual(resolveKeys(custom, [], "ctrl+n"), {
-        action: "down",
+        action: "downOrNextPrompt",
         pending: [],
       });
       assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
       assert.deepEqual(resolveKeys(custom, [], "k"), {
-        action: "up",
+        action: "upOrPrevPrompt",
         pending: [],
       });
     });
 
     test("an empty list disables the action; strings and lists both work", () => {
       const custom = compileKeys({
-        down: [],
-        up: "ctrl+p",
+        downOrNextPrompt: [],
+        upOrPrevPrompt: "ctrl+p",
         fileStart: ["gg", "Q"],
       });
       assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
       assert.deepEqual(resolveKeys(custom, [], "ctrl+p"), {
-        action: "up",
+        action: "upOrPrevPrompt",
         pending: [],
       });
       assert.deepEqual(resolveKeys(custom, [], "Q"), {
@@ -787,8 +787,8 @@ describe("vim-surf", () => {
         /vimSurf\.keys\.down: expected a key/,
       );
       assert.throws(
-        () => compileKeys({ down: "k" }),
-        /vimSurf\.keys\.up: "k" is already bound to down/,
+        () => compileKeys({ down: "j" }),
+        /vimSurf\.keys\.downOrNextPrompt: "j" is already bound to down/,
       );
     });
 
@@ -824,7 +824,7 @@ describe("vim-surf", () => {
       const config = readConfig({});
       assert.deepEqual(config.open, [...ENTRY_KEYS.open]);
       assert.deepEqual(resolveKeys(config.keys, [], "j"), {
-        action: "down",
+        action: "downOrNextPrompt",
         pending: [],
       });
     });
@@ -907,7 +907,9 @@ describe("vim-surf", () => {
 
     test("vimSurf.keys replaces the default keys of the actions it names", () => {
       const config = readConfig({
-        vimSurf: { keys: { down: ["ctrl+n"], up: [], fileStart: "Q" } },
+        vimSurf: {
+          keys: { down: ["ctrl+n"], upOrPrevPrompt: [], fileStart: "Q" },
+        },
       });
       assert.deepEqual(resolveKeys(config.keys, [], "ctrl+n"), {
         action: "down",
@@ -5733,6 +5735,48 @@ describe("vim-surf", () => {
       at.press("lineEnd");
       assert.deepEqual(at.cursor(), { line: 1, col: 9 });
       assert.equal(at.text(), "one two\nthree four", "moving never types");
+    });
+
+    test("downOrNextPrompt and upOrPrevPrompt at the bar's edges bring Pi's prompt history", () => {
+      const at = open();
+      at.editor.addToHistory("older\nentry");
+      at.editor.addToHistory("newest entry");
+      at.type("draft text");
+      at.leave();
+      at.press("fileStart");
+      at.press("upOrPrevPrompt");
+      assert.equal(at.text(), "newest entry", "k on the first line recalls");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+      at.press("upOrPrevPrompt");
+      assert.equal(at.text(), "older\nentry");
+      at.press("upOrPrevPrompt");
+      assert.equal(at.text(), "older\nentry", "the oldest entry is the last");
+      at.press("downOrNextPrompt");
+      assert.deepEqual(
+        at.cursor(),
+        { line: 1, col: 0 },
+        "a line of the entry is a line to move to",
+      );
+      assert.equal(at.text(), "older\nentry");
+      at.press("downOrNextPrompt");
+      assert.equal(at.text(), "newest entry");
+      at.press("downOrNextPrompt");
+      assert.equal(at.text(), "draft text", "stepping on puts the draft back");
+    });
+
+    test("a line left to move to, or a count, keeps downOrNextPrompt and upOrPrevPrompt a motion", () => {
+      const at = open();
+      at.editor.addToHistory("older entry");
+      at.type("one\ntwo");
+      at.leave();
+      at.press("fileStart");
+      at.press("downOrNextPrompt");
+      assert.deepEqual(at.cursor(), { line: 1, col: 0 });
+      assert.equal(at.text(), "one\ntwo", "a line below is a line to move to");
+      at.press("downOrNextPrompt", 2);
+      assert.equal(at.text(), "one\ntwo", "a counted key never pages history");
+      at.press("upOrPrevPrompt");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
     });
 
     test("operators delete, change and yank with motions and objects", async () => {

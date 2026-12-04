@@ -30,10 +30,16 @@ export const DEFAULT_SHIFTWIDTH = 2;
 /**
  * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
  * `vimSurf.keys` are this object's keys.
+ *
+ * `j` and `k` ask for the next or previous line and, at the last or first one,
+ * for Pi's next or previous prompt, which only the prompt editor has. The
+ * arrows keep the plain `down` and `up` motions.
  */
 export const DEFAULT_KEYS = {
-  down: ["j", "down"],
-  up: ["k", "up"],
+  down: ["down"],
+  up: ["up"],
+  downOrNextPrompt: ["j"],
+  upOrPrevPrompt: ["k"],
   displayDown: ["gj", "g<down>"],
   displayUp: ["gk", "g<up>"],
   left: ["h", "left"],

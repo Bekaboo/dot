@@ -43,6 +43,8 @@
  *   - `u`/`ctrl+r` undo and redo, `.` repeats the last change, `g;`/`g,` walk
  *     the change list
  *   - `gi` resumes at the last insert, `gI` inserts before the line's indent
+ *   - `j`/`k` at the last or first line bring Pi's next or previous prompt
+ *     into the bar, as its own arrows do in INSERT
  * - Scrolling:
  *   - `ctrl+d`/`ctrl+u` half of one, `ctrl+f`/`ctrl+b` a whole one
  *   - `ctrl+e`/`ctrl+y` a single one

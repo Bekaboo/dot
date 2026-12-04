@@ -194,6 +194,8 @@ function counted(
   switch (action) {
     case "down":
     case "up":
+    case "downOrNextPrompt":
+    case "upOrPrevPrompt":
     case "displayDown":
     case "displayUp":
     case "left":
@@ -564,8 +566,10 @@ function motion(
     case "right":
       return sideways(1);
     case "down":
+    case "downOrNextPrompt":
       return lineStep(here.end + 1);
     case "up":
+    case "upOrPrevPrompt":
       return lineStep(here.start - 1);
     case "lineStart":
       return { row: here.start, col: 0 };
