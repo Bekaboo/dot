@@ -14,6 +14,15 @@ import { getNativeClipboard } from "@earendil-works/pi-tui";
 /** How long a clipboard command may run before the read gives up on it. */
 const CLIPBOARD_TIMEOUT_MS = 5000;
 
+/**
+ * Read Windows' clipboard through `[Console]::Out.Write`: the pipeline would
+ * encode the text with the console code page and end it with a newline of its
+ * own, which a put would read as a row of its own.
+ */
+const WINDOWS_READ =
+  "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" +
+  "[Console]::Out.Write((Get-Clipboard -Raw))";
+
 /** A clipboard reader: the command and its arguments. */
 interface ClipboardCommand {
   readonly command: string;
@@ -24,24 +33,38 @@ interface ClipboardCommand {
  * The clipboards the platform has, in the order pi's own copy tries them.
  * Wayland and X11 keep separate ones, and pi-tui's native helper reads only
  * X11, so under Wayland with XWayland a native read would find the stale X11
- * clipboard rather than the text `wl-copy` wrote.
+ * clipboard rather than the text `wl-copy` wrote. macOS and Windows copy
+ * through their native helper first, so their commands stand in only for a
+ * helper that does not load.
  */
 function readerCommands(): readonly ClipboardCommand[] {
   const commands: ClipboardCommand[] = [];
   if (process.env.TERMUX_VERSION)
     commands.push({ command: "termux-clipboard-get", args: [] });
-  if (process.platform !== "linux") return commands;
-  if (process.env.WAYLAND_DISPLAY)
-    commands.push({
-      command: "wl-paste",
-      args: ["--no-newline", "--type", "text"],
-    });
-  if (process.env.DISPLAY) {
-    commands.push({
-      command: "xclip",
-      args: ["-selection", "clipboard", "-out"],
-    });
-    commands.push({ command: "xsel", args: ["--clipboard", "--output"] });
+  switch (process.platform) {
+    case "linux":
+      if (process.env.WAYLAND_DISPLAY)
+        commands.push({
+          command: "wl-paste",
+          args: ["--no-newline", "--type", "text"],
+        });
+      if (process.env.DISPLAY) {
+        commands.push({
+          command: "xclip",
+          args: ["-selection", "clipboard", "-out"],
+        });
+        commands.push({ command: "xsel", args: ["--clipboard", "--output"] });
+      }
+      break;
+    case "darwin":
+      commands.push({ command: "pbpaste", args: [] });
+      break;
+    case "win32":
+      commands.push({
+        command: "powershell.exe",
+        args: ["-NoProfile", "-Command", WINDOWS_READ],
+      });
+      break;
   }
   return commands;
 }
@@ -93,11 +116,21 @@ function bufferText(
 /**
  * What the system clipboard holds, with `\n` rows, or undefined where there is
  * none to read.
+ *
+ * Off Linux the native helper is the clipboard itself, and pi's own copy
+ * writes through it first, so the read tries it first too. On Linux it reads
+ * only X11, which under XWayland can hold a stale selection, so commands lead.
  */
 export async function readClipboard(): Promise<string | null | undefined> {
+  const linux = process.platform === "linux";
+  if (!linux) {
+    const native = await getNativeClipboard()?.getText();
+    if (native !== undefined) return bufferText(native);
+  }
   for (const reader of readerCommands()) {
     const text = await runReader(reader);
     if (text !== undefined) return bufferText(text);
   }
+  if (!linux) return undefined;
   return bufferText(await getNativeClipboard()?.getText());
 }
