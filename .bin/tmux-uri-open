@@ -15,6 +15,7 @@
 #   --flag=https://example.com/a  -> https://example.com/a
 #   (docs/setup.md)               -> docs/setup.md
 #   src/main.ts:42:7              -> src/main.ts
+#   src/main.ts:100-139           -> src/main.ts
 #   http://localhost:8080/path    -> http://localhost:8080/path
 #   ~/plots/figure.png:           -> /home/you/plots/figure.png
 #   $HOME/bin/generate.sh         -> /home/you/bin/generate.sh
@@ -67,8 +68,10 @@ sub normalize {
         $text =~ s/$TAIL//;
     }
 
-    # A path's `:line` and `:line:col` go; a URI's `:port` stays.
-    $text =~ s/:\d+(?::\d+)?$// unless $text =~ m{://};
+    # A path's position -- `:line`, `:line:col`, a `:first-last` range -- goes;
+    # a URI's `:port` stays. A range opens at its first line, as nvim's `gF`
+    # does, and open(1) has no line to jump to.
+    $text =~ s/:\d+(?:[-,:]\d+)*$// unless $text =~ m{://};
 
     return $text if $text =~ m{://};
 
