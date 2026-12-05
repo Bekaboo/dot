@@ -287,8 +287,12 @@ const IN_PATH = new RegExp(PATH_CHAR, "u");
 /** A text that is nothing but a path. */
 const IS_PATH_TEXT = new RegExp(`^${PATH_CHAR}+$`, "u");
 
-/** A path and the `:line` after it; a `:column` after that one is dropped, as editors ignore it. */
-const PATH_LINE = /^(.+?)(?::(\d+))?(?::\d+)?:?$/;
+/**
+ * A path and the position after it: `:line`, `:line:column` or a
+ * `:first-last` range. Only where the position starts is kept, as nvim's
+ * `gF` opens a range at its first line, and editors take no column.
+ */
+const PATH_POSITION = /^(.+?)(?::(\d+)(?:[-,:]\d+)*)?$/;
 const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
 
 /** `.`, `..` and the like, which name a directory rather than a file. */
@@ -1398,13 +1402,13 @@ function trimUri(uri: string): string {
   }
 }
 
-/** A path with an optional `:line`; null for text a path cannot hold, a URI among it. */
+/** A path with an optional position; null for text a path cannot hold, a URI among it. */
 export function parseFileRef(text: string): FileRef | null {
   // A path holds no URI: `mailto:me@x.com` and `-https://x/y` both end here.
   if (isUri(text) || AUTHORITY.test(text)) return null;
   // Prose's sentence period sticks to the path once the chat renders its
-  // markdown, as `to /tmp/note.md.` does, so clean the run before its `:line`.
-  const parts = PATH_LINE.exec(trimUri(text));
+  // markdown, as `to /tmp/note.md.` does, so clean the run before its position.
+  const parts = PATH_POSITION.exec(trimUri(text));
   if (parts === null) return null;
   const path = parts[1];
   if (!IS_PATH_TEXT.test(path) || DOT_PATH.test(path)) return null;
@@ -1421,7 +1425,7 @@ function pathOf(text: string): FileRef | null {
   return ref.path.includes("/") || FILE_EXTENSION.test(ref.path) ? ref : null;
 }
 
-/** The run of path characters around `col`, with its `:line` and `:column`; empty off a path. */
+/** The run of path characters around `col`, with its position; empty off a path. */
 function pathRun(line: string, col: number): string {
   if (col < 0 || col >= line.length || !IN_PATH.test(line[col])) return "";
   let start = col;
@@ -1431,7 +1435,7 @@ function pathRun(line: string, col: number): string {
   return line.slice(start, end);
 }
 
-/** The file path (with an optional `:line`) under `col`; null for URIs, plain words and spaces. */
+/** The file path (with an optional position) under `col`; null for URIs, plain words and spaces. */
 export function fileAt(line: string, col: number): FileRef | null {
   const run = pathRun(line, col);
   return run === "" ? null : pathOf(run);

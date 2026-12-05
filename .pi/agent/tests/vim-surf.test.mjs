@@ -523,6 +523,15 @@ describe("vim-surf", () => {
         path: "src/core.ts",
         line: 42,
       });
+      assert.deepEqual(fileAt("src/core.ts:100-139", 3), {
+        path: "src/core.ts",
+        line: 100,
+      });
+      assert.deepEqual(
+        fileAt("src/core.ts:100-139:5", 3),
+        { path: "src/core.ts", line: 100 },
+        "a range opens where it starts, and a column is no part of the file",
+      );
       assert.deepEqual(fileAt("see `src/core.ts` now", 6), {
         path: "src/core.ts",
       });
@@ -3104,6 +3113,24 @@ describe("vim-surf", () => {
       assert.deepEqual(act(act(state, "lineStart"), "openFile").effect, {
         type: "notice",
         text: "No file under cursor",
+      });
+    });
+
+    test("openFile opens a range at its first line, and openUri drops the position", () => {
+      const state = runAll(
+        createState(["at src/core.ts:100-139 here"], { height: 2 }),
+        "right",
+        "right",
+        "right",
+      );
+      assert.deepEqual(act(state, "openFile").effect, {
+        type: "open-file",
+        path: "src/core.ts",
+        line: 100,
+      });
+      assert.deepEqual(act(state, "openUri").effect, {
+        type: "open-uri",
+        uri: "src/core.ts",
       });
     });
 
