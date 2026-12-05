@@ -10,10 +10,12 @@
 import { join } from "node:path";
 
 import {
+  type Color,
   decodeKittyPrintable,
   getKeybindings,
   type Keybinding,
   type KeybindingsManager,
+  parseColor,
   parseKey,
 } from "@earendil-works/pi-tui";
 
@@ -44,6 +46,26 @@ export const DEFAULT_SCROLLOFF = 0;
 
 /** Columns `>` and `<` shift a row by, vim's `shiftwidth`. */
 export const DEFAULT_SHIFTWIDTH = 2;
+
+/**
+ * The prompt bar's border lines in INSERT mode, `vimSurf.insertBorder`: the
+ * palette's `thinkingMedium` colour above and below until one is set.
+ */
+export const DEFAULT_INSERT_BORDER = {
+  top: "thinkingMedium",
+  bottom: "thinkingMedium",
+} as const;
+
+/** Colours the prompt bar's upper and lower border lines in INSERT mode. */
+export interface InsertBorder {
+  /**
+   * The upper line: a theme token such as `thinkingMedium`, or a colour value
+   * such as `#6185cc` or `oklch(...)`.
+   */
+  readonly top: string;
+  /** The lower line; it may differ from the upper one. */
+  readonly bottom: string;
+}
 
 /**
  * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
@@ -531,6 +553,8 @@ export interface Config {
   readonly shiftwidth: number;
   /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
   readonly pad: number;
+  /** The prompt bar's upper and lower border colours in INSERT mode. */
+  readonly insertBorder: InsertBorder;
   /** Keys the transcript reader dispatches. */
   readonly keys: Keymap;
   /** Keys the prompt editor dispatches, editing keys included. */
@@ -548,6 +572,7 @@ const SETTINGS = [
   "fromPrompt",
   "scrolloff",
   "shiftwidth",
+  "insertBorder",
   "actions",
   "objects",
 ] as const;
@@ -915,6 +940,7 @@ export interface Settings {
   readonly scrolloff: number;
   readonly shiftwidth: number;
   readonly pad: number;
+  readonly insertBorder: InsertBorder;
   readonly actions: Record<string, unknown>;
   readonly objects: Record<string, unknown>;
 }
@@ -940,6 +966,7 @@ export function readSettings(settings: unknown): Settings {
       scrolloff: DEFAULT_SCROLLOFF,
       shiftwidth: DEFAULT_SHIFTWIDTH,
       pad,
+      insertBorder: { ...DEFAULT_INSERT_BORDER },
       actions: {},
       objects: {},
     };
@@ -965,6 +992,7 @@ export function readSettings(settings: unknown): Settings {
     scrolloff: scrolloffSetting(raw.scrolloff),
     shiftwidth: shiftwidthSetting(raw.shiftwidth),
     pad,
+    insertBorder: insertBorderSetting(raw.insertBorder),
     actions,
     objects,
   };
@@ -1059,6 +1087,53 @@ function shiftwidthSetting(value: unknown): number {
     );
   }
   return value;
+}
+
+/** `vimSurf.insertBorder`: the prompt bar's two border colours in INSERT. */
+function insertBorderSetting(value: unknown): InsertBorder {
+  if (value === undefined) return { ...DEFAULT_INSERT_BORDER };
+  if (!isRecord(value)) {
+    throw new Error(`${SETTINGS_KEY}.insertBorder must be an object`);
+  }
+  for (const name of Object.keys(value)) {
+    if (name !== "top" && name !== "bottom") {
+      throw new Error(
+        `${SETTINGS_KEY}.insertBorder.${name}: not a setting (top, bottom)`,
+      );
+    }
+  }
+  return {
+    top: borderColorSetting("top", value.top),
+    bottom: borderColorSetting("bottom", value.bottom),
+  };
+}
+
+/** One border colour: a theme token, or a value `parseColor` reads. */
+function borderColorSetting(name: "top" | "bottom", value: unknown): string {
+  if (value === undefined) return DEFAULT_INSERT_BORDER[name];
+  if (
+    typeof value !== "string" ||
+    (literalColor(value) === undefined && !isThemeToken(value))
+  ) {
+    throw new Error(
+      `${SETTINGS_KEY}.insertBorder.${name}: ${JSON.stringify(value)} is not a theme token or a colour`,
+    );
+  }
+  return value;
+}
+
+/** Whether `value` is spelled like a theme token; the active theme resolves it. */
+function isThemeToken(value: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9]*$/.test(value);
+}
+
+/** `value` as a colour literal, or undefined when it is not one. */
+export function literalColor(value: string): Color | undefined {
+  try {
+    return parseColor(value);
+  } catch {
+    return undefined;
+  }
 }
 
 /** `vimSurf.fromPrompt`: a key id, null to turn the prompt entry off. */

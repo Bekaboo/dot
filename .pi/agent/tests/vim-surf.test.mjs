@@ -55,6 +55,7 @@ import { handleKey } from "../extensions/vim-surf/dispatch.ts";
 import vimSurf from "../extensions/vim-surf/index.ts";
 import { MarksFinder } from "../extensions/vim-surf/marks.ts";
 import {
+  borderPaint,
   enterInsert,
   installPromptEntry,
   pasteIntoPrompt,
@@ -921,6 +922,35 @@ describe("vim-surf", () => {
         assert.throws(
           () => readConfig({ vimSurf: { shiftwidth: bad } }),
           /vimSurf\.shiftwidth/,
+          JSON.stringify(bad),
+        );
+      }
+    });
+
+    test("insertBorder takes palette tokens or colour values", () => {
+      assert.deepEqual(
+        readConfig({
+          vimSurf: { insertBorder: { top: "warning", bottom: "#abcdef" } },
+        }).insertBorder,
+        { top: "warning", bottom: "#abcdef" },
+        "a token and a literal are both settings",
+      );
+      assert.deepEqual(
+        readConfig({ vimSurf: { insertBorder: { top: "warning" } } })
+          .insertBorder,
+        { top: "warning", bottom: readConfig({}).insertBorder.bottom },
+        "one line keeps its default",
+      );
+      for (const bad of [
+        "thinkingMedium",
+        null,
+        { top: "#123456", middle: "#abcdef" },
+        { top: "#xyz" },
+        { top: "not a token" },
+      ]) {
+        assert.throws(
+          () => readConfig({ vimSurf: { insertBorder: bad } }),
+          /vimSurf\.insertBorder/,
           JSON.stringify(bad),
         );
       }
@@ -6180,6 +6210,8 @@ describe("vim-surf", () => {
         {
           keys,
           shiftwidth: options.shiftwidth,
+          borderTop: options.borderTop,
+          borderBottom: options.borderBottom,
           readClipboard: options.readClipboard ?? (async () => calls.clipboard),
           copy:
             options.copy ??
@@ -6243,6 +6275,44 @@ describe("vim-surf", () => {
       at.type(" gamma");
       assert.equal(at.text(), "alpha bet gamma");
       assert.deepEqual(at.cursor(), { line: 0, col: 15 });
+    });
+
+    test("INSERT paints the bar's two borders, NORMAL keeps Pi's colour", () => {
+      const top = (text) => `T${text}t`;
+      const bottom = (text) => `B${text}b`;
+      const at = open({ borderTop: top, borderBottom: bottom });
+      const rule = "─".repeat(10);
+
+      const inserted = at.editor.render(10);
+      assert.equal(inserted[0], `T${rule}t`, "upper line");
+      assert.equal(inserted.at(-1), `B${rule}b`, "lower line");
+
+      at.leave();
+      const normal = at.editor.render(10);
+      assert.equal(normal[0], rule, "Pi's own colour is back");
+      assert.equal(normal.at(-1), rule);
+    });
+
+    test("borderPaint reads a palette token, then a colour value", () => {
+      const theme = {
+        colors: { thinkingMedium: { kind: "rgb", r: 97, g: 133, b: 204 } },
+        style: (text, { fg }) => `[${fg.r},${fg.g},${fg.b}]${text}`,
+      };
+      assert.equal(
+        borderPaint(theme, "top", "thinkingMedium")("x"),
+        "[97,133,204]x",
+        "the theme's own medium-thinking colour",
+      );
+      assert.equal(
+        borderPaint(theme, "top", "#0000ff")("x"),
+        "[0,0,255]x",
+        "a literal bypasses the palette",
+      );
+      assert.throws(
+        () => borderPaint(theme, "bottom", "orange"),
+        /vimSurf\.insertBorder\.bottom/,
+        "an unknown token names the line",
+      );
     });
 
     test("normal mode moves the caret with the reader's motions", () => {
@@ -7457,7 +7527,14 @@ describe("vim-surf", () => {
 
         // The prompt editor the session start installs, with a real editor
         // behind it and a context whose idle state the leave checks read.
-        const theme = { borderColor: (text) => text, selectList: {} };
+        const theme = {
+          borderColor: (text) => text,
+          selectList: {},
+          colors: {
+            thinkingMedium: { kind: "rgb", r: 97, g: 133, b: 204 },
+          },
+          style: (text) => text,
+        };
         const editor = new Editor(
           { terminal: { rows: 24, columns: 80 }, requestRender: () => {} },
           theme,
@@ -7632,6 +7709,12 @@ describe("vim-surf", () => {
           cwd: agentDir,
           sessionManager: { getBranch: () => branch },
           ui: {
+            theme: {
+              colors: {
+                thinkingMedium: { kind: "rgb", r: 97, g: 133, b: 204 },
+              },
+              style: (text) => text,
+            },
             notify: (text, level) => notices.push([text, level]),
             custom: (factory) =>
               new Promise((resolve) => {

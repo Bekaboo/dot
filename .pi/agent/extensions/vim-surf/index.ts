@@ -132,6 +132,7 @@ import {
   readReaderRecord,
 } from "./marks.ts";
 import {
+  borderPaint,
   enterInsert,
   installPromptEntry,
   pasteIntoPrompt,
@@ -194,6 +195,15 @@ class Surf {
   remember(ctx: ExtensionContext): void {
     this.record = readReaderRecord(ctx.sessionManager.getBranch());
     if (ctx.mode !== "tui") return;
+    const theme = ctx.ui.theme;
+    // Resolve the colours now, so a token the theme does not know is reported
+    // as a session error rather than thrown from the deferred install.
+    const borderTop = borderPaint(theme, "top", this.config.insertBorder.top);
+    const borderBottom = borderPaint(
+      theme,
+      "bottom",
+      this.config.insertBorder.bottom,
+    );
     // Other extensions decorate the editor in their own handler; take the
     // installed one, after them, and leave the slot as they left it.
     setTimeout(() => {
@@ -208,7 +218,9 @@ class Surf {
           copy: writeClipboard,
           notify: (text, level) => ctx.ui.notify(text, level),
           leave: (request) => this.leaveFromPrompt(ctx, request),
-          style: themed(ctx.ui.theme),
+          style: themed(theme),
+          borderTop,
+          borderBottom,
           open: (target, tui) =>
             openTarget(target, {
               cwd: ctx.cwd,
