@@ -780,10 +780,18 @@ function launch(command: string, args: string[]): Promise<void> {
 }
 
 function opener(platform: string): { command: string; args: string[] } {
-  if (platform === "darwin") return { command: "open", args: [] };
-  if (platform === "win32")
-    return { command: "cmd", args: ["/c", "start", ""] };
-  return { command: "xdg-open", args: [] };
+  switch (platform) {
+    case "darwin":
+      return { command: "open", args: [] };
+    case "win32":
+      // `cmd /c start` re-parses its target as shell text, so a URI a
+      // transcript can put under the cursor would reach cmd.exe as `&`, `|`
+      // or `^`; the protocol handler hands the target over instead, as
+      // pi opens Windows targets itself.
+      return { command: "rundll32", args: ["url.dll,FileProtocolHandler"] };
+    default:
+      return { command: "xdg-open", args: [] };
+  }
 }
 
 /**
