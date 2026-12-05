@@ -315,13 +315,13 @@ function registerBuiltins(): void {
     });
   }
 
-  /** Reader actions the prompt leaves unbound. */
+  /**
+   * Reader actions the prompt leaves unbound: `q` has no meaning there, `i`
+   * starts INSERT, `o`/`O` open lines, and a section is a transcript's block.
+   */
   const READER_ONLY: ReadonlySet<string> = new Set([
     "close",
     "closeInsert",
-    "quit",
-    "quitForce",
-    "restart",
     "sectionNext",
     "sectionPrev",
     "sectionEndNext",

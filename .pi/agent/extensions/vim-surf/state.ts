@@ -79,8 +79,8 @@ export type OpenTarget =
   | { type: "open-file"; path: string; line?: number };
 
 /**
- * What the reader asks the command that opened it to do once it has closed:
- * quit Pi, or reload it. `force` skips a response still in flight, and `fresh`
+ * What `ZZ`, `ZQ` and `ZR` ask the command that carries the leaving out: quit
+ * Pi, or reload it. `force` skips a response still in flight, and `fresh`
  * restarts into an empty session, as vim's `:restart!` does.
  */
 export type Leave =

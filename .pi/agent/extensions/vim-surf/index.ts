@@ -176,6 +176,8 @@ class Surf {
    * reader down without closing it -- keeps what the reader held.
    */
   private record: ReaderRecord = { marks: [], jumps: [], jumpIndex: -1 };
+  /** The prompt bar's text, which a quit would throw away; unset without one. */
+  private promptText: (() => string) | undefined;
 
   constructor(pi: ExtensionAPI, settings: Settings) {
     this.pi = pi;
@@ -195,7 +197,7 @@ class Surf {
     // Other extensions decorate the editor in their own handler; take the
     // installed one, after them, and leave the slot as they left it.
     setTimeout(() => {
-      installPromptEntry(
+      this.promptText = installPromptEntry(
         ctx.ui,
         this.config.fromPrompt,
         () => this.requestOpen(),
@@ -205,6 +207,7 @@ class Surf {
           readClipboard,
           copy: writeClipboard,
           notify: (text, level) => ctx.ui.notify(text, level),
+          leave: (request) => this.leaveFromPrompt(ctx, request),
           style: themed(ctx.ui.theme),
           open: (target, tui) =>
             openTarget(target, {
@@ -237,38 +240,99 @@ class Surf {
   }
 
   /**
-   * `ZZ`, `ZQ` and `ZR`: record what Pi should do once the reader has closed.
+   * `ZZ`, `ZQ` and `ZR`: record what Pi should do once the asker has let go.
    *
-   * `ZZ` and a plain `ZR` refuse while a response runs: vim's checked quit and
-   * restart fail on pending work instead of waiting for it.
+   * A checked `ZZ` refuses while a response runs, a queued message waits, or
+   * the prompt holds a draft: vim's quit fails on pending work, and the text
+   * would go with it. A restart only needs Pi to be idle, since it reads the
+   * session again. The forced keys skip every check.
    *
    * @param request - The leaving action, as the key named it.
-   * @returns False when a running response blocks the request.
+   * @returns False when the request has to wait.
    */
   leave(ctx: ExtensionContext, request: Leave): boolean {
-    if (!request.force && !ctx.isIdle()) {
-      const action = request.type === "quit" ? "quitting" : "restarting";
-      ctx.ui.notify(`Wait for Pi to finish before ${action}`, "warning");
+    if (request.force) {
+      this.pendingLeave = request;
+      return true;
+    }
+    const block = this.leaveBlocker(ctx, request);
+    if (block !== null) {
+      ctx.ui.notify(block, "warning");
       return false;
     }
     this.pendingLeave = request;
     return true;
   }
 
-  /** Open the reader through its command, which owns the context leaving needs. */
-  requestOpen(): void {
-    this.pi.sendUserMessage("/surf", { expandPromptTemplates: true });
+  /** Why a checked `ZZ` or `ZR` has to wait, or null when it can run. */
+  private leaveBlocker(ctx: ExtensionContext, request: Leave): string | null {
+    if (!ctx.isIdle()) {
+      const action = request.type === "quit" ? "quitting" : "restarting";
+      return `Wait for Pi to finish before ${action}`;
+    }
+    // Only a quit loses what Pi holds for later: a restart reads the session
+    // again.
+    if (request.type === "restart") return null;
+    if (ctx.hasPendingMessages()) {
+      return "Wait for Pi to run the queued messages before quitting";
+    }
+    if ((this.promptText?.() ?? "") !== "") {
+      return "Clear the prompt before quitting";
+    }
+    return null;
   }
 
   /**
-   * Open the reader over the chat, then do what it asked for once it closed.
+   * The prompt's `ZZ`, `ZQ` and `ZR`: the same request, carried out by the
+   * command that opens the reader, because only a command context can quit or
+   * reload Pi.
+   *
+   * @param ctx - The session context, whose idle state and queued messages the
+   *   checks read.
+   * @param request - The leaving action, as the key named it.
+   * @returns False when the request has to wait.
+   */
+  leaveFromPrompt(ctx: ExtensionContext, request: Leave): boolean {
+    if (!this.leave(ctx, request)) return false;
+    this.runCommand();
+    return true;
+  }
+
+  /**
+   * Have Pi run the extension's command, whose handler owns the context that
+   * opening the reader and leaving Pi both need.
+   */
+  private runCommand(): void {
+    this.pi.sendUserMessage("/surf", { expandPromptTemplates: true });
+  }
+
+  /** Open the reader through that command. */
+  requestOpen(): void {
+    this.runCommand();
+  }
+
+  /**
+   * Do what `ZZ`, `ZQ` or `ZR` asked, from the reader or from the prompt.
    *
    * @param ctx - Command context, the only one that can quit or reload Pi.
    * @param startMark - Mark `/marks` chose, to open on.
    */
   async read(ctx: ExtensionCommandContext, startMark?: string): Promise<void> {
+    const asked = this.pendingLeave;
+    this.pendingLeave = null;
+    if (asked !== null) {
+      await this.performLeave(ctx, asked);
+      return;
+    }
     const leave = await this.open(ctx, startMark);
-    if (leave === null) return;
+    if (leave !== null) await this.performLeave(ctx, leave);
+  }
+
+  /** Quit or restart Pi, as the leaving action asked. */
+  private async performLeave(
+    ctx: ExtensionCommandContext,
+    leave: Leave,
+  ): Promise<void> {
     if (leave.type === "quit") {
       if (leave.force) ctx.abort();
       ctx.shutdown();

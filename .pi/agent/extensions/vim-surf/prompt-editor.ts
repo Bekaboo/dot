@@ -46,6 +46,7 @@ import {
 } from "./selection.ts";
 import type {
   ActionEffects,
+  Leave,
   OpenTarget,
   OperatorApplier,
   OperatorRange,
@@ -93,6 +94,11 @@ export interface PromptOptions {
     level?: "info" | "warning" | "error",
   ) => void;
   readonly open?: (target: OpenTarget, tui: unknown) => Promise<void>;
+  /**
+   * `ZZ`, `ZQ` and `ZR`: ask Pi to quit or restart; false while it cannot
+   * leave yet and the request is not forced.
+   */
+  readonly leave?: (request: Leave) => boolean;
   /** The reader's paint, so a Visual selection uses the same colors. */
   readonly style?: PaintStyle;
 }
@@ -272,6 +278,7 @@ class PromptSession {
       copy: options.copy ?? writeClipboard,
       notify: options.notify ?? (() => {}),
       open: options.open ?? (async () => {}),
+      leave: options.leave ?? (() => false),
       style: options.style ?? DEFAULT_STYLE,
     };
     this.style = this.options.style;
@@ -319,6 +326,11 @@ class PromptSession {
       return;
     }
     this.inputNormal(data);
+  }
+
+  /** The text the bar holds, which a quit would throw away. */
+  draft(): string {
+    return this.editor.getText();
   }
 
   /** Insert mode is Pi's; REPLACE overtypes the text it covers. */
@@ -1160,7 +1172,7 @@ class PromptSession {
 
   private readonly effects: ActionEffects = {
     close: () => {},
-    leave: () => false,
+    leave: (request) => this.options.leave(request),
     notify: (text) => this.options.notify(text, "warning"),
     copy: (text) => {
       keepRegister(text);
@@ -2172,24 +2184,26 @@ export function pasteIntoPrompt(text: string, after: boolean, count = 1): void {
  * @param key - Key id that enters the reader.
  * @param enter - Opens the reader.
  * @param options - The prompt's keymap and the host it reaches.
+ * @returns The bar's text, as the session will hold it; undefined when Pi's
+ *   editor slot is not one this extension can wrap.
  */
 export function installPromptEntry(
   ui: EditorUi,
   key: string | null,
   enter: () => void,
   options: PromptOptions,
-): void {
+): (() => string) | undefined {
   const { getEditorComponent, setEditorComponent } = ui;
   if (
     typeof getEditorComponent !== "function" ||
     typeof setEditorComponent !== "function"
   ) {
-    return;
+    return undefined;
   }
   const previous = getEditorComponent.call(ui) as
     | ((...args: unknown[]) => EditorLike | undefined)
     | undefined;
-  if (typeof previous !== "function" || OURS in previous) return;
+  if (typeof previous !== "function" || OURS in previous) return undefined;
   const factory = (...args: unknown[]): EditorLike | undefined => {
     const editor = previous(...args);
     if (editor === undefined || typeof editor.handleInput !== "function") {
@@ -2221,6 +2235,7 @@ export function installPromptEntry(
   };
   Object.defineProperty(factory, OURS, { value: true });
   setEditorComponent.call(ui, factory);
+  return () => promptEditor?.draft() ?? "";
 }
 
 /** The visible segment a logical position sits in, or -1 when none does. */

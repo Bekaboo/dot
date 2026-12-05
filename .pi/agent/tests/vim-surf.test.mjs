@@ -6129,6 +6129,7 @@ describe("vim-surf", () => {
         entered: 0,
         copied: [],
         notified: [],
+        left: [],
         clipboard: options.clipboard,
         overlays: [],
       };
@@ -6160,6 +6161,10 @@ describe("vim-surf", () => {
             }),
           notify: (text, level) => {
             calls.notified.push([text, level]);
+          },
+          leave: (request) => {
+            calls.left.push(request);
+            return options.leave === undefined || options.leave(request);
           },
         },
       );
@@ -6283,6 +6288,40 @@ describe("vim-surf", () => {
       assert.equal(at.text(), "one\ntwo", "a counted key never pages history");
       at.press("upOrPrevPrompt");
       assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+    });
+
+    test("quitting and restarting reach the host from the prompt too", () => {
+      const at = open();
+      at.type("draft");
+      at.leave();
+      at.press("quit");
+      at.press("quitForce");
+      at.press("restart");
+      at.press("restart", 1);
+      at.press("restart", 9);
+      assert.deepEqual(at.calls.left, [
+        { type: "quit", force: false },
+        { type: "quit", force: true },
+        { type: "restart", fresh: false, force: false },
+        { type: "restart", fresh: true, force: false },
+        { type: "restart", fresh: true, force: true },
+      ]);
+      assert.equal(at.text(), "draft", "leaving never edits the prompt");
+    });
+
+    test("a host that refuses to leave keeps the prompt working", () => {
+      const at = open({ leave: () => false });
+      at.type("draft");
+      at.leave();
+      at.press("quit");
+      at.press("restart");
+      assert.deepEqual(at.calls.left, [
+        { type: "quit", force: false },
+        { type: "restart", fresh: false, force: false },
+      ]);
+      at.press("fileStart");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+      assert.equal(at.text(), "draft");
     });
 
     test("operators delete, change and yank with motions and objects", async () => {
@@ -7362,6 +7401,142 @@ describe("vim-surf", () => {
           { expandPromptTemplates: true },
         ]);
         assert.equal(commands.has("surf-reload"), false, "no extra command");
+      } finally {
+        if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = previous;
+        rmSync(agentDir, { recursive: true, force: true });
+      }
+    });
+
+    test("the prompt's leave goes through the command, which has the context", async () => {
+      const agentDir = mkdtempSync(join(tmpdir(), "vim-surf-"));
+      const previous = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      try {
+        const commands = new Map();
+        const sent = [];
+        const listeners = new Map();
+        vimSurf({
+          registerShortcut: () => {},
+          registerCommand: (name, options) => commands.set(name, options),
+          sendUserMessage: (content, options) => sent.push([content, options]),
+          on: (event, handler) => {
+            const list = listeners.get(event) ?? [];
+            list.push(handler);
+            listeners.set(event, list);
+            return () => {};
+          },
+        });
+
+        // The prompt editor the session start installs, with a real editor
+        // behind it and a context whose idle state the leave checks read.
+        const theme = { borderColor: (text) => text, selectList: {} };
+        const editor = new Editor(
+          { terminal: { rows: 24, columns: 80 }, requestRender: () => {} },
+          theme,
+        );
+        let factory = () => editor;
+        let idle = true;
+        let pending = false;
+        const notices = [];
+        listeners.get("session_start")[0](
+          { type: "session_start", reason: "startup" },
+          {
+            mode: "tui",
+            cwd: agentDir,
+            isIdle: () => idle,
+            hasPendingMessages: () => pending,
+            sessionManager: { getBranch: () => [] },
+            ui: {
+              theme,
+              notify: (text, level) => notices.push([text, level]),
+              getEditorComponent: () => factory,
+              setEditorComponent: (next) => {
+                factory = next;
+              },
+            },
+          },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const wrapped = factory();
+
+        // The keys the session's own prompt keymap binds, not literal ones.
+        const keys = compileEditorKeys(
+          {},
+          {},
+          new KeybindingsManager(TUI_KEYBINDINGS),
+        );
+        const tokensFor = (action) => {
+          for (const [joined, owner] of keys.actions) {
+            if (owner.name === action) return joined.split("\u0000");
+          }
+          throw new Error(`no key is bound to ${action}`);
+        };
+        const press = (action) => {
+          for (const token of tokensFor(action)) wrapped.handleInput(token);
+        };
+
+        wrapped.handleInput("\x1b");
+        press("quit");
+        assert.deepEqual(sent.at(-1), [
+          "/surf",
+          { expandPromptTemplates: true },
+        ]);
+
+        // The command runs the request instead of opening the reader.
+        const actions = [];
+        await commands.get("surf").handler("", {
+          mode: "tui",
+          cwd: agentDir,
+          isIdle: () => true,
+          abort: () => actions.push("abort"),
+          shutdown: () => actions.push("shutdown"),
+          waitForIdle: async () => actions.push("wait"),
+          reload: async () => actions.push("reload"),
+          newSession: async () => actions.push("newSession"),
+          ui: {
+            custom: () => {
+              throw new Error("the reader must not open");
+            },
+            notify: () => {},
+          },
+        });
+        assert.deepEqual(actions, ["shutdown"]);
+
+        // A running response refuses the checked keys before anything is sent.
+        idle = false;
+        const before = sent.length;
+        press("quit");
+        assert.equal(sent.length, before, "a refused leave sends no command");
+        assert.deepEqual(notices.at(-1), [
+          "Wait for Pi to finish before quitting",
+          "warning",
+        ]);
+
+        // A draft in the bar, and a message still queued, hold `ZZ` back too.
+        idle = true;
+        press("insertBefore");
+        wrapped.handleInput("d");
+        wrapped.handleInput("\x1b");
+        press("quit");
+        assert.equal(sent.length, before, "the draft is not thrown away");
+        assert.deepEqual(notices.at(-1), [
+          "Clear the prompt before quitting",
+          "warning",
+        ]);
+
+        editor.setText("");
+        pending = true;
+        press("quit");
+        assert.equal(sent.length, before, "the queued message is not lost");
+        assert.deepEqual(notices.at(-1), [
+          "Wait for Pi to run the queued messages before quitting",
+          "warning",
+        ]);
+
+        // The forced keys discard both, as `ZQ` says they should.
+        press("quitForce");
+        assert.equal(sent.length, before + 1, "the forced quit still leaves");
       } finally {
         if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = previous;
