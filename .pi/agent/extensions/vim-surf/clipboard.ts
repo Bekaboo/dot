@@ -117,13 +117,15 @@ function bufferText(
  * What the system clipboard holds, with `\n` rows, or undefined where there is
  * none to read.
  *
- * Off Linux the native helper is the clipboard itself, and pi's own copy
- * writes through it first, so the read tries it first too. On Linux it reads
- * only X11, which under XWayland can hold a stale selection, so commands lead.
+ * On macOS and Windows the native helper is the clipboard itself, and pi's own
+ * copy writes through it first, so the read tries it first too. On Linux it
+ * reads only X11, which under XWayland can hold a stale selection, so the
+ * commands lead, and a headless or Termux host has no helper to fall back on.
  */
 export async function readClipboard(): Promise<string | null | undefined> {
-  const linux = process.platform === "linux";
-  if (!linux) {
+  const nativeFirst =
+    process.platform === "darwin" || process.platform === "win32";
+  if (nativeFirst) {
     const native = await getNativeClipboard()?.getText();
     if (native !== undefined) return bufferText(native);
   }
@@ -131,6 +133,6 @@ export async function readClipboard(): Promise<string | null | undefined> {
     const text = await runReader(reader);
     if (text !== undefined) return bufferText(text);
   }
-  if (!linux) return undefined;
+  if (nativeFirst) return undefined;
   return bufferText(await getNativeClipboard()?.getText());
 }
