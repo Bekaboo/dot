@@ -14,13 +14,12 @@ import { ESC, ESCAPE, GRAPHEMES } from "./cells.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Action, Keymap } from "./config.ts";
 import {
-  compileEditorKeys,
   DEFAULT_SHIFTWIDTH,
   KEY_OPTIONS,
   normalizeKey,
   typedChar,
 } from "./config.ts";
-import { handleKey } from "./dispatch.ts";
+import { handleKey, type ZoneRunner } from "./dispatch.ts";
 import { keepRegister, lastRegister } from "./register.ts";
 import {
   DEFAULT_STYLE,
@@ -47,7 +46,6 @@ import {
 } from "./selection.ts";
 import type {
   ActionEffects,
-  ActionRunner,
   OpenTarget,
   OperatorApplier,
   OperatorRange,
@@ -84,8 +82,8 @@ type ClipboardReader = () => Promise<string | null | undefined>;
 
 /** How the prompt editor reaches the world outside its text. */
 export interface PromptOptions {
-  /** Keys the prompt dispatches; the reader's, plus the editing keys. */
-  readonly keys?: Keymap;
+  /** Keys the prompt dispatches, compiled over the catalogue by the extension. */
+  readonly keys: Keymap;
   /** Columns `>` and `<` shift a row by; `vimSurf.shiftwidth`. */
   readonly shiftwidth?: number;
   readonly readClipboard?: ClipboardReader;
@@ -268,7 +266,7 @@ class PromptSession {
     this.editor = editor;
     this.forwardKey = forwardKey;
     this.options = {
-      keys: options.keys ?? compileEditorKeys(),
+      keys: options.keys,
       shiftwidth: options.shiftwidth ?? DEFAULT_SHIFTWIDTH,
       readClipboard: options.readClipboard ?? readClipboard,
       copy: options.copy ?? writeClipboard,
@@ -1274,12 +1272,10 @@ function linewiseRegister(state: State, start: number, end: number): string {
   return `${rowsText(state, start, end).replace(FINAL_NEWLINE, "")}\n`;
 }
 
-/** The prompt's action runner: editing actions, then everything the reader runs. */
-function promptRunner(hooks: PromptHooks): ActionRunner {
-  return (state, action, effects, count, styled = []) => {
-    const edited = runEdit(state, action, effects, count ?? 1, hooks);
-    return edited ?? runAction(state, action, effects, count, styled);
-  };
+/** The prompt's own actions: its editing keys; the rest run from their definitions. */
+function promptRunner(hooks: PromptHooks): ZoneRunner {
+  return (state, action, effects, count) =>
+    runEdit(state, action, effects, count ?? 1, hooks);
 }
 
 /**
@@ -2181,7 +2177,7 @@ export function installPromptEntry(
   ui: EditorUi,
   key: string | null,
   enter: () => void,
-  options: PromptOptions = {},
+  options: PromptOptions,
 ): void {
   const { getEditorComponent, setEditorComponent } = ui;
   if (

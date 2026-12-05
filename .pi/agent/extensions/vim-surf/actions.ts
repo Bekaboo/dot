@@ -3,8 +3,7 @@
  * and character searches its cases run, and opening what `gx`/`gf` found.
  *
  * Every case takes a `State` and answers with the next one, asking Pi and the
- * host through `ActionEffects`; `openTarget` is the one function here that is
- * called from outside, by the entry, as the `open` half of those effects.
+ * host through `ActionEffects`.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -88,6 +87,53 @@ import {
   wordEndBackward,
   wordForward,
 } from "./text.ts";
+
+/** Where a keymap may dispatch an action. */
+export type Zone = "reader" | "prompt";
+
+/**
+ * What an action does, its keys aside.
+ *
+ * @param action - The name the key resolved to, which a count may refine, as
+ *   `%` refines to `percentJump`.
+ * @param count - Digits typed before the key, undefined when none: `5G` goes to
+ *   line five, `G` to the end of the buffer.
+ */
+export type ActionRun = (
+  state: State,
+  action: string,
+  effects: ActionEffects,
+  count: number | undefined,
+  styled: readonly string[],
+) => State;
+
+/** One registered action: its name, where it runs, and what it does. */
+export interface ActionDefinition {
+  readonly name: string;
+  readonly zones: readonly Zone[];
+  readonly run: ActionRun;
+}
+
+const registered = new Map<string, ActionDefinition>();
+
+/**
+ * Register one action.
+ *
+ * @throws Error when the name is taken or no zone is given: both are bugs in
+ *   the registering module, not settings errors.
+ */
+export function registerAction(definition: ActionDefinition): void {
+  if (registered.has(definition.name))
+    throw new Error(`action ${definition.name}: already registered`);
+  if (definition.zones.length === 0)
+    throw new Error(`action ${definition.name}: not in any zone`);
+  registered.set(definition.name, definition);
+}
+
+/** Every registered action, in registration order. */
+export function actionDefinitions(): readonly ActionDefinition[] {
+  return [...registered.values()];
+}
 
 /** The end of a section each motion lands on, and which way it goes. */
 const SECTION_MOTIONS: Record<

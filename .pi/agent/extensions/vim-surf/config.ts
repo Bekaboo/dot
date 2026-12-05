@@ -1,7 +1,7 @@
 /**
- * Settings and bindings: the reader's defaults, how `vimSurf.actions` and
- * `vimSurf.objects` compile into a keymap, and how `settings.json` becomes a
- * `Config`.
+ * The reader's settings: vim's built-in actions and text objects, the keys they
+ * start with, how `vimSurf.actions` and `vimSurf.objects` compile over them, and
+ * how `settings.json` becomes a `Config`.
  *
  * Everything here works on the spellings a user writes, because a key is a
  * string until the keymap is compiled.
@@ -17,7 +17,22 @@ import {
   parseKey,
 } from "@earendil-works/pi-tui";
 
-import type { ObjectKind, ObjectSide } from "./text.ts";
+import {
+  type ActionDefinition,
+  actionDefinitions,
+  registerAction,
+  runAction,
+  type Zone,
+} from "./actions.ts";
+import { blockObject } from "./selection.ts";
+import {
+  type ObjectDefinition,
+  type ObjectKind,
+  type ObjectSide,
+  objectDefinitions,
+  registerObject,
+  textObject,
+} from "./text.ts";
 
 /** Settings object that holds the reader's configuration. */
 const SETTINGS_KEY = "vimSurf";
@@ -32,13 +47,14 @@ export const DEFAULT_SHIFTWIDTH = 2;
 
 /**
  * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
- * `vimSurf.actions` are this object's keys.
+ * `vimSurf.actions` are this object's keys, and the prompt editor dispatches
+ * them too, adding the editing keys below.
  *
  * `j` and `k` ask for the next or previous line and, at the last or first one,
  * for Pi's next or previous prompt, which only the prompt editor has. The
  * arrows keep the plain `down` and `up` motions.
  */
-export const DEFAULT_KEYS = {
+export const READER_KEYS = {
   down: ["down"],
   up: ["up"],
   downOrNextPrompt: ["j"],
@@ -137,7 +153,7 @@ export const DEFAULT_KEYS = {
  * Keys that only the prompt editor uses. The reader never dispatches them: its
  * transcript has nothing to edit.
  */
-export const EDIT_KEYS = {
+export const PROMPT_KEYS = {
   insertBefore: ["i"],
   insertAfter: ["a"],
   insertLineStart: ["I"],
@@ -172,108 +188,185 @@ export const EDIT_KEYS = {
 } as const satisfies Record<string, readonly string[]>;
 
 /**
- * The prompt editor's defaults: every reader action, the editing keys, and the
- * reader actions that have no prompt equivalent turned off. `i`, `o` and `O`
- * are the editing keys in the prompt and the reader's own in the transcript.
- */
-export const PROMPT_KEYS = {
-  ...DEFAULT_KEYS,
-  close: [],
-  closeInsert: [],
-  quit: [],
-  quitForce: [],
-  restart: [],
-  sectionNext: [],
-  sectionPrev: [],
-  sectionEndNext: [],
-  sectionEndPrev: [],
-  swapEnds: [],
-  swapSides: [],
-  ...EDIT_KEYS,
-} as const satisfies Record<string, readonly string[]>;
-
-/**
  * Pi's own bindings, not the reader's: the shortcut that opens the reader, and
- * the key that leaves the prompt for it. They sit outside `DEFAULT_KEYS` because
- * the reader never dispatches them -- Pi takes one, the prompt editor the other.
+ * the key that leaves the prompt for it. They sit outside the reader's keys
+ * because the reader never dispatches them -- Pi takes one, the prompt editor
+ * the other.
  */
 export const ENTRY_KEYS = {
   open: ["ctrl+q"],
   fromPrompt: ["escape"],
 } as const satisfies Record<string, readonly string[]>;
 
-/** Everything the reader can do. */
-export type ReaderAction = keyof typeof DEFAULT_KEYS;
+/**
+ * Text objects' default keys, by the name `vimSurf.objects` uses. Each name is
+ * one side of one kind: `b`, `B` and the closing brackets are vim's aliases.
+ */
+export const OBJECT_KEYS = {
+  innerWord: ["iw"],
+  outerWord: ["aw"],
+  innerBigWord: ["iW"],
+  outerBigWord: ["aW"],
+  innerParagraph: ["ip"],
+  outerParagraph: ["ap"],
+  innerSentence: ["is"],
+  outerSentence: ["as"],
+  innerTag: ["it"],
+  outerTag: ["at"],
+  innerFile: ["if"],
+  outerFile: ["af"],
+  innerBlock: ["i."],
+  outerBlock: ["a."],
+  innerParen: ["i(", "i)", "ib"],
+  outerParen: ["a(", "a)", "ab"],
+  innerSquare: ["i[", "i]"],
+  outerSquare: ["a[", "a]"],
+  innerBrace: ["i{", "i}", "iB"],
+  outerBrace: ["a{", "a}", "aB"],
+  innerAngle: ["i<", "i>"],
+  outerAngle: ["a<", "a>"],
+  innerDoubleQuote: ['i"'],
+  outerDoubleQuote: ['a"'],
+  innerSingleQuote: ["i'"],
+  outerSingleQuote: ["a'"],
+  innerBacktick: ["i`"],
+  outerBacktick: ["a`"],
+} as const satisfies Record<string, readonly string[]>;
 
-/** Everything the prompt editor can do, editing keys included. */
-export type Action = ReaderAction | keyof typeof EDIT_KEYS;
+/** Everything the reader can do. */
+export type ReaderAction = keyof typeof READER_KEYS;
+
+/** Everything only the prompt editor can do: its editing keys. */
+export type PromptAction = keyof typeof PROMPT_KEYS;
+
+/** Everything a keymap can dispatch: the reader's actions and the prompt's edits. */
+export type Action = ReaderAction | PromptAction;
+
+/** Everything `vimSurf.objects` can name by default. */
+export type ObjectName = keyof typeof OBJECT_KEYS;
 
 /**
- * What a text object sequence selects: one of the text's own kinds, or the
- * chat block the dispatcher reads itself.
+ * Vim's built-in actions and text objects: what each name does and where it
+ * runs, registered so `settings.json` keys them like any other name.
  */
-export interface ObjectSpec {
+
+/** One default text object: which side of which kind it selects. */
+interface ObjectKindSpec {
   readonly side: ObjectSide;
   readonly kind: ObjectKind | "block";
 }
 
-/** A text object's default entry: what it selects and the vim keys that type it. */
-interface ObjectDef extends ObjectSpec {
-  readonly keys: readonly string[];
-}
+/** Every default text object, under the name `vimSurf.objects` uses. */
+const OBJECT_KINDS: Record<ObjectName, ObjectKindSpec> = {
+  innerWord: { side: "inner", kind: "word" },
+  outerWord: { side: "outer", kind: "word" },
+  innerBigWord: { side: "inner", kind: "bigWord" },
+  outerBigWord: { side: "outer", kind: "bigWord" },
+  innerParagraph: { side: "inner", kind: "paragraph" },
+  outerParagraph: { side: "outer", kind: "paragraph" },
+  innerSentence: { side: "inner", kind: "sentence" },
+  outerSentence: { side: "outer", kind: "sentence" },
+  innerTag: { side: "inner", kind: "tag" },
+  outerTag: { side: "outer", kind: "tag" },
+  innerFile: { side: "inner", kind: "file" },
+  outerFile: { side: "outer", kind: "file" },
+  innerBlock: { side: "inner", kind: "block" },
+  outerBlock: { side: "outer", kind: "block" },
+  innerParen: { side: "inner", kind: "paren" },
+  outerParen: { side: "outer", kind: "paren" },
+  innerSquare: { side: "inner", kind: "square" },
+  outerSquare: { side: "outer", kind: "square" },
+  innerBrace: { side: "inner", kind: "brace" },
+  outerBrace: { side: "outer", kind: "brace" },
+  innerAngle: { side: "inner", kind: "angle" },
+  outerAngle: { side: "outer", kind: "angle" },
+  innerDoubleQuote: { side: "inner", kind: "doubleQuote" },
+  outerDoubleQuote: { side: "outer", kind: "doubleQuote" },
+  innerSingleQuote: { side: "inner", kind: "singleQuote" },
+  outerSingleQuote: { side: "outer", kind: "singleQuote" },
+  innerBacktick: { side: "inner", kind: "backtick" },
+  outerBacktick: { side: "outer", kind: "backtick" },
+};
+
+let builtinsRegistered = false;
 
 /**
- * Every text object, named by its side and then its kind; each settings entry
- * replaces that object's keys. The aliases are vim's: `b`, `B` and the closing
- * brackets, and one entry per quote character.
+ * Register vim's own actions and text objects, once, on the first compile, when
+ * every module has loaded and both registries are ready.
  */
-export const DEFAULT_OBJECTS = {
-  innerWord: { side: "inner", kind: "word", keys: ["iw"] },
-  outerWord: { side: "outer", kind: "word", keys: ["aw"] },
-  innerBigWord: { side: "inner", kind: "bigWord", keys: ["iW"] },
-  outerBigWord: { side: "outer", kind: "bigWord", keys: ["aW"] },
-  innerParagraph: { side: "inner", kind: "paragraph", keys: ["ip"] },
-  outerParagraph: { side: "outer", kind: "paragraph", keys: ["ap"] },
-  innerSentence: { side: "inner", kind: "sentence", keys: ["is"] },
-  outerSentence: { side: "outer", kind: "sentence", keys: ["as"] },
-  innerTag: { side: "inner", kind: "tag", keys: ["it"] },
-  outerTag: { side: "outer", kind: "tag", keys: ["at"] },
-  innerFile: { side: "inner", kind: "file", keys: ["if"] },
-  outerFile: { side: "outer", kind: "file", keys: ["af"] },
-  innerBlock: { side: "inner", kind: "block", keys: ["i."] },
-  outerBlock: { side: "outer", kind: "block", keys: ["a."] },
-  innerParen: { side: "inner", kind: "paren", keys: ["i(", "i)", "ib"] },
-  outerParen: { side: "outer", kind: "paren", keys: ["a(", "a)", "ab"] },
-  innerSquare: { side: "inner", kind: "square", keys: ["i[", "i]"] },
-  outerSquare: { side: "outer", kind: "square", keys: ["a[", "a]"] },
-  innerBrace: { side: "inner", kind: "brace", keys: ["i{", "i}", "iB"] },
-  outerBrace: { side: "outer", kind: "brace", keys: ["a{", "a}", "aB"] },
-  innerAngle: { side: "inner", kind: "angle", keys: ["i<", "i>"] },
-  outerAngle: { side: "outer", kind: "angle", keys: ["a<", "a>"] },
-  innerDoubleQuote: { side: "inner", kind: "doubleQuote", keys: ['i"'] },
-  outerDoubleQuote: { side: "outer", kind: "doubleQuote", keys: ['a"'] },
-  innerSingleQuote: { side: "inner", kind: "singleQuote", keys: ["i'"] },
-  outerSingleQuote: { side: "outer", kind: "singleQuote", keys: ["a'"] },
-  innerBacktick: { side: "inner", kind: "backtick", keys: ["i`"] },
-  outerBacktick: { side: "outer", kind: "backtick", keys: ["a`"] },
-} as const satisfies Record<string, ObjectDef>;
+function registerBuiltins(): void {
+  if (builtinsRegistered) return;
+  builtinsRegistered = true;
+  for (const [name, { side, kind }] of Object.entries(OBJECT_KINDS)) {
+    registerObject({
+      name,
+      select:
+        kind === "block"
+          ? (state, count) => blockObject(state, side === "outer", count)
+          : (state, count) =>
+              textObject(
+                state.lines,
+                state.breaks,
+                state.cursor,
+                side,
+                kind,
+                count,
+              ),
+    });
+  }
 
-/** Every text object, as `vimSurf.objects` spells it: the side, then the kind. */
-type ObjectName = keyof typeof DEFAULT_OBJECTS;
+  /** Reader actions the prompt leaves unbound. */
+  const READER_ONLY: ReadonlySet<string> = new Set([
+    "close",
+    "closeInsert",
+    "quit",
+    "quitForce",
+    "restart",
+    "sectionNext",
+    "sectionPrev",
+    "sectionEndNext",
+    "sectionEndPrev",
+    "swapEnds",
+    "swapSides",
+  ]);
 
-const OBJECT_NAMES = Object.keys(DEFAULT_OBJECTS) as ObjectName[];
-
-const READER_ACTIONS = Object.keys(DEFAULT_KEYS) as ReaderAction[];
-const PROMPT_ACTIONS = Object.keys(PROMPT_KEYS) as Action[];
+  for (const name of [
+    ...Object.keys(READER_KEYS),
+    ...Object.keys(PROMPT_KEYS),
+  ]) {
+    registerAction({
+      name,
+      zones:
+        name in PROMPT_KEYS
+          ? ["prompt"]
+          : READER_ONLY.has(name)
+            ? ["reader"]
+            : ["reader", "prompt"],
+      // The prompt editor runs its editing keys itself; the reader's switch runs
+      // the rest, and leaves a prompt-only name alone.
+      run: (state, action, effects, count, styled) =>
+        runAction(state, action as Action, effects, count, styled),
+    });
+  }
+}
 
 /** Token sequences are joined with a separator no key can contain. */
 const SEP = "\u0000";
 
-export interface Keymap extends Sequences<Action> {
+/** Bindings by name: the keys a registered name has when settings say nothing. */
+type Bindings = Readonly<Record<string, readonly string[]>>;
+
+/** Every built-in action's keys. */
+const ACTION_BINDINGS: Bindings = { ...READER_KEYS, ...PROMPT_KEYS };
+
+/** Every built-in text object's keys. */
+const OBJECT_BINDINGS: Bindings = OBJECT_KEYS;
+
+export interface Keymap extends Sequences<ActionDefinition> {
   /** Single-key sequences: `y` starts its operator without waiting for `yy`. */
-  readonly single: ReadonlyMap<string, Action>;
+  readonly single: ReadonlyMap<string, ActionDefinition>;
   /** Text objects' own sequences, resolved only after an operator or in a selection. */
-  readonly objects: Sequences<ObjectSpec>;
+  readonly objects: Sequences<ObjectDefinition>;
   /** Keys the search prompt runs itself, before its editing keys see them. */
   readonly promptControls: ReadonlyMap<string, PromptControl>;
   /** The search prompt's editing keys, from Pi's editor bindings rather than `vimSurf.actions`. */
@@ -351,7 +444,7 @@ function piKeys(
  * single key: a sequence would be typed into the query one key at a time.
  */
 export function compileSearchKeys(
-  single: ReadonlyMap<string, Action>,
+  single: ReadonlyMap<string, { readonly name: string }>,
   keybindings: KeybindingsManager,
 ): Pick<Keymap, "promptControls" | "promptEdits"> {
   const controls = new Map<string, PromptControl>();
@@ -363,9 +456,8 @@ export function compileSearchKeys(
   claim(piKeys(keybindings, "tui.select.cancel"), "abort");
   claim(piKeys(keybindings, "tui.input.submit"), "finish");
   for (const [token, action] of single) {
-    if (action === "searchPreviewNext" || action === "searchPreviewPrev") {
-      claim([token], action);
-    }
+    const control = SEARCH_CONTROLS.get(action.name);
+    if (control !== undefined) claim([token], control);
   }
   const edits = new Map<string, PromptEdit>();
   for (const [edit, action] of PROMPT_EDIT_ACTIONS) {
@@ -375,6 +467,12 @@ export function compileSearchKeys(
   }
   return { promptControls: controls, promptEdits: edits };
 }
+
+/** The preview steps the search prompt runs itself, by action name. */
+const SEARCH_CONTROLS: ReadonlyMap<string, PromptControl> = new Map([
+  ["searchPreviewNext", "searchPreviewNext"],
+  ["searchPreviewPrev", "searchPreviewPrev"],
+]);
 
 export interface Resolution<T> {
   readonly action?: T;
@@ -539,7 +637,7 @@ export function parseKeySpec(spec: string): readonly string[] | undefined {
 }
 
 /**
- * Compile `vimSurf.actions` and `vimSurf.objects` over the defaults.
+ * Compile `vimSurf.actions` and `vimSurf.objects` over the registered names.
  *
  * @param actions - The `vimSurf.actions` object; each entry replaces that action's keys.
  * @param objects - The `vimSurf.objects` object; each entry replaces that object's keys.
@@ -553,26 +651,15 @@ export function compileKeys(
   objects: Record<string, unknown> = {},
   keybindings: KeybindingsManager = getKeybindings(),
 ): Keymap {
-  const table = compileTable(
-    READER_ACTIONS,
-    (action) => DEFAULT_KEYS[action],
-    actions,
-    "vimSurf.actions",
-    "an action",
-  );
   return {
-    actions: table.actions,
-    prefixes: table.prefixes,
-    single: table.single,
+    ...compileActions(actions, "reader", keybindings),
     objects: compileObjects(objects),
-    ...compileSearchKeys(table.single, keybindings),
   };
 }
 
 /**
- * Compile the prompt editor's keys: the reader's, remapped as `vimSurf.actions`
- * says, plus the editing keys. A prompt-only action is not configurable yet;
- * the settings name reader actions only.
+ * Compile the prompt editor's keys: the actions registered for the prompt,
+ * remapped as `vimSurf.actions` says, plus the objects they take as ranges.
  *
  * @param actions - The `vimSurf.actions` object; each entry replaces that action's keys.
  * @param objects - The `vimSurf.objects` object; each entry replaces that object's keys.
@@ -586,26 +673,44 @@ export function compileEditorKeys(
   objects: Record<string, unknown> = {},
   keybindings: KeybindingsManager = getKeybindings(),
 ): Keymap {
-  // A reader override must not turn a transcript-only action back on in the
-  // prompt, where its effects do nothing.
-  const enabled = Object.fromEntries(
-    Object.entries(actions).filter(
-      ([name]) =>
-        (PROMPT_KEYS[name as keyof typeof PROMPT_KEYS]?.length ?? 0) > 0,
-    ),
+  return {
+    ...compileActions(actions, "prompt", keybindings),
+    objects: compileObjects(objects),
+  };
+}
+
+/** One zone's action table, compiled from the registered names that zone has. */
+function compileActions(
+  overrides: Record<string, unknown>,
+  zone: Zone,
+  keybindings: KeybindingsManager,
+): Pick<
+  Keymap,
+  "actions" | "prefixes" | "single" | "promptControls" | "promptEdits"
+> {
+  registerBuiltins();
+  const definitions = actionDefinitions();
+  const registered = new Map(
+    definitions.map((definition) => [definition.name, definition]),
   );
-  const table = compileTable(
-    PROMPT_ACTIONS,
-    (action) => PROMPT_KEYS[action as keyof typeof PROMPT_KEYS],
-    enabled,
+  const names = definitions
+    .filter((definition) => definition.zones.includes(zone))
+    .map((definition) => definition.name);
+  const table = compileDefinitions(
+    names,
+    // The settings name actions, not zones: a name the other zone owns is
+    // simply not bound in this one.
+    definitions.map((definition) => definition.name),
+    ACTION_BINDINGS,
+    overrides,
     "vimSurf.actions",
     "an action",
+    registered,
   );
   return {
     actions: table.actions,
     prefixes: table.prefixes,
     single: table.single,
-    objects: compileObjects(objects),
     ...compileSearchKeys(table.single, keybindings),
   };
 }
@@ -619,13 +724,21 @@ export function compileEditorKeys(
  */
 export function compileObjects(
   overrides: Record<string, unknown> = {},
-): Sequences<ObjectSpec> {
-  const table = compileTable(
-    OBJECT_NAMES,
-    (name) => DEFAULT_OBJECTS[name].keys,
+): Sequences<ObjectDefinition> {
+  registerBuiltins();
+  const definitions = objectDefinitions();
+  const registered = new Map(
+    definitions.map((definition) => [definition.name, definition]),
+  );
+  const names = definitions.map((definition) => definition.name);
+  const table = compileDefinitions(
+    names,
+    names,
+    OBJECT_BINDINGS,
     overrides,
     "vimSurf.objects",
     "a text object",
+    registered,
     // Counts read digits before the object table, so a digit inside an object
     // would never be typed.
     (tokens) =>
@@ -633,19 +746,58 @@ export function compileObjects(
         ? "holds a count digit"
         : undefined,
   );
-  const objects = new Map<string, ObjectSpec>();
+  return { actions: table.actions, prefixes: table.prefixes };
+}
+
+/** Compile one settings table into the registered definitions it names. */
+function compileDefinitions<T>(
+  names: readonly string[],
+  known: readonly string[],
+  defaults: Bindings,
+  overrides: Record<string, unknown>,
+  settings: string,
+  noun: string,
+  definitions: ReadonlyMap<string, T>,
+  check?: (tokens: readonly string[]) => string | undefined,
+): Sequences<T> & { readonly single: ReadonlyMap<string, T> } {
+  const table = compileTable(
+    names,
+    known,
+    (name) => defaults[name] ?? [],
+    overrides,
+    settings,
+    noun,
+    check,
+  );
+  const entries = new Map<string, T>();
   for (const [sequence, name] of table.actions) {
-    const { side, kind } = DEFAULT_OBJECTS[name];
-    objects.set(sequence, { side, kind });
+    entries.set(sequence, definitionOf(definitions, name, settings));
   }
-  return { actions: objects, prefixes: table.prefixes };
+  const single = new Map<string, T>();
+  for (const [sequence, name] of table.single) {
+    single.set(sequence, definitionOf(definitions, name, settings));
+  }
+  return { actions: entries, prefixes: table.prefixes, single };
+}
+
+/** The definition a compiled sequence names; the catalogue already has it. */
+function definitionOf<T>(
+  definitions: ReadonlyMap<string, T>,
+  name: string,
+  settings: string,
+): T {
+  const definition = definitions.get(name);
+  if (definition === undefined)
+    throw new Error(`${settings}.${name}: not registered`);
+  return definition;
 }
 
 /**
  * Compile one settings table of key sequences over its defaults: each entry
  * replaces that name's keys, and no sequence may name two entries.
  *
- * @param names - Everything the table can name, in the order errors list them.
+ * @param names - Everything the table binds, in the order errors list them.
+ * @param known - Everything the settings may name, which may be more.
  * @param defaults - The keys a name has when the settings say nothing.
  * @param overrides - The settings object: a name to a key spec or a list of them.
  * @param settings - Settings path the errors name, e.g. `vimSurf.actions`.
@@ -654,6 +806,7 @@ export function compileObjects(
  */
 function compileTable<T extends string>(
   names: readonly T[],
+  known: readonly T[],
   defaults: (name: T) => readonly string[],
   overrides: Record<string, unknown>,
   settings: string,
@@ -661,8 +814,8 @@ function compileTable<T extends string>(
   check?: (tokens: readonly string[]) => string | undefined,
 ): Sequences<T> & { readonly single: ReadonlyMap<string, T> } {
   for (const name of Object.keys(overrides)) {
-    if (!names.includes(name as T)) {
-      throw new Error(`${settings}.${name}: not ${noun} (${names.join(", ")})`);
+    if (!known.includes(name as T)) {
+      throw new Error(`${settings}.${name}: not ${noun} (${known.join(", ")})`);
     }
   }
   const sequences = new Map<string, T>();
@@ -752,12 +905,27 @@ export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
 }
 
 /**
- * Read and validate the `vimSurf` settings.
+ * The settings as written, before any name meets the catalogue: the scalars the
+ * shortcut needs at load, and the two overrides the compile reads later.
+ */
+export interface Settings {
+  readonly open: readonly string[];
+  readonly fromPrompt: string | null;
+  readonly thinkingHidden: boolean;
+  readonly scrolloff: number;
+  readonly shiftwidth: number;
+  readonly pad: number;
+  readonly actions: Record<string, unknown>;
+  readonly objects: Record<string, unknown>;
+}
+
+/**
+ * Read and validate the scalar settings and the two overrides they may carry.
  *
  * @param settings - Parsed `settings.json`.
  * @throws Error naming the offending property when a value is not a key id.
  */
-export function readConfig(settings: unknown): Config {
+export function readSettings(settings: unknown): Settings {
   const thinkingHidden =
     isRecord(settings) && settings.hideThinkingBlock === true;
   // Pi pads the transcript by its `outputPad` setting, 0 or 1; its own
@@ -772,8 +940,8 @@ export function readConfig(settings: unknown): Config {
       scrolloff: DEFAULT_SCROLLOFF,
       shiftwidth: DEFAULT_SHIFTWIDTH,
       pad,
-      keys: compileKeys(),
-      promptKeys: compileEditorKeys(),
+      actions: {},
+      objects: {},
     };
   }
   if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
@@ -797,15 +965,54 @@ export function readConfig(settings: unknown): Config {
     scrolloff: scrolloffSetting(raw.scrolloff),
     shiftwidth: shiftwidthSetting(raw.shiftwidth),
     pad,
-    keys: compileKeys(actions, objects),
-    promptKeys: compileEditorKeys(actions, objects),
+    actions,
+    objects,
   };
 }
 
 /**
- * Read `<agentDir>/settings.json`. The file is read directly because Pi refuses
- * action calls while extensions load, and the open keys must be known before
- * the shortcut is registered.
+ * Compile the settings' bindings over the catalogue, which must hold every name
+ * they use: read this after every extension has registered what it offers.
+ *
+ * @throws Error naming the offending property: unknown action or text object,
+ *   invalid key, or two names on one sequence.
+ */
+export function compileConfig(settings: Settings): Config {
+  return {
+    ...settings,
+    keys: compileKeys(settings.actions, settings.objects),
+    promptKeys: compileEditorKeys(settings.actions, settings.objects),
+  };
+}
+
+/**
+ * Read and compile `vimSurf` in one step.
+ *
+ * @param settings - Parsed `settings.json`.
+ * @throws Error naming the offending property when a value is not a key id.
+ */
+export function readConfig(settings: unknown): Config {
+  return compileConfig(readSettings(settings));
+}
+
+/**
+ * Read `<agentDir>/settings.json`, scalars and overrides.
+ *
+ * The file is read directly because Pi refuses action calls while extensions
+ * load, and the open keys must be known before the shortcut is registered.
+ *
+ * @param agentDir - Pi's agent directory, normally `~/.pi/agent`.
+ * @param readFile - Reads a file, or returns undefined when there is none.
+ */
+export function loadSettings(
+  agentDir: string,
+  readFile: (path: string) => string | undefined,
+): Settings {
+  return readSettings(parseSettingsFile(agentDir, readFile));
+}
+
+/**
+ * Read `<agentDir>/settings.json` and compile it over the catalogue.
  *
  * @param agentDir - Pi's agent directory, normally `~/.pi/agent`.
  * @param readFile - Reads a file, or returns undefined when there is none.
@@ -814,16 +1021,22 @@ export function loadConfig(
   agentDir: string,
   readFile: (path: string) => string | undefined,
 ): Config {
+  return compileConfig(loadSettings(agentDir, readFile));
+}
+
+/** `settings.json` as data: the file's absence reads as an empty object. */
+function parseSettingsFile(
+  agentDir: string,
+  readFile: (path: string) => string | undefined,
+): unknown {
   const raw = readFile(join(agentDir, SETTINGS_FILE));
-  if (raw === undefined) return readConfig({});
-  let settings: unknown;
+  if (raw === undefined) return {};
   try {
-    settings = JSON.parse(raw);
+    return JSON.parse(raw);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`${SETTINGS_FILE} is not valid JSON: ${reason}`);
   }
-  return readConfig(settings);
 }
 
 /** `vimSurf.scrolloff`: rows kept above and below the cursor. */

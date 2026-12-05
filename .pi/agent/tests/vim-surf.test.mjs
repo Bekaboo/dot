@@ -19,6 +19,7 @@ import {
 } from "@earendil-works/pi-tui";
 
 import {
+  registerAction,
   resolveTarget,
   runAction,
   runCharSearch,
@@ -27,17 +28,29 @@ import {
   canonicalKeyId,
   compileEditorKeys,
   compileKeys,
-  DEFAULT_KEYS,
-  DEFAULT_OBJECTS,
   DEFAULT_SCROLLOFF,
   DEFAULT_SHIFTWIDTH,
   ENTRY_KEYS,
   loadConfig,
   normalizeKey,
+  OBJECT_KEYS,
   parseKeySpec,
+  READER_KEYS,
   readConfig,
-  resolveKeys,
+  resolveKeys as resolveKeysOf,
 } from "../extensions/vim-surf/config.ts";
+
+/**
+ * Resolve one key against a compiled table, by the name it completes: a keymap
+ * holds the registered definitions, these tests read names.
+ */
+const resolveKeys = (keymap, pending, token, immediate = false) => {
+  const resolution = resolveKeysOf(keymap, pending, token, immediate);
+  return resolution.action === undefined
+    ? { pending: resolution.pending }
+    : { action: resolution.action.name, pending: resolution.pending };
+};
+
 import { handleKey } from "../extensions/vim-surf/dispatch.ts";
 import vimSurf from "../extensions/vim-surf/index.ts";
 import { MarksFinder } from "../extensions/vim-surf/marks.ts";
@@ -84,6 +97,7 @@ import {
   matchingBracket,
   paragraphBackward,
   paragraphForward,
+  registerObject,
   sentenceBackward,
   sentenceForward,
   textObject,
@@ -166,7 +180,7 @@ const keymap = compileKeys();
  * The key tokens of `action`'s first default binding, so a behavior test names
  * actions while the bindings stay free to change.
  */
-const tokensOf = (action) => parseKeySpec(DEFAULT_KEYS[action][0]);
+const tokensOf = (action) => parseKeySpec(READER_KEYS[action][0]);
 
 /**
  * The default tokens of a text object. `vimSurf.objects` names objects rather
@@ -674,7 +688,7 @@ describe("vim-surf", () => {
     });
 
     test("every action's default keys reach that action", () => {
-      for (const [action, specs] of Object.entries(DEFAULT_KEYS)) {
+      for (const [action, specs] of Object.entries(READER_KEYS)) {
         for (const spec of specs) {
           const tokens = parseKeySpec(spec);
           // A single key runs at once in a visual mode, which is how `y` fires.
@@ -738,8 +752,8 @@ describe("vim-surf", () => {
     });
 
     test("every object's default keys reach that object", () => {
-      for (const [name, def] of Object.entries(DEFAULT_OBJECTS)) {
-        for (const spec of def.keys) {
+      for (const [name, specs] of Object.entries(OBJECT_KEYS)) {
+        for (const spec of specs) {
           const tokens = parseKeySpec(spec);
           let pending = [];
           let reached;
@@ -748,11 +762,7 @@ describe("vim-surf", () => {
             pending = resolution.pending;
             reached = resolution.action ?? reached;
           }
-          assert.deepEqual(
-            reached,
-            { side: def.side, kind: def.kind },
-            `${name} on ${spec}`,
-          );
+          assert.equal(reached, name, `${name} on ${spec}`);
         }
       }
     });
@@ -953,15 +963,15 @@ describe("vim-surf", () => {
       const objects = config.keys.objects;
       assert.deepEqual(resolveKeys(objects, [], "q"), { pending: ["q"] });
       assert.deepEqual(resolveKeys(objects, ["q"], "w"), {
-        action: { side: "inner", kind: "word" },
+        action: "innerWord",
         pending: [],
       });
       assert.deepEqual(resolveKeys(objects, ["i"], "p"), {
-        action: { side: "inner", kind: "paragraph" },
+        action: "innerParagraph",
         pending: [],
       });
       assert.deepEqual(resolveKeys(objects, ["i"], "space"), {
-        action: { side: "inner", kind: "block" },
+        action: "innerBlock",
         pending: [],
       });
       assert.deepEqual(
@@ -971,7 +981,7 @@ describe("vim-surf", () => {
       );
       assert.deepEqual(
         resolveKeys(objects, ["a"], "w"),
-        { action: { side: "outer", kind: "word" }, pending: [] },
+        { action: "outerWord", pending: [] },
         "the objects not named keep their default keys",
       );
       assert.deepEqual(config.promptKeys.objects, objects);
@@ -1373,7 +1383,7 @@ describe("vim-surf", () => {
 
     test("a counted matchBracket hands the jump to percentJump", () => {
       const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
-      const key = DEFAULT_KEYS.matchBracket[0];
+      const key = READER_KEYS.matchBracket[0];
       const typed = (tokens) =>
         tokens.reduce(
           (state, token) => hit(state, token, keymap).state,
@@ -1391,7 +1401,7 @@ describe("vim-surf", () => {
       const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
       const effects = [];
       let state = createState(buffer, { height: 10, follow: false });
-      const tokens = [DEFAULT_KEYS.yank[0], "5", DEFAULT_KEYS.matchBracket[0]];
+      const tokens = [READER_KEYS.yank[0], "5", READER_KEYS.matchBracket[0]];
       for (const token of tokens) {
         const result = hit(state, token, keymap);
         state = result.state;
@@ -1489,13 +1499,13 @@ describe("vim-surf", () => {
 
     test("putAfter and putBefore ask for the system clipboard, after the caret or before it", () => {
       const put = (token) => hit(open(), token, keymap).effect;
-      assert.deepEqual(put(DEFAULT_KEYS.putAfter[0]), {
+      assert.deepEqual(put(READER_KEYS.putAfter[0]), {
         type: "paste",
         register: null,
         after: true,
         count: 1,
       });
-      assert.deepEqual(put(DEFAULT_KEYS.putBefore[0]), {
+      assert.deepEqual(put(READER_KEYS.putBefore[0]), {
         type: "paste",
         register: null,
         after: false,
@@ -1504,7 +1514,7 @@ describe("vim-surf", () => {
     });
 
     test("a yank keeps the same text as the register a put falls back to", () => {
-      const { yank, putAfter } = DEFAULT_KEYS;
+      const { yank, putAfter } = READER_KEYS;
       const yanked = hit(open(), yank[0], keymap);
       assert.equal(
         yanked.state.register,
@@ -1522,7 +1532,7 @@ describe("vim-surf", () => {
     });
 
     test("a visual yank copies exactly the selection to the clipboard", () => {
-      const { select, right, yank } = DEFAULT_KEYS;
+      const { select, right, yank } = READER_KEYS;
       const selected = press(keymap, open(), select[0], right[0], right[0]);
       assert.deepEqual(hit(selected, yank[0], keymap).effect, {
         type: "copy",
@@ -1543,7 +1553,7 @@ describe("vim-surf", () => {
           text: "question two\ntail\n",
         },
       );
-      const { yank, down } = DEFAULT_KEYS;
+      const { yank, down } = READER_KEYS;
       const operator = hit(runAll(open(), "fileStart"), yank[0], keymap);
       assert.deepEqual(hit(operator.state, down[0], keymap).effect, {
         type: "copy",
@@ -1737,7 +1747,7 @@ describe("vim-surf", () => {
       );
       // A typed count reaches the action: `1` is a line, not "no count".
       const typed = (count, action) =>
-        [...String(count), ...parseKeySpec(DEFAULT_KEYS[action][0])].reduce(
+        [...String(count), ...parseKeySpec(READER_KEYS[action][0])].reduce(
           (current, token) => hit(current, token, keymap).state,
           start,
         );
@@ -6156,7 +6166,7 @@ describe("vim-surf", () => {
       const wrapped = factory();
       const tokensFor = (action) => {
         for (const [joined, owner] of keys.actions) {
-          if (owner === action) return joined.split(SEP);
+          if (owner.name === action) return joined.split(SEP);
         }
         throw new Error(`no key is bound to ${action}`);
       };
@@ -7124,9 +7134,14 @@ describe("vim-surf", () => {
           factory = next;
         },
       };
-      installPromptEntry(ui, "escape", () => {
-        throw new Error("must not open");
-      });
+      installPromptEntry(
+        ui,
+        "escape",
+        () => {
+          throw new Error("must not open");
+        },
+        { keys: compileEditorKeys({}, {}, keybindings) },
+      );
       const wrapped = factory();
       wrapped.handleInput("x");
       assert.deepEqual(seen, ["x"]);
@@ -7879,6 +7894,93 @@ describe("vim-surf", () => {
         copied(reader(PROSE.slice(0, 3), []), "yankLine"),
         `${PROSE[0]}\n`,
       );
+    });
+  });
+});
+
+describe("custom registrations", () => {
+  const ROWS = ["alpha beta", "gamma delta"];
+
+  registerObject({
+    name: "innerSecondRow",
+    select: (state) => {
+      const row = 1;
+      const line = state.lines[row];
+      if (line === undefined) return null;
+      return {
+        start: { row, col: 0 },
+        end: { row, col: line.length - 1 },
+        linewise: false,
+      };
+    },
+  });
+
+  registerAction({
+    name: "noteCursor",
+    zones: ["reader"],
+    run: (state, _action, effects) => {
+      effects.notify(`${state.lines.length} rows`);
+      return state;
+    },
+  });
+
+  test("a registered name is inert until settings bind it", () => {
+    assert.deepEqual(resolveKeys(compileKeys().objects, ["i"], "z"), {
+      pending: [],
+    });
+    assert.deepEqual(resolveKeys(compileKeys(), [], "Q"), { pending: [] });
+  });
+
+  test("settings bind a registered text object and the operator runs it", () => {
+    const config = readConfig({
+      vimSurf: { objects: { innerSecondRow: "iz" } },
+    });
+    assert.deepEqual(resolveKeys(config.keys.objects, ["i"], "z"), {
+      action: "innerSecondRow",
+      pending: [],
+    });
+    const afterOperator = hit(createState(ROWS), "y", config.keys);
+    const pending = hit(afterOperator, "i", config.keys);
+    const yanked = hit(pending, "z", config.keys);
+    assert.deepEqual(yanked.effect, { type: "copy", text: "gamma delta" });
+  });
+
+  registerAction({
+    name: "notePrompt",
+    zones: ["prompt"],
+    run: (state, _action, effects) => {
+      effects.notify(`${state.lines.length} prompt rows`);
+      return state;
+    },
+  });
+
+  test("a registration can live in the prompt zone alone", () => {
+    const config = readConfig({
+      vimSurf: { actions: { notePrompt: "ctrl+x" } },
+    });
+    assert.deepEqual(resolveKeys(config.promptKeys, [], "ctrl+x"), {
+      action: "notePrompt",
+      pending: [],
+    });
+    assert.deepEqual(resolveKeys(config.keys, [], "ctrl+x"), { pending: [] });
+    const effects = recordingEffects();
+    handleKey(createState(ROWS), effects, "ctrl+x", config.promptKeys, [], {
+      run: () => undefined,
+    });
+    assert.deepEqual(effects.calls, [
+      { type: "notice", text: "2 prompt rows" },
+    ]);
+  });
+
+  test("settings bind a registered action and the dispatcher runs it", () => {
+    const config = readConfig({ vimSurf: { actions: { noteCursor: "Q" } } });
+    assert.deepEqual(resolveKeys(config.keys, [], "Q"), {
+      action: "noteCursor",
+      pending: [],
+    });
+    assert.deepEqual(hit(createState(ROWS), "Q", config.keys).effect, {
+      type: "notice",
+      text: "2 rows",
     });
   });
 });

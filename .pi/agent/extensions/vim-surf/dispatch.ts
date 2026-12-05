@@ -10,26 +10,18 @@ import {
   isScreenAction,
   motionTarget,
   percentRow,
-  runAction,
   runCharSearch,
   SCREEN_EDGES,
   screenRow,
 } from "./actions.ts";
-import type { Action, Keymap, ObjectSpec, Resolution } from "./config.ts";
+import type { Action, Keymap, Resolution } from "./config.ts";
 import { resolveKeys, typedChar } from "./config.ts";
 import { jumped } from "./jumplist.ts";
 import { markChar, markPos, setMark } from "./marks.ts";
 import { handleSearchKey } from "./search.ts";
-import {
-  blockObject,
-  charRange,
-  copyRange,
-  copyRows,
-  linewiseRows,
-} from "./selection.ts";
+import { charRange, copyRange, copyRows, linewiseRows } from "./selection.ts";
 import type {
   ActionEffects,
-  ActionRunner,
   MarkWaiting,
   Operator,
   OperatorApplier,
@@ -37,7 +29,7 @@ import type {
   State,
 } from "./state.ts";
 import { clearOperator, firstNonBlank, move } from "./state.ts";
-import type { CharMotion, MotionTarget, TextObject } from "./text.ts";
+import type { CharMotion, MotionTarget, ObjectDefinition } from "./text.ts";
 import {
   bigClassAt,
   classAt,
@@ -45,7 +37,6 @@ import {
   lineAt,
   OPPOSITE_CHAR_MOTION,
   searchStart,
-  textObject,
 } from "./text.ts";
 
 /** Motions an operator takes as its range; any other action drops the operator. */
@@ -158,9 +149,18 @@ const OPERATOR_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "outdentLine",
 ]);
 
-/** What runs the actions a keymap resolves; the prompt editor replaces the table. */
+/** A zone's own runner: the prompt editor's editing keys. */
+export type ZoneRunner = (
+  state: State,
+  action: Action,
+  effects: ActionEffects,
+  count?: number,
+  styled?: readonly string[],
+) => State | undefined;
+
+/** What runs the actions a keymap resolves; the prompt editor runs its own first. */
 export interface Dispatch {
-  readonly run?: ActionRunner;
+  readonly run?: ZoneRunner;
   readonly operate?: OperatorApplier;
 }
 
@@ -182,7 +182,7 @@ export function handleKey(
   styled: readonly string[] = [],
   dispatch: Dispatch = {},
 ): State {
-  const run = dispatch.run ?? runAction;
+  const run = dispatch.run;
   const operate = dispatch.operate ?? yankOperator;
   if (state.mode === "search") {
     return handleSearchKey(state, effects, token, keymap);
@@ -221,28 +221,32 @@ export function handleKey(
   }
   // An operator opens before the keymap sees it: `y` is also the start of
   // `yy`, so the keymap alone would only ever hold it.
-  const opens = keymap.single.get(token);
-  if (!(visual || held) && opens !== undefined && OPERATOR_ACTIONS.has(opens)) {
-    return startOperator(state, token, opens);
+  const opens = keymap.single.get(token)?.name;
+  if (
+    !(visual || held) &&
+    opens !== undefined &&
+    OPERATOR_ACTIONS.has(opens as Action)
+  ) {
+    return startOperator(state, token, opens as Action);
   }
   // Digits in front of a key repeat it; `0` without a count is the line start.
   if (!held && isCountDigit(token, state.count)) {
     return { ...state, count: extendCount(state.count, token) };
   }
   const resolution = resolveKeys(keymap, state.pending, token, visual);
-  if (resolution.action === undefined) {
+  const definition = resolution.action;
+  if (definition === undefined) {
     return { ...state, pending: resolution.pending };
   }
   // Esc drops keys held for a sequence or a count instead of closing the reader.
-  if ((held || state.count !== null) && resolution.action === "cancel") {
+  if ((held || state.count !== null) && definition.name === "cancel") {
     return { ...state, pending: [], count: null };
   }
-  return run(
-    { ...state, pending: [], count: null },
-    countedAction(resolution.action, state.count !== null),
-    effects,
-    state.count ?? undefined,
-    styled,
+  const action = countedAction(definition.name, state.count !== null) as Action;
+  const next = { ...state, pending: [], count: null };
+  return (
+    run?.(next, action, effects, state.count ?? undefined, styled) ??
+    definition.run(next, action, effects, state.count ?? undefined, styled)
   );
 }
 
@@ -310,9 +314,9 @@ function handleOperatorKey(
     return { ...state, operatorKeys: resolution.pending };
   }
   const action = countedAction(
-    resolution.action,
+    resolution.action.name,
     state.count !== null || operator.count > 1,
-  );
+  ) as Action;
   // `v` after an operator forces its motion characterwise and inclusive.
   if (action === "select" && !operator.force) {
     return { ...state, operator: { ...operator, force: true } };
@@ -591,7 +595,7 @@ function extendCount(count: number | null, digit: string): number {
  * @param counted - Whether a count was typed, which `runAction` can no longer
  *   tell apart from a count of one.
  */
-function countedAction(action: Action, counted: boolean): Action {
+function countedAction(action: string, counted: boolean): string {
   return counted && action === "matchBracket" ? "percentJump" : action;
 }
 
@@ -605,31 +609,8 @@ function resolveObjectKeys(
   keymap: Keymap,
   pending: readonly string[],
   token: string,
-): Resolution<ObjectSpec> {
+): Resolution<ObjectDefinition> {
   return resolveKeys(keymap.objects, pending, token);
-}
-
-/**
- * The text object around the cursor: the chat block the kind names is the
- * dispatcher's own, every other kind the text's.
- *
- * @param count - How many objects, or for the chat block how many blocks to step out.
- */
-function objectAt(
-  state: State,
-  spec: ObjectSpec,
-  count: number,
-): TextObject | null {
-  if (spec.kind === "block")
-    return blockObject(state, spec.side === "outer", count);
-  return textObject(
-    state.lines,
-    state.breaks,
-    state.cursor,
-    spec.side,
-    spec.kind,
-    count,
-  );
 }
 
 /** Run an operator on a text object that has just been named. */
@@ -637,15 +618,15 @@ function operateObject(
   state: State,
   effects: ActionEffects,
   operator: Operator,
-  spec: ObjectSpec,
+  object: ObjectDefinition,
   operate: OperatorApplier,
 ): State {
-  const object = objectAt(state, spec, operator.count * (state.count ?? 1));
-  if (object === null) return clearOperator(state);
+  const spec = object.select(state, operator.count * (state.count ?? 1));
+  if (spec === null) return clearOperator(state);
   return operate(clearOperator(state), effects, operator.action, {
-    start: object.start,
-    end: object.end,
-    linewise: object.linewise && !operator.force,
+    start: spec.start,
+    end: spec.end,
+    linewise: spec.linewise && !operator.force,
   });
 }
 
@@ -654,8 +635,8 @@ function operateObject(
  * object has -- a paragraph is linewise, the rest charwise -- whatever the
  * selection was before, as vim does.
  */
-function selectObject(state: State, spec: ObjectSpec): State {
-  const object = objectAt(state, spec, state.count ?? 1);
+function selectObject(state: State, definition: ObjectDefinition): State {
+  const object = definition.select(state, state.count ?? 1);
   const picked: State = { ...state, objectKeys: [], count: null };
   // An object that surrounds nothing leaves the selection as it was.
   if (object === null) return picked;

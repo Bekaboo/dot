@@ -10,7 +10,8 @@
  * overlays keep their own Esc, because the prompt editor never sees their keys.
  *
  * Default keys, all replaceable in `vimSurf.actions` and `vimSurf.objects`, count
- * are supported, e.g. `5j`, `3gg`, `2ctrl+d`, `5yy`.
+ * are supported, e.g. `5j`, `3gg`, `2ctrl+d`, `5yy`. A name another extension
+ * registers is keyed the same way.
  *
  * - Entering and exit the transcript zone:
  *   - `vimSurf.open` (`ctrl+q`) to enter transcript and start surfing
@@ -115,11 +116,12 @@ import {
 import type { KeyId, TUI } from "@earendil-works/pi-tui";
 import { openTarget } from "./actions.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
-import type { Config } from "./config.ts";
+import type { Config, Settings } from "./config.ts";
 import {
+  compileConfig,
   compileSearchKeys,
   KEY_OPTIONS,
-  loadConfig,
+  loadSettings,
   normalizeKey,
 } from "./config.ts";
 import type { ReaderRecord } from "./marks.ts";
@@ -161,7 +163,9 @@ const OVERLAY: Record<string, unknown> = {
 /** The reader across sessions: Pi's API, the settings, and the session to reopen on. */
 class Surf {
   private readonly pi: ExtensionAPI;
-  readonly config: Config;
+  private readonly settings: Settings;
+  /** The bindings, compiled once on first use so every extension has registered. */
+  private compiled: Config | undefined;
   /** Where the cursor was when the reader last closed, so reopening returns there. */
   private cursor: Pos | undefined;
   /** What the open reader asked Pi to do; read once its overlay has closed. */
@@ -173,9 +177,15 @@ class Surf {
    */
   private record: ReaderRecord = { marks: [], jumps: [], jumpIndex: -1 };
 
-  constructor(pi: ExtensionAPI, config: Config) {
+  constructor(pi: ExtensionAPI, settings: Settings) {
     this.pi = pi;
-    this.config = config;
+    this.settings = settings;
+  }
+
+  /** The compiled settings; every extension has registered before this runs. */
+  private get config(): Config {
+    this.compiled ??= compileConfig(this.settings);
+    return this.compiled;
   }
 
   /** Keep the session the prompt entry needs, and take over the prompt's Esc key. */
@@ -424,17 +434,15 @@ class Surf {
  * @param pi - Extension API used to register the shortcut and the command.
  */
 export default function vimSurf(pi: ExtensionAPI): void {
-  const surf = new Surf(
-    pi,
-    loadConfig(getAgentDir(), (path) =>
-      existsSync(path) ? readFileSync(path, "utf8") : undefined,
-    ),
+  const settings = loadSettings(getAgentDir(), (path) =>
+    existsSync(path) ? readFileSync(path, "utf8") : undefined,
   );
+  const surf = new Surf(pi, settings);
 
   pi.on("session_start", (_event, ctx) => surf.remember(ctx));
   pi.on("session_tree", (_event, ctx) => surf.followBranch(ctx));
 
-  for (const key of surf.config.open) {
+  for (const key of settings.open) {
     pi.registerShortcut(key as KeyId, {
       description: "Read the conversation with vim keys",
       handler: () => surf.requestOpen(),
