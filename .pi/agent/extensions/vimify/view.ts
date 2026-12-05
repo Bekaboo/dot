@@ -3,7 +3,7 @@
  * and painting the rows the reader shows.
  *
  * It owns the reader's `State` and its per-frame caches, and hands everything
- * that reaches outside -- the clipboard, an editor, Pi itself -- to `SurfDeps`.
+ * that reaches outside -- the clipboard, an editor, Pi itself -- to `ReaderDeps`.
  */
 
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -61,7 +61,7 @@ import {
 import type { Bounds, Pos } from "./text.ts";
 import { clamp } from "./text.ts";
 
-interface SurfDeps {
+interface ReaderDeps {
   /** Rows and columns of the region the overlay covers. */
   rows(): number;
   columns(): number;
@@ -149,7 +149,7 @@ export interface OverlayMount {
 }
 
 /** The overlay component: the reader state, the chat it reads and the effects it runs. */
-export class SurfView implements Component {
+export class ReaderView implements Component {
   /** Wheel events come here instead of scrolling the chat underneath. */
   readonly capturesViewportInput = true;
   private state: State;
@@ -178,10 +178,10 @@ export class SurfView implements Component {
   } | null = null;
   /** The last clipboard write, awaited before a put reads it back. */
   private clipboardWrite: Promise<void> = Promise.resolve();
-  private readonly deps: SurfDeps;
+  private readonly deps: ReaderDeps;
   private readonly style: PaintStyle;
 
-  constructor(deps: SurfDeps) {
+  constructor(deps: ReaderDeps) {
     this.deps = deps;
     this.style = deps.style ?? DEFAULT_STYLE;
     this.state = this.read(deps.columns(), this.height(), undefined);
@@ -392,7 +392,7 @@ export class SurfView implements Component {
     this.block = transcript?.block ?? [];
     this.styled = transcript?.styled ?? [];
     const lines = transcript?.lines ?? [
-      "(Pi's chat layout is unknown to vim-surf)",
+      "(Pi's chat layout is unknown to vimify)",
     ];
     let next = current
       ? setLines(

@@ -6,7 +6,7 @@
     "indicator": "none",
     "clipboard": "unnamedplus"
   },
-  "vimSurf": {
+  "vimify": {
     "scrolloff": 2
   },
   "packages": [

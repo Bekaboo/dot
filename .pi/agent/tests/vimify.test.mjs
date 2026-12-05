@@ -23,7 +23,7 @@ import {
   resolveTarget,
   runAction,
   runCharSearch,
-} from "../extensions/vim-surf/actions.ts";
+} from "../extensions/vimify/actions.ts";
 import {
   canonicalKeyId,
   compileEditorKeys,
@@ -38,7 +38,7 @@ import {
   READER_KEYS,
   readConfig,
   resolveKeys as resolveKeysOf,
-} from "../extensions/vim-surf/config.ts";
+} from "../extensions/vimify/config.ts";
 
 /**
  * Resolve one key against a compiled table, by the name it completes: a keymap
@@ -51,17 +51,17 @@ const resolveKeys = (keymap, pending, token, immediate = false) => {
     : { action: resolution.action.name, pending: resolution.pending };
 };
 
-import { handleKey } from "../extensions/vim-surf/dispatch.ts";
-import vimSurf from "../extensions/vim-surf/index.ts";
-import { MarksFinder } from "../extensions/vim-surf/marks.ts";
+import { handleKey } from "../extensions/vimify/dispatch.ts";
+import vimify from "../extensions/vimify/index.ts";
+import { MarksFinder } from "../extensions/vimify/marks.ts";
 import {
   borderPaint,
   enterInsert,
   installPromptEntry,
   pasteIntoPrompt,
   setPromptCursor,
-} from "../extensions/vim-surf/prompt-editor.ts";
-import { keepRegister } from "../extensions/vim-surf/register.ts";
+} from "../extensions/vimify/prompt-editor.ts";
+import { keepRegister } from "../extensions/vimify/register.ts";
 import {
   applyMargin,
   chatRegion,
@@ -78,20 +78,20 @@ import {
   searchBox,
   searchBoxFrame,
   visibleSlice,
-} from "../extensions/vim-surf/rows.ts";
+} from "../extensions/vimify/rows.ts";
 import {
   compileSearch,
   findInLine,
   searchCount,
   searchPositions,
-} from "../extensions/vim-surf/search.ts";
-import { blockObject } from "../extensions/vim-surf/selection.ts";
+} from "../extensions/vimify/search.ts";
+import { blockObject } from "../extensions/vimify/selection.ts";
 import {
   createState,
   scrollBy,
   setHeight,
   setLines,
-} from "../extensions/vim-surf/state.ts";
+} from "../extensions/vimify/state.ts";
 import {
   fileAt,
   linkAt,
@@ -107,8 +107,8 @@ import {
   wordBackward,
   wordEnd,
   wordForward,
-} from "../extensions/vim-surf/text.ts";
-import { SurfView } from "../extensions/vim-surf/view.ts";
+} from "../extensions/vimify/text.ts";
+import { ReaderView } from "../extensions/vimify/view.ts";
 
 /**
  * What an action asked the host to do, in the order it asked: one record per
@@ -184,7 +184,7 @@ const keymap = compileKeys();
 const tokensOf = (action) => parseKeySpec(READER_KEYS[action][0]);
 
 /**
- * The default tokens of a text object. `vimSurf.objects` names objects rather
+ * The default tokens of a text object. `vimify.objects` names objects rather
  * than actions, so `tokensOf` cannot read them.
  */
 const objectTokens = {
@@ -233,7 +233,7 @@ function open(height = 3) {
   return createState(lines, { lineMeta, userMessages, height });
 }
 
-describe("vim-surf", () => {
+describe("vimify", () => {
   describe("text", () => {
     test("wordForward stops at the start of the next word, and an empty row is its own stop", () => {
       const buffer = ["one two", "", "three.four"];
@@ -810,19 +810,19 @@ describe("vim-surf", () => {
     test("a bad setting fails loudly and names the property", () => {
       assert.throws(
         () => compileKeys({ downn: "j" }),
-        /vimSurf\.actions\.downn: not an action/,
+        /vimify\.actions\.downn: not an action/,
       );
       assert.throws(
         () => compileKeys({ down: "ctrl+ctrl+j" }),
-        /vimSurf\.actions\.down: .* is not a key/,
+        /vimify\.actions\.down: .* is not a key/,
       );
       assert.throws(
         () => compileKeys({ down: 7 }),
-        /vimSurf\.actions\.down: expected a key/,
+        /vimify\.actions\.down: expected a key/,
       );
       assert.throws(
         () => compileKeys({ down: "j" }),
-        /vimSurf\.actions\.downOrNextPrompt: "j" is already bound to down/,
+        /vimify\.actions\.downOrNextPrompt: "j" is already bound to down/,
       );
     });
 
@@ -854,7 +854,7 @@ describe("vim-surf", () => {
   });
 
   describe("config", () => {
-    test("without vimSurf settings the defaults apply", () => {
+    test("without vimify settings the defaults apply", () => {
       const config = readConfig({});
       assert.deepEqual(config.open, [...ENTRY_KEYS.open]);
       assert.deepEqual(resolveKeys(config.keys, [], "j"), {
@@ -863,35 +863,35 @@ describe("vim-surf", () => {
       });
     });
 
-    test("open takes one key id or a list; an empty list leaves only /surf", () => {
-      assert.deepEqual(readConfig({ vimSurf: { open: "alt+s" } }).open, [
+    test("open takes one key id or a list; an empty list leaves only /vimify", () => {
+      assert.deepEqual(readConfig({ vimify: { open: "alt+s" } }).open, [
         "alt+s",
       ]);
       assert.deepEqual(
-        readConfig({ vimSurf: { open: ["alt+a", "ctrl+v"] } }).open,
+        readConfig({ vimify: { open: ["alt+a", "ctrl+v"] } }).open,
         ["alt+a", "ctrl+v"],
       );
-      assert.deepEqual(readConfig({ vimSurf: { open: [] } }).open, []);
+      assert.deepEqual(readConfig({ vimify: { open: [] } }).open, []);
     });
 
     test("fromPrompt defaults to the escape key id, takes a key id, or null to turn it off", () => {
       assert.equal(readConfig({}).fromPrompt, ENTRY_KEYS.fromPrompt[0]);
-      assert.equal(readConfig({ vimSurf: {} }).fromPrompt, "escape");
+      assert.equal(readConfig({ vimify: {} }).fromPrompt, "escape");
       assert.equal(
-        readConfig({ vimSurf: { fromPrompt: "ctrl+e" } }).fromPrompt,
+        readConfig({ vimify: { fromPrompt: "ctrl+e" } }).fromPrompt,
         "ctrl+e",
       );
       assert.equal(
-        readConfig({ vimSurf: { fromPrompt: null } }).fromPrompt,
+        readConfig({ vimify: { fromPrompt: null } }).fromPrompt,
         null,
       );
       assert.equal(
-        readConfig({ vimSurf: { fromPrompt: false } }).fromPrompt,
+        readConfig({ vimify: { fromPrompt: false } }).fromPrompt,
         null,
       );
       assert.throws(
-        () => readConfig({ vimSurf: { fromPrompt: "nope+" } }),
-        /vimSurf\.fromPrompt/,
+        () => readConfig({ vimify: { fromPrompt: "nope+" } }),
+        /vimify\.fromPrompt/,
       );
     });
 
@@ -903,12 +903,12 @@ describe("vim-surf", () => {
 
     test("scrolloff is a whole number of rows, zero unless it is set", () => {
       assert.equal(readConfig({}).scrolloff, DEFAULT_SCROLLOFF);
-      assert.equal(readConfig({ vimSurf: {} }).scrolloff, 0);
-      assert.equal(readConfig({ vimSurf: { scrolloff: 3 } }).scrolloff, 3);
+      assert.equal(readConfig({ vimify: {} }).scrolloff, 0);
+      assert.equal(readConfig({ vimify: { scrolloff: 3 } }).scrolloff, 3);
       for (const bad of [-1, 1.5, "3", null]) {
         assert.throws(
-          () => readConfig({ vimSurf: { scrolloff: bad } }),
-          /vimSurf\.scrolloff/,
+          () => readConfig({ vimify: { scrolloff: bad } }),
+          /vimify\.scrolloff/,
           JSON.stringify(bad),
         );
       }
@@ -916,12 +916,12 @@ describe("vim-surf", () => {
 
     test("shiftwidth is a whole number of columns, two unless it is set", () => {
       assert.equal(readConfig({}).shiftwidth, DEFAULT_SHIFTWIDTH);
-      assert.equal(readConfig({ vimSurf: {} }).shiftwidth, 2);
-      assert.equal(readConfig({ vimSurf: { shiftwidth: 4 } }).shiftwidth, 4);
+      assert.equal(readConfig({ vimify: {} }).shiftwidth, 2);
+      assert.equal(readConfig({ vimify: { shiftwidth: 4 } }).shiftwidth, 4);
       for (const bad of [0, -2, 1.5, "4", null]) {
         assert.throws(
-          () => readConfig({ vimSurf: { shiftwidth: bad } }),
-          /vimSurf\.shiftwidth/,
+          () => readConfig({ vimify: { shiftwidth: bad } }),
+          /vimify\.shiftwidth/,
           JSON.stringify(bad),
         );
       }
@@ -930,13 +930,13 @@ describe("vim-surf", () => {
     test("insertBorder takes palette tokens or colour values", () => {
       assert.deepEqual(
         readConfig({
-          vimSurf: { insertBorder: { top: "warning", bottom: "#abcdef" } },
+          vimify: { insertBorder: { top: "warning", bottom: "#abcdef" } },
         }).insertBorder,
         { top: "warning", bottom: "#abcdef" },
         "a token and a literal are both settings",
       );
       assert.deepEqual(
-        readConfig({ vimSurf: { insertBorder: { top: "warning" } } })
+        readConfig({ vimify: { insertBorder: { top: "warning" } } })
           .insertBorder,
         { top: "warning", bottom: readConfig({}).insertBorder.bottom },
         "one line keeps its default",
@@ -949,8 +949,8 @@ describe("vim-surf", () => {
         { top: "not a token" },
       ]) {
         assert.throws(
-          () => readConfig({ vimSurf: { insertBorder: bad } }),
-          /vimSurf\.insertBorder/,
+          () => readConfig({ vimify: { insertBorder: bad } }),
+          /vimify\.insertBorder/,
           JSON.stringify(bad),
         );
       }
@@ -968,9 +968,9 @@ describe("vim-surf", () => {
       );
     });
 
-    test("vimSurf.actions replaces the default keys of the actions it names", () => {
+    test("vimify.actions replaces the default keys of the actions it names", () => {
       const config = readConfig({
-        vimSurf: {
+        vimify: {
           actions: { down: ["ctrl+n"], upOrPrevPrompt: [], fileStart: "Q" },
         },
       });
@@ -989,9 +989,9 @@ describe("vim-surf", () => {
       });
     });
 
-    test("vimSurf.objects replaces the keys of the objects it names, the rest kept", () => {
+    test("vimify.objects replaces the keys of the objects it names, the rest kept", () => {
       const config = readConfig({
-        vimSurf: {
+        vimify: {
           objects: {
             innerWord: "qw",
             outerParen: [],
@@ -1028,47 +1028,47 @@ describe("vim-surf", () => {
 
     test("bad object settings fail loudly, naming the property", () => {
       assert.throws(
-        () => readConfig({ vimSurf: { objects: { innerWords: "iw" } } }),
-        /vimSurf\.objects\.innerWords: not a text object/,
+        () => readConfig({ vimify: { objects: { innerWords: "iw" } } }),
+        /vimify\.objects\.innerWords: not a text object/,
       );
       assert.throws(
-        () => readConfig({ vimSurf: { objects: [] } }),
-        /vimSurf\.objects must be an object/,
+        () => readConfig({ vimify: { objects: [] } }),
+        /vimify\.objects must be an object/,
       );
       assert.throws(
         () => compileKeys({}, { innerWord: "i2w" }),
-        /vimSurf\.objects\.innerWord: "i2w" holds a count digit/,
+        /vimify\.objects\.innerWord: "i2w" holds a count digit/,
       );
       assert.throws(
         () => compileKeys({}, { innerWord: "ip" }),
-        /vimSurf\.objects\.innerParagraph: "ip" is already bound to innerWord/,
+        /vimify\.objects\.innerParagraph: "ip" is already bound to innerWord/,
       );
       assert.throws(
         () => compileKeys({}, { innerWord: "nope+" }),
-        /vimSurf\.objects\.innerWord: .* is not a key/,
+        /vimify\.objects\.innerWord: .* is not a key/,
       );
     });
 
     test("bad settings fail loudly, naming the property", () => {
       assert.throws(
-        () => readConfig({ vimSurf: { open: "nope+" } }),
-        /vimSurf\.open/,
+        () => readConfig({ vimify: { open: "nope+" } }),
+        /vimify\.open/,
       );
       assert.throws(
-        () => readConfig({ vimSurf: "alt+a" }),
-        /vimSurf must be an object/,
+        () => readConfig({ vimify: "alt+a" }),
+        /vimify must be an object/,
       );
       assert.throws(
-        () => readConfig({ vimSurf: { actions: { jump: "j" } } }),
-        /vimSurf\.actions\.jump: not an action/,
+        () => readConfig({ vimify: { actions: { jump: "j" } } }),
+        /vimify\.actions\.jump: not an action/,
       );
       assert.throws(
-        () => readConfig({ vimSurf: { actions: [] } }),
-        /vimSurf\.actions must be an object/,
+        () => readConfig({ vimify: { actions: [] } }),
+        /vimify\.actions must be an object/,
       );
       assert.throws(
-        () => readConfig({ vimSurf: { keyz: {} } }),
-        /vimSurf\.keyz: not a setting/,
+        () => readConfig({ vimify: { keyz: {} } }),
+        /vimify\.keyz: not a setting/,
       );
     });
 
@@ -1076,7 +1076,7 @@ describe("vim-surf", () => {
       const path = join("/agent", "settings.json");
       const read = (file) =>
         file === path
-          ? JSON.stringify({ vimSurf: { open: "alt+s" } })
+          ? JSON.stringify({ vimify: { open: "alt+s" } })
           : undefined;
       assert.deepEqual(loadConfig("/agent", read).open, ["alt+s"]);
       assert.deepEqual(loadConfig("/other", read).open, [...ENTRY_KEYS.open]);
@@ -3846,7 +3846,7 @@ describe("vim-surf", () => {
       );
     });
 
-    test("vimSurf.objects gives a text object its own keys", () => {
+    test("vimify.objects gives a text object its own keys", () => {
       const lines = ["foo bar baz"];
       const keys = compileKeys({}, { innerWord: ["qw", "qW"] });
       const at = (...tokens) =>
@@ -5183,7 +5183,7 @@ describe("vim-surf", () => {
       const blocks = several ? children : [block(children)];
       const chat = { render: () => [], children: blocks };
       const closed = [];
-      const view = new SurfView({
+      const view = new ReaderView({
         rows: () => 4,
         columns: () => 20,
         scrolloff: 0,
@@ -6310,7 +6310,7 @@ describe("vim-surf", () => {
       );
       assert.throws(
         () => borderPaint(theme, "bottom", "orange"),
-        /vimSurf\.insertBorder\.bottom/,
+        /vimify\.insertBorder\.bottom/,
         "an unknown token names the line",
       );
     });
@@ -7254,7 +7254,7 @@ describe("vim-surf", () => {
       assert.equal(at.text(), " beta");
     });
 
-    test("a plain editor keeps its typing and only loses the cursor while surfing", () => {
+    test("a plain editor keeps its typing and only loses the cursor while reading", () => {
       const seen = [];
       const editor = {
         handleInput: (data) => seen.push(data),
@@ -7326,7 +7326,7 @@ describe("vim-surf", () => {
     const theme = { inverse: (text) => text, bg: (_color, text) => text };
 
     test("registers the open key and the command, and mounts the reader in a TUI", async () => {
-      const agentDir = mkdtempSync(join(tmpdir(), "vim-surf-"));
+      const agentDir = mkdtempSync(join(tmpdir(), "vimify-"));
       const previous = process.env.PI_CODING_AGENT_DIR;
       process.env.PI_CODING_AGENT_DIR = agentDir;
       try {
@@ -7345,7 +7345,7 @@ describe("vim-surf", () => {
           };
         };
         const watching = () => (listeners.get("message_end") ?? []).length;
-        vimSurf({
+        vimify({
           registerShortcut: (key, options) => shortcuts.set(key, options),
           registerCommand: (name, options) => commands.set(name, options),
           sendUserMessage: (content, options) => sent.push([content, options]),
@@ -7357,7 +7357,7 @@ describe("vim-surf", () => {
           1,
           "the prompt entry installs itself on session start",
         );
-        const command = commands.get("surf");
+        const command = commands.get("vimify");
         assert.ok(command, "the command exists for hosts without the shortcut");
 
         // Outside the TUI nothing opens.
@@ -7416,7 +7416,7 @@ describe("vim-surf", () => {
           },
         });
         assert.ok(
-          component instanceof SurfView,
+          component instanceof ReaderView,
           "the overlay component is mounted",
         );
         assert.equal(watching(), 1, "live output is watched while open");
@@ -7494,10 +7494,10 @@ describe("vim-surf", () => {
         // handler owns the context that the leaving actions need.
         shortcuts.get("ctrl+q").handler();
         assert.deepEqual(sent.at(-1), [
-          "/surf",
+          "/vimify",
           { expandPromptTemplates: true },
         ]);
-        assert.equal(commands.has("surf-reload"), false, "no extra command");
+        assert.equal(commands.has("vimify-reload"), false, "no extra command");
       } finally {
         if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = previous;
@@ -7506,14 +7506,14 @@ describe("vim-surf", () => {
     });
 
     test("the prompt's leave goes through the command, which has the context", async () => {
-      const agentDir = mkdtempSync(join(tmpdir(), "vim-surf-"));
+      const agentDir = mkdtempSync(join(tmpdir(), "vimify-"));
       const previous = process.env.PI_CODING_AGENT_DIR;
       process.env.PI_CODING_AGENT_DIR = agentDir;
       try {
         const commands = new Map();
         const sent = [];
         const listeners = new Map();
-        vimSurf({
+        vimify({
           registerShortcut: () => {},
           registerCommand: (name, options) => commands.set(name, options),
           sendUserMessage: (content, options) => sent.push([content, options]),
@@ -7583,13 +7583,13 @@ describe("vim-surf", () => {
         wrapped.handleInput("\x1b");
         press("quit");
         assert.deepEqual(sent.at(-1), [
-          "/surf",
+          "/vimify",
           { expandPromptTemplates: true },
         ]);
 
         // The command runs the request instead of opening the reader.
         const actions = [];
-        await commands.get("surf").handler("", {
+        await commands.get("vimify").handler("", {
           mode: "tui",
           cwd: agentDir,
           isIdle: () => true,
@@ -7649,7 +7649,7 @@ describe("vim-surf", () => {
     });
 
     test("marks and jumps survive a reload, and a branch switch keeps its own", async () => {
-      const agentDir = mkdtempSync(join(tmpdir(), "vim-surf-"));
+      const agentDir = mkdtempSync(join(tmpdir(), "vimify-"));
       const previous = process.env.PI_CODING_AGENT_DIR;
       process.env.PI_CODING_AGENT_DIR = agentDir;
       try {
@@ -7664,7 +7664,7 @@ describe("vim-surf", () => {
             list.splice(list.indexOf(handler), 1);
           };
         };
-        vimSurf({
+        vimify({
           registerShortcut: () => {},
           registerCommand: (name, options) => commands.set(name, options),
           on,
@@ -7737,12 +7737,12 @@ describe("vim-surf", () => {
 
         // Jump to the top, mark it, then leave the reader.
         await sessionStart([], "startup");
-        const surfing = commands.get("surf").handler("", context([]));
+        const reading = commands.get("vimify").handler("", context([]));
         mounts[0].perform("fileStart");
         mounts[0].perform("setMark");
         mounts[0].handleInput("a");
         const record = appended.at(-1);
-        assert.equal(record.customType, "vim-surf-reader");
+        assert.equal(record.customType, "vimify-reader");
         assert.deepEqual(
           record.data.marks.map(({ char, row, col, text }) => ({
             char,
@@ -7761,14 +7761,14 @@ describe("vim-surf", () => {
           "the jump list went to the session too",
         );
         mounts[0].perform("close");
-        await surfing;
+        await reading;
 
         // A reload reads the record back from its branch. The reader opens at
         // the end of the chat, off the jump list, so `jumpBackward` records that
         // cell and walks to the row the record kept, and `jumpForward` brings
         // the cursor back to where the reader opened.
         await sessionStart(appended, "reload");
-        const resuming = commands.get("surf").handler("", context(appended));
+        const resuming = commands.get("vimify").handler("", context(appended));
         const cursorRow = (mounted) =>
           mounted.render(30).findIndex((row) => row.includes("<"));
         mounts[1].perform("jumpBackward");
@@ -7810,7 +7810,7 @@ describe("vim-surf", () => {
         );
         await commands.get("marks").handler("", context([]));
         assert.deepEqual(notices.at(-1), [
-          "No marks: press m<char> while surfing",
+          "No marks: press m<char> while reading",
           "warning",
         ]);
       } finally {
@@ -8218,7 +8218,7 @@ describe("custom registrations", () => {
 
   test("settings bind a registered text object and the operator runs it", () => {
     const config = readConfig({
-      vimSurf: { objects: { innerSecondRow: "iz" } },
+      vimify: { objects: { innerSecondRow: "iz" } },
     });
     assert.deepEqual(resolveKeys(config.keys.objects, ["i"], "z"), {
       action: "innerSecondRow",
@@ -8241,7 +8241,7 @@ describe("custom registrations", () => {
 
   test("a registration can live in the prompt zone alone", () => {
     const config = readConfig({
-      vimSurf: { actions: { notePrompt: "ctrl+x" } },
+      vimify: { actions: { notePrompt: "ctrl+x" } },
     });
     assert.deepEqual(resolveKeys(config.promptKeys, [], "ctrl+x"), {
       action: "notePrompt",
@@ -8258,7 +8258,7 @@ describe("custom registrations", () => {
   });
 
   test("settings bind a registered action and the dispatcher runs it", () => {
-    const config = readConfig({ vimSurf: { actions: { noteCursor: "Q" } } });
+    const config = readConfig({ vimify: { actions: { noteCursor: "Q" } } });
     assert.deepEqual(resolveKeys(config.keys, [], "Q"), {
       action: "noteCursor",
       pending: [],

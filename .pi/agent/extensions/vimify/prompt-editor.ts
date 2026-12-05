@@ -68,7 +68,7 @@ import type { Bounds, Pos } from "./text.ts";
 import { clamp, comparePos, FINAL_NEWLINE, selectionOnRow } from "./text.ts";
 
 /** Marks an editor factory as already wrapped by this extension. */
-const OURS = Symbol.for("vim-surf.editor");
+const OURS = Symbol.for("vimify.editor");
 
 /** A key that carries no character: Pi keeps Enter, Tab and its own shortcuts. */
 const isSpecial = (token: string): boolean => typedChar(token) === null;
@@ -87,7 +87,7 @@ type ClipboardReader = () => Promise<string | null | undefined>;
 export interface PromptOptions {
   /** Keys the prompt dispatches, compiled over the catalogue by the extension. */
   readonly keys: Keymap;
-  /** Columns `>` and `<` shift a row by; `vimSurf.shiftwidth`. */
+  /** Columns `>` and `<` shift a row by; `vimify.shiftwidth`. */
   readonly shiftwidth?: number;
   readonly readClipboard?: ClipboardReader;
   readonly copy?: (text: string) => Promise<void>;
@@ -186,7 +186,7 @@ function editorUndo(editor: EditorLike): UndoStackLike | undefined {
 let promptEditor: PromptSession | undefined;
 
 /** True while the reader covers the chat: the prompt then draws no cursor. */
-let surfing = false;
+let reading = false;
 
 /** pi-tui's zero-width APC markers: the hardware cursor and the fake cursor. */
 const PI_MARKER = new RegExp(
@@ -201,7 +201,7 @@ const PI_MARKER = new RegExp(
  * @param hidden - Whether the reader has the keyboard.
  */
 export function setPromptCursor(hidden: boolean): void {
-  surfing = hidden;
+  reading = hidden;
 }
 
 /**
@@ -1316,7 +1316,7 @@ function promptRunner(hooks: PromptHooks): ZoneRunner {
  * The prompt's operator: yank, delete, change, shift or reformat the range it
  * found.
  *
- * @param shiftwidth - Columns a shift adds, `vimSurf.shiftwidth`.
+ * @param shiftwidth - Columns a shift adds, `vimify.shiftwidth`.
  */
 function promptOperator(shiftwidth: number): OperatorApplier {
   return (state, effects, action, range) => {
@@ -2391,7 +2391,7 @@ export function borderPaint(
   const token = value as ThemeToken;
   if (theme.colors[token] === undefined) {
     throw new Error(
-      `vimSurf.insertBorder.${side}: ${JSON.stringify(value)} is not a theme token or a colour`,
+      `vimify.insertBorder.${side}: ${JSON.stringify(value)} is not a theme token or a colour`,
     );
   }
   return (text) => theme.style(text, { fg: theme.colors[token] });
@@ -2453,9 +2453,9 @@ function hideCursor(editor: EditorLike, session?: PromptSession): EditorLike {
   editor.render = (width: number): string[] => {
     const lines = render(width);
     const painted = session?.paint(lines, width) ?? lines;
-    // While surfing, the marker that positions the hardware cursor and the fake
+    // While reading, the marker that positions the hardware cursor and the fake
     // cursor cell both go: the reader shows the only cursor.
-    return surfing
+    return reading
       ? painted.map((line) => line.replace(PI_MARKER, ""))
       : painted;
   };

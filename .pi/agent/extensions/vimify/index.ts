@@ -6,15 +6,15 @@
  * colors included, and leaves the prompt and the status line in place. Nothing
  * in the transcript is ever edited.
  *
- * Esc in the prompt's vim NORMAL mode enters the reader too (`vimSurf.fromPrompt`);
+ * Esc in the prompt's vim NORMAL mode enters the reader too (`vimify.fromPrompt`);
  * overlays keep their own Esc, because the prompt editor never sees their keys.
  *
- * Default keys, all replaceable in `vimSurf.actions` and `vimSurf.objects`, count
+ * Default keys, all replaceable in `vimify.actions` and `vimify.objects`, count
  * are supported, e.g. `5j`, `3gg`, `2ctrl+d`, `5yy`. A name another extension
  * registers is keyed the same way.
  *
  * - Entering and exit the transcript zone:
- *   - `vimSurf.open` (`ctrl+q`) to enter transcript and start surfing
+ *   - `vimify.open` (`ctrl+q`) to enter transcript and start reading
  *   - `q` returns to the prompt
  *   - `i` returns and keeps typing (INSERT)
  *   - `esc` or `ctrl+c` closes or leaves a selection
@@ -41,7 +41,7 @@
  *   - `x`/`X`, `s`/`S`, `r<char>`, `~`, `D`/`C`, `J`
  *   - `>`/`<` and `>>`/`<<` shift rows; like `d`, `>` takes any motion or
  *     text object and always covers whole rows: `>ip`, `<ap`, `>j`. One step
- *     is `vimSurf.shiftwidth` columns
+ *     is `vimify.shiftwidth` columns
  *   - `gu`/`gU` case operators, `gq`/`gw` reflow
  *   - `u`/`ctrl+r` undo and redo, `.` repeats the last change, `g;`/`g,` walk
  *     the change list
@@ -151,7 +151,7 @@ import {
 import type { Leave } from "./state.ts";
 import type { Pos } from "./text.ts";
 import type { OverlayMount } from "./view.ts";
-import { SurfView } from "./view.ts";
+import { ReaderView } from "./view.ts";
 
 /** Starting overlay box; the chat's own region replaces it once the TUI is known. */
 const OVERLAY: Record<string, unknown> = {
@@ -162,7 +162,7 @@ const OVERLAY: Record<string, unknown> = {
 };
 
 /** The reader across sessions: Pi's API, the settings, and the session to reopen on. */
-class Surf {
+class Vimify {
   private readonly pi: ExtensionAPI;
   private readonly settings: Settings;
   /** The bindings, compiled once on first use so every extension has registered. */
@@ -315,7 +315,7 @@ class Surf {
    * opening the reader and leaving Pi both need.
    */
   private runCommand(): void {
-    this.pi.sendUserMessage("/surf", { expandPromptTemplates: true });
+    this.pi.sendUserMessage("/vimify", { expandPromptTemplates: true });
   }
 
   /** Open the reader through that command. */
@@ -398,7 +398,7 @@ class Surf {
    */
   async showMarks(ctx: ExtensionCommandContext): Promise<void> {
     if (this.record.marks.length === 0) {
-      ctx.ui.notify("No marks: press m<char> while surfing", "warning");
+      ctx.ui.notify("No marks: press m<char> while reading", "warning");
       return;
     }
     if (ctx.mode !== "tui") return;
@@ -421,13 +421,13 @@ class Surf {
     stops,
     done,
     startMark,
-  }: OverlayMount): SurfView {
+  }: OverlayMount): ReaderView {
     stops.push(this.pi.on("message_end", () => tui.requestRender()));
     // Cover only the chat: the prompt, the status line and the side panels stay
     // on screen, exactly where Pi drew them.
     let region = chatRegion(tui) ?? fullScreen(tui.terminal);
     applyMargin(options, region);
-    return new SurfView({
+    return new ReaderView({
       rows: () => region.rows,
       columns: () => region.columns,
       beforeRender: () => {
@@ -509,29 +509,29 @@ class Surf {
  *
  * @param pi - Extension API used to register the shortcut and the command.
  */
-export default function vimSurf(pi: ExtensionAPI): void {
+export default function vimify(pi: ExtensionAPI): void {
   const settings = loadSettings(getAgentDir(), (path) =>
     existsSync(path) ? readFileSync(path, "utf8") : undefined,
   );
-  const surf = new Surf(pi, settings);
+  const vim = new Vimify(pi, settings);
 
-  pi.on("session_start", (_event, ctx) => surf.remember(ctx));
-  pi.on("session_tree", (_event, ctx) => surf.followBranch(ctx));
+  pi.on("session_start", (_event, ctx) => vim.remember(ctx));
+  pi.on("session_tree", (_event, ctx) => vim.followBranch(ctx));
 
   for (const key of settings.open) {
     pi.registerShortcut(key as KeyId, {
       description: "Read the conversation with vim keys",
-      handler: () => surf.requestOpen(),
+      handler: () => vim.requestOpen(),
     });
   }
 
-  pi.registerCommand("surf", {
+  pi.registerCommand("vimify", {
     description: "Read the conversation with vim keys",
-    handler: (_args, ctx) => surf.read(ctx),
+    handler: (_args, ctx) => vim.read(ctx),
   });
 
   pi.registerCommand("marks", {
-    description: "Pick a mark set while surfing and jump to it",
-    handler: (_args, ctx) => surf.showMarks(ctx),
+    description: "Pick a mark set while reading and jump to it",
+    handler: (_args, ctx) => vim.showMarks(ctx),
   });
 }

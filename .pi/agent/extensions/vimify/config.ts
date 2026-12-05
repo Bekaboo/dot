@@ -1,6 +1,6 @@
 /**
  * The reader's settings: vim's built-in actions and text objects, the keys they
- * start with, how `vimSurf.actions` and `vimSurf.objects` compile over them, and
+ * start with, how `vimify.actions` and `vimify.objects` compile over them, and
  * how `settings.json` becomes a `Config`.
  *
  * Everything here works on the spellings a user writes, because a key is a
@@ -37,7 +37,7 @@ import {
 } from "./text.ts";
 
 /** Settings object that holds the reader's configuration. */
-const SETTINGS_KEY = "vimSurf";
+const SETTINGS_KEY = "vimify";
 
 const SETTINGS_FILE = "settings.json";
 
@@ -48,7 +48,7 @@ export const DEFAULT_SCROLLOFF = 0;
 export const DEFAULT_SHIFTWIDTH = 2;
 
 /**
- * The prompt bar's border lines in INSERT mode, `vimSurf.insertBorder`: the
+ * The prompt bar's border lines in INSERT mode, `vimify.insertBorder`: the
  * palette's `thinkingMedium` colour above and below until one is set.
  */
 export const DEFAULT_INSERT_BORDER = {
@@ -69,7 +69,7 @@ export interface InsertBorder {
 
 /**
  * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
- * `vimSurf.actions` are this object's keys, and the prompt editor dispatches
+ * `vimify.actions` are this object's keys, and the prompt editor dispatches
  * them too, adding the editing keys below.
  *
  * `j` and `k` ask for the next or previous line and, at the last or first one,
@@ -221,7 +221,7 @@ export const ENTRY_KEYS = {
 } as const satisfies Record<string, readonly string[]>;
 
 /**
- * Text objects' default keys, by the name `vimSurf.objects` uses. Each name is
+ * Text objects' default keys, by the name `vimify.objects` uses. Each name is
  * one side of one kind: `b`, `B` and the closing brackets are vim's aliases.
  */
 export const OBJECT_KEYS = {
@@ -264,7 +264,7 @@ export type PromptAction = keyof typeof PROMPT_KEYS;
 /** Everything a keymap can dispatch: the reader's actions and the prompt's edits. */
 export type Action = ReaderAction | PromptAction;
 
-/** Everything `vimSurf.objects` can name by default. */
+/** Everything `vimify.objects` can name by default. */
 export type ObjectName = keyof typeof OBJECT_KEYS;
 
 /**
@@ -278,7 +278,7 @@ interface ObjectKindSpec {
   readonly kind: ObjectKind | "block";
 }
 
-/** Every default text object, under the name `vimSurf.objects` uses. */
+/** Every default text object, under the name `vimify.objects` uses. */
 const OBJECT_KINDS: Record<ObjectName, ObjectKindSpec> = {
   innerWord: { side: "inner", kind: "word" },
   outerWord: { side: "outer", kind: "word" },
@@ -391,7 +391,7 @@ export interface Keymap extends Sequences<ActionDefinition> {
   readonly objects: Sequences<ObjectDefinition>;
   /** Keys the search prompt runs itself, before its editing keys see them. */
   readonly promptControls: ReadonlyMap<string, PromptControl>;
-  /** The search prompt's editing keys, from Pi's editor bindings rather than `vimSurf.actions`. */
+  /** The search prompt's editing keys, from Pi's editor bindings rather than `vimify.actions`. */
   readonly promptEdits: ReadonlyMap<string, PromptEdit>;
 }
 
@@ -538,7 +538,7 @@ interface KeyOptions {
 }
 
 export interface Config {
-  /** Key ids registered with Pi to open the reader; empty leaves only `/surf`. */
+  /** Key ids registered with Pi to open the reader; empty leaves only `/vimify`. */
   readonly open: readonly string[];
   /**
    * Key that leaves the prompt for the reader while the prompt editor is in vim
@@ -566,7 +566,7 @@ export const KEY_OPTIONS: KeyOptions = {
   decodePrintable: decodeKittyPrintable,
 };
 
-/** The settings `settings.json` may put under `vimSurf`; errors list them. */
+/** The settings `settings.json` may put under `vimify`; errors list them. */
 const SETTINGS = [
   "open",
   "fromPrompt",
@@ -662,10 +662,10 @@ export function parseKeySpec(spec: string): readonly string[] | undefined {
 }
 
 /**
- * Compile `vimSurf.actions` and `vimSurf.objects` over the registered names.
+ * Compile `vimify.actions` and `vimify.objects` over the registered names.
  *
- * @param actions - The `vimSurf.actions` object; each entry replaces that action's keys.
- * @param objects - The `vimSurf.objects` object; each entry replaces that object's keys.
+ * @param actions - The `vimify.actions` object; each entry replaces that action's keys.
+ * @param objects - The `vimify.objects` object; each entry replaces that object's keys.
  * @param keybindings - Pi's keybindings, which the search prompt edits, submits
  *   and aborts by; defaults to the bindings Pi installed for this session.
  * @throws Error naming the offending property: unknown action, invalid key, or
@@ -684,10 +684,10 @@ export function compileKeys(
 
 /**
  * Compile the prompt editor's keys: the actions registered for the prompt,
- * remapped as `vimSurf.actions` says, plus the objects they take as ranges.
+ * remapped as `vimify.actions` says, plus the objects they take as ranges.
  *
- * @param actions - The `vimSurf.actions` object; each entry replaces that action's keys.
- * @param objects - The `vimSurf.objects` object; each entry replaces that object's keys.
+ * @param actions - The `vimify.actions` object; each entry replaces that action's keys.
+ * @param objects - The `vimify.objects` object; each entry replaces that object's keys.
  * @param keybindings - Pi's keybindings, which the search prompt edits, submits
  *   and aborts by; defaults to the bindings Pi installed for this session.
  * @throws Error naming the offending property: unknown action, invalid key, or
@@ -728,7 +728,7 @@ function compileActions(
     definitions.map((definition) => definition.name),
     ACTION_BINDINGS,
     overrides,
-    "vimSurf.actions",
+    "vimify.actions",
     "an action",
     registered,
   );
@@ -741,7 +741,7 @@ function compileActions(
 }
 
 /**
- * Compile `vimSurf.objects`: each object's key sequences, which only an
+ * Compile `vimify.objects`: each object's key sequences, which only an
  * operator or a selection reads.
  *
  * @throws Error naming the offending property: unknown object, invalid key, two
@@ -761,7 +761,7 @@ export function compileObjects(
     names,
     OBJECT_BINDINGS,
     overrides,
-    "vimSurf.objects",
+    "vimify.objects",
     "a text object",
     registered,
     // Counts read digits before the object table, so a digit inside an object
@@ -825,7 +825,7 @@ function definitionOf<T>(
  * @param known - Everything the settings may name, which may be more.
  * @param defaults - The keys a name has when the settings say nothing.
  * @param overrides - The settings object: a name to a key spec or a list of them.
- * @param settings - Settings path the errors name, e.g. `vimSurf.actions`.
+ * @param settings - Settings path the errors name, e.g. `vimify.actions`.
  * @param noun - What the names are, for the unknown-name error.
  * @param check - Why a parsed sequence is not allowed, if it is not.
  */
@@ -1014,7 +1014,7 @@ export function compileConfig(settings: Settings): Config {
 }
 
 /**
- * Read and compile `vimSurf` in one step.
+ * Read and compile `vimify` in one step.
  *
  * @param settings - Parsed `settings.json`.
  * @throws Error naming the offending property when a value is not a key id.
@@ -1067,7 +1067,7 @@ function parseSettingsFile(
   }
 }
 
-/** `vimSurf.scrolloff`: rows kept above and below the cursor. */
+/** `vimify.scrolloff`: rows kept above and below the cursor. */
 function scrolloffSetting(value: unknown): number {
   if (value === undefined) return DEFAULT_SCROLLOFF;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
@@ -1078,7 +1078,7 @@ function scrolloffSetting(value: unknown): number {
   return value;
 }
 
-/** `vimSurf.shiftwidth`: columns `>` and `<` shift a row by, at least one. */
+/** `vimify.shiftwidth`: columns `>` and `<` shift a row by, at least one. */
 function shiftwidthSetting(value: unknown): number {
   if (value === undefined) return DEFAULT_SHIFTWIDTH;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
@@ -1089,7 +1089,7 @@ function shiftwidthSetting(value: unknown): number {
   return value;
 }
 
-/** `vimSurf.insertBorder`: the prompt bar's two border colours in INSERT. */
+/** `vimify.insertBorder`: the prompt bar's two border colours in INSERT. */
 function insertBorderSetting(value: unknown): InsertBorder {
   if (value === undefined) return { ...DEFAULT_INSERT_BORDER };
   if (!isRecord(value)) {
@@ -1136,7 +1136,7 @@ export function literalColor(value: string): Color | undefined {
   }
 }
 
-/** `vimSurf.fromPrompt`: a key id, null to turn the prompt entry off. */
+/** `vimify.fromPrompt`: a key id, null to turn the prompt entry off. */
 function promptKey(value: unknown): string | null {
   if (value === undefined) return ENTRY_KEYS.fromPrompt[0];
   if (value === null || value === false) return null;

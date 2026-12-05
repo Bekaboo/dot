@@ -39,7 +39,7 @@ export interface ReaderRecord {
 }
 
 /** Session entry type that holds the reader's marks and jump list. */
-export const READER_ENTRY = "vim-surf-reader";
+export const READER_ENTRY = "vimify-reader";
 
 /**
  * Characters of a marked row the reader keeps. A mark is rewritten whenever the
