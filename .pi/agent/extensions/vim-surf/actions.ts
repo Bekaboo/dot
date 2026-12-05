@@ -779,8 +779,13 @@ function launch(command: string, args: string[]): Promise<void> {
   });
 }
 
-function opener(platform: string): { command: string; args: string[] } {
-  switch (platform) {
+/** The command that hands a target to the platform's own handler. */
+function opener(): { command: string; args: string[] } {
+  // Termux opens targets with `termux-open` and has no `xdg-open`, and its
+  // Node build reports Android as a platform of its own, so the env marker is
+  // what names it.
+  if (process.env.TERMUX_VERSION) return { command: "termux-open", args: [] };
+  switch (process.platform) {
     case "darwin":
       return { command: "open", args: [] };
     case "win32":
@@ -799,7 +804,7 @@ function opener(platform: string): { command: string; args: string[] } {
  * default app for a file or a directory.
  */
 async function openWithSystem(uri: string): Promise<void> {
-  const app = opener(process.platform);
+  const app = opener();
   await launch(app.command, [...app.args, uri]);
 }
 
