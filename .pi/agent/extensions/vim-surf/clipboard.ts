@@ -76,11 +76,28 @@ export function writeClipboard(text: string): Promise<void> {
   return copyToClipboard(text);
 }
 
-/** What the system clipboard holds, or undefined where there is none to read. */
+/**
+ * A clipboard's text in the shape the buffer and its `FINAL_NEWLINE` hold:
+ * `\r\n` and a lone `\r`, as another platform copies them, become `\n`.
+ *
+ * @returns The rows, null for an empty clipboard, and undefined for none.
+ */
+function bufferText(
+  text: string | null | undefined,
+): string | null | undefined {
+  if (text === null || text === undefined) return text;
+  const rows = text.replace(/\r\n?/g, "\n");
+  return rows === "" ? null : rows;
+}
+
+/**
+ * What the system clipboard holds, with `\n` rows, or undefined where there is
+ * none to read.
+ */
 export async function readClipboard(): Promise<string | null | undefined> {
   for (const reader of readerCommands()) {
     const text = await runReader(reader);
-    if (text !== undefined) return text === "" ? null : text;
+    if (text !== undefined) return bufferText(text);
   }
-  return await getNativeClipboard()?.getText();
+  return bufferText(await getNativeClipboard()?.getText());
 }
