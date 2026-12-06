@@ -1,11 +1,13 @@
 local M = {}
 
 ---Compiled vim regex that decides if a command is a TUI app
+---Anchored at the program name, so a TUI name in an argument (`grep nvim`)
+---does not count. A path prefix, `sudo` and `python3 -m` are allowed
 M.TUI_REGEX = vim.regex(
-  [[\v(sudo.*\s+)?(.*sh\s+-c\s+)?(.*python.*)?\S*]]
-    .. [[<(n?vim?|vimdiff|emacs(client)?|lem|nano|h(eli)?x|kak|]]
-    .. [[tmux|vifm|yazi|ranger|lazygit|h?top|gdb|fzf|nmtui|opencode|claude|codex|qodercli|pi|]]
-    .. [[sudoedit|crontab|asciinema|w3m|python3?\s+-m|ssh)>($|\s+)]]
+  [[\v^(\S*/)?(sudo\s+)?(python3?\s+-m|n?vim?|vimdiff|emacs(client)?|]]
+    .. [[lem|nano|h(eli)?x|kak|tmux|vifm|yazi|ranger|lazygit|h?top|gdb|fzf|]]
+    .. [[nmtui|opencode|claude|codex|qodercli|pi|sudoedit|crontab|asciinema|]]
+    .. [[w3m|ssh)>($|\s+)]]
 )
 
 ---Check if any of the processes in terminal buffer `buf` is a TUI app

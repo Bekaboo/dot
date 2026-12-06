@@ -1523,14 +1523,17 @@ endfunction
 " Check if any of the processes in current terminal is a TUI app
 " return: 0/1
 function! s:running_tui() abort
+  " Anchored at the program name, so that a TUI name appearing in an argument
+  " (e.g. 'grep nvim') is not taken as a running TUI app
   for cmd in s:fg_cmds()
-    if cmd =~# '\v(sudo.*\s+)?(.*sh\s+-c\s+)?(.*python.*)?\S*
-        \<(n?vim?|vimdiff|emacs(client)?|lem|nano|h(eli)?x|kak|
-        \tmux|vifm|yazi|ranger|lazygit|h?top|gdb|fzf|nmtui|opencode|claude|codex|qodercli|pi|
-        \sudoedit|crontab|asciinema|w3m|python3?\s+-m|ssh)>($|\s+)'
+    if cmd =~# '\v^(\S*/)?(sudo\s+)?(python3?\s+-m|n?vim?|vimdiff|emacs(client)?|'
+          \ . 'lem|nano|h(eli)?x|kak|tmux|vifm|yazi|ranger|lazygit|h?top|gdb|fzf|'
+          \ . 'nmtui|opencode|claude|codex|qodercli|pi|sudoedit|crontab|asciinema|'
+          \ . 'w3m|ssh)>($|\s+)'
       return 1
     endif
   endfor
+  return 0
 endfunction
 
 " return: reltime() converted to ms
