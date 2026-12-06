@@ -8,18 +8,20 @@
  */
 
 import type { Theme, ThemeToken } from "@earendil-works/pi-coding-agent";
-import { type KeyId, matchesKey, visibleWidth } from "@earendil-works/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 
 import { runAction } from "./actions.ts";
 import { ESC, ESCAPE, GRAPHEMES } from "./cells.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
-import type { Action, Keymap } from "./config.ts";
+import type { Action, Keymap, ModeOf } from "./config.ts";
 import {
   DEFAULT_SHIFTWIDTH,
   DEFAULT_TEXTWIDTH,
   KEY_OPTIONS,
   literalColor,
   normalizeKey,
+  promptKeymap,
+  TO_TRANSCRIPT,
   typedChar,
 } from "./config.ts";
 import { handleKey, type ZoneRunner } from "./dispatch.ts";
@@ -86,11 +88,11 @@ type ClipboardReader = () => Promise<string | null | undefined>;
 
 /** How the prompt editor reaches the world outside its text. */
 export interface PromptOptions {
-  /** Keys the prompt dispatches, compiled over the catalogue by the extension. */
-  readonly keys: Keymap;
-  /** Columns `>` and `<` shift a row by; `vimify.shiftwidth`. */
+  /** Keys the prompt dispatches, by mode, compiled over the catalogue by the extension. */
+  readonly keys: Readonly<Record<ModeOf<"prompt">, Keymap>>;
+  /** Columns `>` and `<` shift a row by; `vimify.opts.shiftwidth`. */
   readonly shiftwidth?: number;
-  /** Columns `gq` and `gw` wrap prose to; `vimify.textwidth`. */
+  /** Columns `gq` and `gw` wrap prose to; `vimify.opts.textwidth`. */
   readonly textwidth?: number;
   readonly readClipboard?: ClipboardReader;
   readonly copy?: (text: string) => Promise<void>;
@@ -322,14 +324,20 @@ class PromptSession {
     );
   }
 
-  /** Whether this key leaves the prompt for the reader. */
-  entersReader(data: string, key: string): boolean {
-    if (!matchesKey(data, key as KeyId)) return false;
+  /** Whether this key leaves the prompt for the transcript. */
+  entersReader(data: string): boolean {
+    const tokens = normalizeKey(data, KEY_OPTIONS);
+    if (tokens.length !== 1) return false;
+    const keymap = promptKeymap(this.options.keys, this.state.mode);
+    if (keymap.actions.get(tokens[0])?.name !== TO_TRANSCRIPT) return false;
     if (this.editor.jumpMode !== undefined && this.editor.jumpMode !== null) {
       return false;
     }
     if (this.editor.isShowingAutocomplete?.()) return false;
-    return isIdle(this.state);
+    // NORMAL and the search box enter only when nothing is held, so Esc keeps
+    // its cancel role; INSERT and the selections enter at any time.
+    const mode = this.state.mode;
+    return mode === "normal" || mode === "search" ? isIdle(this.state) : true;
   }
 
   /** Put the prompt in INSERT without moving its caret. */
@@ -506,7 +514,7 @@ class PromptSession {
         this.state,
         this.effects,
         token,
-        this.options.keys,
+        promptKeymap(this.options.keys, this.state.mode),
         [],
         { run: this.runner, operate: this.operator },
       );
@@ -779,10 +787,8 @@ class PromptSession {
     if (state.mode === "search") return false;
     if (!isIdle(state)) return false;
     if (/^[0-9]$/.test(token)) return false;
-    return !(
-      this.options.keys.actions.has(token) ||
-      this.options.keys.prefixes.has(token)
-    );
+    const keymap = promptKeymap(this.options.keys, state.mode);
+    return !(keymap.actions.has(token) || keymap.prefixes.has(token));
   }
 
   /** `r<char>`: replace the character under the cursor, count times. */
@@ -1326,8 +1332,8 @@ function promptRunner(hooks: PromptHooks): ZoneRunner {
  * The prompt's operator: yank, delete, change, shift or reformat the range it
  * found.
  *
- * @param shiftwidth - Columns a shift adds, `vimify.shiftwidth`.
- * @param textwidth - Columns a reflow wraps to, `vimify.textwidth`.
+ * @param shiftwidth - Columns a shift adds, `vimify.opts.shiftwidth`.
+ * @param textwidth - Columns a reflow wraps to, `vimify.opts.textwidth`.
  */
 function promptOperator(
   shiftwidth: number,
@@ -1996,7 +2002,7 @@ function reflowRange(
  * Wrap the non-blank paragraphs in rows `start` through `end`; a row that
  * holds a pasted block is left alone, as its marker is one unit.
  *
- * @param textwidth - Columns a wrapped row may hold, `vimify.textwidth`.
+ * @param textwidth - Columns a wrapped row may hold, `vimify.opts.textwidth`.
  */
 function reflowRows(
   state: State,
@@ -2220,22 +2226,20 @@ export function pasteIntoPrompt(text: string, after: boolean, count = 1): void {
 }
 
 /**
- * Wrap the prompt editor so one key enters the reader from vim's NORMAL mode.
+ * Wrap the prompt editor so a `toTranscript` key enters the reader.
  *
  * The wrapper edits the instance the current factory builds, so it sees keys
  * before Pi's editor does and forwards everything it does not take. Overlays
  * never reach it: Pi gives them the keyboard while the prompt editor waits.
  *
  * @param ui - Pi's editor slot.
- * @param key - Key id that enters the reader.
  * @param enter - Opens the reader.
- * @param options - The prompt's keymap and the host it reaches.
+ * @param options - The prompt's keymaps and the host it reaches.
  * @returns The bar's text, as the session will hold it; undefined when Pi's
  *   editor slot is not one this extension can wrap.
  */
 export function installPromptEntry(
   ui: EditorUi,
-  key: string | null,
   enter: () => void,
   options: PromptOptions,
 ): (() => string) | undefined {
@@ -2271,7 +2275,7 @@ export function installPromptEntry(
     promptEditor?.hideSearchBox();
     promptEditor = session;
     editor.handleInput = (data: string): void => {
-      if (key !== null && session.entersReader(data, key)) {
+      if (session.entersReader(data)) {
         enter();
         return;
       }
@@ -2415,7 +2419,7 @@ export function borderPaint(
   const token = value as ThemeToken;
   if (theme.colors[token] === undefined) {
     throw new Error(
-      `vimify.insertBorder.${side}: ${JSON.stringify(value)} is not a theme token or a colour`,
+      `vimify.opts.insertBorder.${side}: ${JSON.stringify(value)} is not a theme token or a colour`,
     );
   }
   return (text) => theme.style(text, { fg: theme.colors[token] });

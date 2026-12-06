@@ -184,7 +184,7 @@ export function objectDefinitions(): readonly ObjectDefinition[] {
   return [...registered.values()];
 }
 
-/** What a text object covers, as `vimify.objects` names its halves. */
+/** What a text object covers, as `vimify.keys` names its halves. */
 export type ObjectKind =
   | "word"
   | "bigWord"

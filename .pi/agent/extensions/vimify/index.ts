@@ -6,15 +6,17 @@
  * colors included, and leaves the prompt and the status line in place. Nothing
  * in the transcript is ever edited.
  *
- * Esc in the prompt's vim NORMAL mode enters the reader too (`vimify.fromPrompt`);
- * overlays keep their own Esc, because the prompt editor never sees their keys.
+ * Esc in the prompt's vim NORMAL mode enters the reader too, as do the
+ * `toTranscript` keys of `vimify.keys.prompt`; overlays keep their own Esc,
+ * because the prompt editor never sees their keys.
  *
- * Default keys, all replaceable in `vimify.actions` and `vimify.objects`, count
- * are supported, e.g. `5j`, `3gg`, `2ctrl+d`, `5yy`. A name another extension
- * registers is keyed the same way.
+ * Default keys, all replaceable in `vimify.keys`, count are supported, e.g.
+ * `5j`, `3gg`, `2ctrl+d`, `5yy`. A name another extension registers is keyed
+ * the same way.
  *
  * - Entering and exit the transcript zone:
- *   - `vimify.open` (`ctrl+q`) to enter transcript and start reading
+ *   - `vimify.keys.prompt.i.toTranscript` (`ctrl+q`) to enter transcript and
+ *     start reading
  *   - `q` returns to the prompt
  *   - `i` returns and keeps typing (INSERT)
  *   - `esc` or `ctrl+c` closes or leaves a selection
@@ -41,8 +43,8 @@
  *   - `x`/`X`, `s`/`S`, `r<char>`, `~`, `D`/`C`, `J`
  *   - `>`/`<` and `>>`/`<<` shift rows; like `d`, `>` takes any motion or
  *     text object and always covers whole rows: `>ip`, `<ap`, `>j`. One step
- *     is `vimify.shiftwidth` columns
- *   - `gu`/`gU` case operators, `gq`/`gw` reflow to `vimify.textwidth`
+ *     is `vimify.opts.shiftwidth` columns
+ *   - `gu`/`gU` case operators, `gq`/`gw` reflow to `vimify.opts.textwidth`
  *   - `u`/`ctrl+r` undo and redo, `.` repeats the last change, `g;`/`g,` walk
  *     the change list
  *   - `gi` resumes at the last insert, `gI` inserts before the line's indent
@@ -113,7 +115,7 @@ import {
   type ExtensionContext,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import type { KeyId, TUI } from "@earendil-works/pi-tui";
+import type { TUI } from "@earendil-works/pi-tui";
 import { openTarget } from "./actions.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Config, Settings } from "./config.ts";
@@ -207,29 +209,24 @@ class Vimify {
     // Other extensions decorate the editor in their own handler; take the
     // installed one, after them, and leave the slot as they left it.
     setTimeout(() => {
-      this.promptText = installPromptEntry(
-        ctx.ui,
-        this.config.fromPrompt,
-        () => this.requestOpen(),
-        {
-          keys: this.config.promptKeys,
-          shiftwidth: this.config.shiftwidth,
-          textwidth: this.config.textwidth,
-          readClipboard,
-          copy: writeClipboard,
-          notify: (text, level) => ctx.ui.notify(text, level),
-          leave: (request) => this.leaveFromPrompt(ctx, request),
-          style: themed(theme),
-          borderTop,
-          borderBottom,
-          open: (target, tui) =>
-            openTarget(target, {
-              cwd: ctx.cwd,
-              home: homedir(),
-              tui: tui as TUI,
-            }),
-        },
-      );
+      this.promptText = installPromptEntry(ctx.ui, () => this.requestOpen(), {
+        keys: this.config.keys.prompt,
+        shiftwidth: this.config.shiftwidth,
+        textwidth: this.config.textwidth,
+        readClipboard,
+        copy: writeClipboard,
+        notify: (text, level) => ctx.ui.notify(text, level),
+        leave: (request) => this.leaveFromPrompt(ctx, request),
+        style: themed(theme),
+        borderTop,
+        borderBottom,
+        open: (target, tui) =>
+          openTarget(target, {
+            cwd: ctx.cwd,
+            home: homedir(),
+            tui: tui as TUI,
+          }),
+      });
     }, 0);
   }
 
@@ -455,9 +452,21 @@ class Vimify {
       lastCursor: () => this.lastCursor(),
       startMark,
       record: this.record,
-      keymap: {
-        ...this.config.keys,
-        ...compileSearchKeys(this.config.keys.single, keybindings),
+      keys: {
+        n: {
+          ...this.config.keys.transcript.n,
+          ...compileSearchKeys(
+            this.config.keys.transcript.n.single,
+            keybindings,
+          ),
+        },
+        x: {
+          ...this.config.keys.transcript.x,
+          ...compileSearchKeys(
+            this.config.keys.transcript.x.single,
+            keybindings,
+          ),
+        },
       },
       normalize: (data) => normalizeKey(data, KEY_OPTIONS),
       copy: writeClipboard,
@@ -508,7 +517,7 @@ class Vimify {
 /**
  * Register the reader with Pi.
  *
- * @param pi - Extension API used to register the shortcut and the command.
+ * @param pi - Extension API used to register the commands.
  */
 export default function vimify(pi: ExtensionAPI): void {
   const settings = loadSettings(getAgentDir(), (path) =>
@@ -518,13 +527,6 @@ export default function vimify(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => vim.remember(ctx));
   pi.on("session_tree", (_event, ctx) => vim.followBranch(ctx));
-
-  for (const key of settings.open) {
-    pi.registerShortcut(key as KeyId, {
-      description: "Read the conversation with vim keys",
-      handler: () => vim.requestOpen(),
-    });
-  }
 
   pi.registerCommand("vimify", {
     description: "Read the conversation with vim keys",

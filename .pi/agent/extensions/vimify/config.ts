@@ -1,7 +1,7 @@
 /**
  * The reader's settings: vim's built-in actions and text objects, the keys they
- * start with, how `vimify.actions` and `vimify.objects` compile over them, and
- * how `settings.json` becomes a `Config`.
+ * start with, how `vimify.keys` compiles over them zone by zone and mode by
+ * mode, and how `settings.json` becomes a `Config`.
  *
  * Everything here works on the spellings a user writes, because a key is a
  * string until the keymap is compiled.
@@ -27,6 +27,7 @@ import {
   type Zone,
 } from "./actions.ts";
 import { blockObject } from "./selection.ts";
+import type { Mode } from "./state.ts";
 import {
   type ObjectDefinition,
   type ObjectKind,
@@ -41,6 +42,21 @@ const SETTINGS_KEY = "vimify";
 
 const SETTINGS_FILE = "settings.json";
 
+/** The zones a keymap serves, and the modes each one has. */
+export const ZONES = {
+  transcript: ["n", "x"],
+  prompt: ["i", "n", "x"],
+} as const;
+
+/** A keymap zone: the transcript reader or the prompt editor. */
+export type KeyZone = keyof typeof ZONES;
+
+/** The modes a zone's keymap has: NORMAL and VISUAL, plus INSERT in the prompt. */
+export type ModeOf<Z extends KeyZone> = (typeof ZONES)[Z][number];
+
+/** Every mode a settings table can name. */
+export type KeyMode = ModeOf<KeyZone>;
+
 /** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
 export const DEFAULT_SCROLLOFF = 0;
 
@@ -51,7 +67,7 @@ export const DEFAULT_SHIFTWIDTH = 2;
 export const DEFAULT_TEXTWIDTH = 79;
 
 /**
- * The prompt bar's border lines in INSERT mode, `vimify.insertBorder`: the
+ * The prompt bar's border lines in INSERT mode, `vimify.opts.insertBorder`: the
  * palette's `thinkingMedium` colour above and below until one is set.
  */
 export const DEFAULT_INSERT_BORDER = {
@@ -71,8 +87,8 @@ export interface InsertBorder {
 }
 
 /**
- * Vim's keys, plus the terminal's own arrows, home/end and page keys. The ids in
- * `vimify.actions` are this object's keys, and the prompt editor dispatches
+ * Vim's keys, plus the terminal's own arrows, home/end and page keys. The names
+ * in `vimify.keys` are this object's keys, and the prompt editor dispatches
  * them too, adding the editing keys below.
  *
  * `j` and `k` ask for the next or previous line and, at the last or first one,
@@ -213,19 +229,25 @@ export const PROMPT_KEYS = {
 } as const satisfies Record<string, readonly string[]>;
 
 /**
- * Pi's own bindings, not the reader's: the shortcut that opens the reader, and
- * the key that leaves the prompt for it. They sit outside the reader's keys
- * because the reader never dispatches them -- Pi takes one, the prompt editor
- * the other.
+ * The name that leaves the prompt for the transcript. The prompt editor enters
+ * the transcript itself; the action is what a held key falls back to.
  */
-export const ENTRY_KEYS = {
-  open: ["ctrl+q"],
-  fromPrompt: ["escape"],
-} as const satisfies Record<string, readonly string[]>;
+export const TO_TRANSCRIPT = "toTranscript";
 
 /**
- * Text objects' default keys, by the name `vimify.objects` uses. Each name is
- * one side of one kind: `b`, `B` and the closing brackets are vim's aliases.
+ * Keys that leave the prompt for the transcript, by prompt mode. NORMAL takes
+ * Esc as well: the prompt editor enters the transcript only when nothing is
+ * held, so Esc keeps dropping a pending key or leaving a selection.
+ */
+export const ENTRY_KEYS = {
+  i: ["ctrl+q"],
+  n: ["escape", "ctrl+q"],
+  x: ["ctrl+q"],
+} as const satisfies Record<ModeOf<"prompt">, readonly string[]>;
+
+/**
+ * Text objects' default keys, by the name `vimify.keys` uses. Each name is one
+ * side of one kind: `b`, `B` and the closing brackets are vim's aliases.
  */
 export const OBJECT_KEYS = {
   innerWord: ["iw"],
@@ -267,7 +289,7 @@ export type PromptAction = keyof typeof PROMPT_KEYS;
 /** Everything a keymap can dispatch: the reader's actions and the prompt's edits. */
 export type Action = ReaderAction | PromptAction;
 
-/** Everything `vimify.objects` can name by default. */
+/** Everything a mode's table can name as a text object by default. */
 export type ObjectName = keyof typeof OBJECT_KEYS;
 
 /**
@@ -281,7 +303,7 @@ interface ObjectKindSpec {
   readonly kind: ObjectKind | "block";
 }
 
-/** Every default text object, under the name `vimify.objects` uses. */
+/** Every default text object, under the name `vimify.keys` uses. */
 const OBJECT_KINDS: Record<ObjectName, ObjectKindSpec> = {
   innerWord: { side: "inner", kind: "word" },
   outerWord: { side: "outer", kind: "word" },
@@ -340,6 +362,14 @@ function registerBuiltins(): void {
     });
   }
 
+  registerAction({
+    name: TO_TRANSCRIPT,
+    zones: ["prompt"],
+    // The prompt editor enters the transcript before a key reaches dispatch;
+    // this runs only with keys held, where it drops them as Esc does.
+    run: (state) => ({ ...state, pending: [], count: null }),
+  });
+
   /**
    * Reader actions the prompt leaves unbound: `q` has no meaning there, `i`
    * starts INSERT, `o`/`O` open lines, and a section is a transcript's block.
@@ -381,11 +411,44 @@ const SEP = "\u0000";
 /** Bindings by name: the keys a registered name has when settings say nothing. */
 type Bindings = Readonly<Record<string, readonly string[]>>;
 
-/** Every built-in action's keys. */
-const ACTION_BINDINGS: Bindings = { ...READER_KEYS, ...PROMPT_KEYS };
+/** The transcript's keys: the reader's actions and every text object. */
+const TRANSCRIPT_DEFAULTS: Bindings = { ...READER_KEYS, ...OBJECT_KEYS };
 
-/** Every built-in text object's keys. */
-const OBJECT_BINDINGS: Bindings = OBJECT_KEYS;
+/**
+ * The prompt's keys in a selection: the reader's shared actions, the prompt's
+ * own edits, and every text object. `toTranscript` leaves for the transcript.
+ */
+const PROMPT_DEFAULTS: Bindings = {
+  ...READER_KEYS,
+  ...PROMPT_KEYS,
+  ...OBJECT_KEYS,
+  [TO_TRANSCRIPT]: ENTRY_KEYS.x,
+};
+
+/**
+ * NORMAL's keys: Esc enters the transcript, so it no longer cancels there;
+ * `ctrl+c` stays the one key that drops what NORMAL holds.
+ */
+const PROMPT_NORMAL_DEFAULTS: Bindings = {
+  ...PROMPT_DEFAULTS,
+  cancel: ["ctrl+c"],
+  [TO_TRANSCRIPT]: ENTRY_KEYS.n,
+};
+
+/** INSERT types, so the entry key is the only one the reader binds there. */
+const PROMPT_INSERT_DEFAULTS: Bindings = { [TO_TRANSCRIPT]: ENTRY_KEYS.i };
+
+/** The defaults of every zone and mode, filtered to what each one can bind. */
+const DEFAULTS: {
+  readonly [Z in KeyZone]: Readonly<Record<ModeOf<Z>, Bindings>>;
+} = {
+  transcript: { n: TRANSCRIPT_DEFAULTS, x: TRANSCRIPT_DEFAULTS },
+  prompt: {
+    i: PROMPT_INSERT_DEFAULTS,
+    n: PROMPT_NORMAL_DEFAULTS,
+    x: PROMPT_DEFAULTS,
+  },
+};
 
 export interface Keymap extends Sequences<ActionDefinition> {
   /** Single-key sequences: `y` starts its operator without waiting for `yy`. */
@@ -394,8 +457,46 @@ export interface Keymap extends Sequences<ActionDefinition> {
   readonly objects: Sequences<ObjectDefinition>;
   /** Keys the search prompt runs itself, before its editing keys see them. */
   readonly promptControls: ReadonlyMap<string, PromptControl>;
-  /** The search prompt's editing keys, from Pi's editor bindings rather than `vimify.actions`. */
+  /** The search prompt's editing keys, from Pi's editor bindings rather than `vimify.keys`. */
   readonly promptEdits: ReadonlyMap<string, PromptEdit>;
+}
+
+/** One mode's settings table: a key spec to the name it runs. */
+export type KeyTable = Readonly<Record<string, unknown>>;
+
+/** One zone's settings tables, by mode. */
+export type ZoneTables = {
+  readonly [Z in KeyZone]: Readonly<Record<ModeOf<Z>, KeyTable>>;
+};
+
+/** One zone's compiled keymaps, by mode. */
+export type ZoneKeymaps = {
+  readonly [Z in KeyZone]: Readonly<Record<ModeOf<Z>, Keymap>>;
+};
+
+/** The keymap a reader state dispatches: NORMAL and its search box, or a selection. */
+export function transcriptKeymap(
+  keys: Readonly<Record<ModeOf<"transcript">, Keymap>>,
+  mode: Mode,
+): Keymap {
+  return keys[mode === "normal" || mode === "search" ? "n" : "x"];
+}
+
+/** The keymap a prompt state dispatches: INSERT types, NORMAL holds, selections extend. */
+export function promptKeymap(
+  keys: Readonly<Record<ModeOf<"prompt">, Keymap>>,
+  mode: Mode,
+): Keymap {
+  switch (mode) {
+    case "insert":
+    case "replace":
+      return keys.i;
+    case "normal":
+    case "search":
+      return keys.n;
+    default:
+      return keys.x;
+  }
 }
 
 /** Compiled key sequences of one table: what whole ones name, and their prefixes. */
@@ -541,13 +642,6 @@ interface KeyOptions {
 }
 
 export interface Config {
-  /** Key ids registered with Pi to open the reader; empty leaves only `/vimify`. */
-  readonly open: readonly string[];
-  /**
-   * Key that leaves the prompt for the reader while the prompt editor is in vim
-   * NORMAL mode; null turns the prompt entry off.
-   */
-  readonly fromPrompt: string | null;
   /** Whether Pi's `hideThinkingBlock` starts thinking folded. */
   readonly thinkingHidden: boolean;
   /** Rows kept above and below the cursor; vim's `scrolloff`. */
@@ -560,10 +654,8 @@ export interface Config {
   readonly pad: number;
   /** The prompt bar's upper and lower border colours in INSERT mode. */
   readonly insertBorder: InsertBorder;
-  /** Keys the transcript reader dispatches. */
-  readonly keys: Keymap;
-  /** Keys the prompt editor dispatches, editing keys included. */
-  readonly promptKeys: Keymap;
+  /** Keys each zone and mode dispatches: the transcript reader and the prompt editor. */
+  readonly keys: ZoneKeymaps;
 }
 
 export const KEY_OPTIONS: KeyOptions = {
@@ -572,16 +664,10 @@ export const KEY_OPTIONS: KeyOptions = {
 };
 
 /** The settings `settings.json` may put under `vimify`; errors list them. */
-const SETTINGS = [
-  "open",
-  "fromPrompt",
-  "scrolloff",
-  "shiftwidth",
-  "textwidth",
-  "insertBorder",
-  "actions",
-  "objects",
-] as const;
+const SETTINGS = ["opts", "keys"] as const;
+
+/** The scalars under `vimify.opts`. */
+const OPTS = ["scrolloff", "shiftwidth", "textwidth", "insertBorder"] as const;
 
 /** One character the user can see: a single grapheme that is not a control character. */
 const isPrintable = (text: string): boolean =>
@@ -667,235 +753,216 @@ export function parseKeySpec(spec: string): readonly string[] | undefined {
   return tokens.length > 0 ? tokens : undefined;
 }
 
+/** The action zone a settings zone compiles. */
+const ACTION_ZONE: Readonly<Record<KeyZone, Zone>> = {
+  transcript: "reader",
+  prompt: "prompt",
+};
+
+/** One key of a mode's table, resolved to what it runs. */
+type KeyEntry =
+  | {
+      readonly kind: "action";
+      readonly tokens: readonly string[];
+      readonly action: ActionDefinition;
+    }
+  | {
+      readonly kind: "object";
+      readonly tokens: readonly string[];
+      readonly object: ObjectDefinition;
+    };
+
 /**
- * Compile `vimify.actions` and `vimify.objects` over the registered names.
+ * Compile the transcript's key tables over the reader's defaults.
  *
- * @param actions - The `vimify.actions` object; each entry replaces that action's keys.
- * @param objects - The `vimify.objects` object; each entry replaces that object's keys.
+ * @param tables - `vimify.keys.transcript`: each mode maps a key spec to the
+ *   action or text object it runs, over that mode's defaults.
  * @param keybindings - Pi's keybindings, which the search prompt edits, submits
  *   and aborts by; defaults to the bindings Pi installed for this session.
- * @throws Error naming the offending property: unknown action, invalid key, or
- *   two actions on one sequence.
+ * @throws Error naming the offending property: unknown name, invalid key, two
+ *   names on one sequence, or a count digit in a text object's key.
  */
 export function compileKeys(
-  actions: Record<string, unknown> = {},
-  objects: Record<string, unknown> = {},
+  tables: Partial<Readonly<Record<ModeOf<"transcript">, KeyTable>>> = {},
   keybindings: KeybindingsManager = getKeybindings(),
-): Keymap {
+): Readonly<Record<ModeOf<"transcript">, Keymap>> {
   return {
-    ...compileActions(actions, "reader", keybindings),
-    objects: compileObjects(objects),
+    n: compileMode("transcript", "n", tables.n, keybindings),
+    x: compileMode("transcript", "x", tables.x, keybindings),
   };
 }
 
 /**
- * Compile the prompt editor's keys: the actions registered for the prompt,
- * remapped as `vimify.actions` says, plus the objects they take as ranges.
+ * Compile the prompt editor's key tables: the actions registered for the
+ * prompt, its editing keys, and the text objects they take as ranges.
  *
- * @param actions - The `vimify.actions` object; each entry replaces that action's keys.
- * @param objects - The `vimify.objects` object; each entry replaces that object's keys.
+ * @param tables - `vimify.keys.prompt`: each mode maps a key spec to the action
+ *   or text object it runs, over that mode's defaults.
  * @param keybindings - Pi's keybindings, which the search prompt edits, submits
  *   and aborts by; defaults to the bindings Pi installed for this session.
- * @throws Error naming the offending property: unknown action, invalid key, or
- *   two actions on one sequence.
+ * @throws Error naming the offending property: unknown name, invalid key, two
+ *   names on one sequence, or a count digit in a text object's key.
  */
 export function compileEditorKeys(
-  actions: Record<string, unknown> = {},
-  objects: Record<string, unknown> = {},
+  tables: Partial<Readonly<Record<ModeOf<"prompt">, KeyTable>>> = {},
   keybindings: KeybindingsManager = getKeybindings(),
-): Keymap {
+): Readonly<Record<ModeOf<"prompt">, Keymap>> {
   return {
-    ...compileActions(actions, "prompt", keybindings),
-    objects: compileObjects(objects),
+    i: compileMode("prompt", "i", tables.i, keybindings),
+    n: compileMode("prompt", "n", tables.n, keybindings),
+    x: compileMode("prompt", "x", tables.x, keybindings),
   };
 }
 
-/** One zone's action table, compiled from the registered names that zone has. */
-function compileActions(
-  overrides: Record<string, unknown>,
-  zone: Zone,
+/** Compile one zone's and mode's table over the defaults that mode binds. */
+function compileMode(
+  zone: KeyZone,
+  mode: KeyMode,
+  overrides: KeyTable | undefined,
   keybindings: KeybindingsManager,
-): Pick<
-  Keymap,
-  "actions" | "prefixes" | "single" | "promptControls" | "promptEdits"
-> {
+): Keymap {
   registerBuiltins();
-  const definitions = actionDefinitions();
-  const registered = new Map(
+  const definitions = actionDefinitions().filter((definition) =>
+    definition.zones.includes(ACTION_ZONE[zone]),
+  );
+  const actions = new Map(
     definitions.map((definition) => [definition.name, definition]),
   );
-  const names = definitions
-    .filter((definition) => definition.zones.includes(zone))
-    .map((definition) => definition.name);
-  const table = compileDefinitions(
-    names,
-    // The settings name actions, not zones: a name the other zone owns is
-    // simply not bound in this one.
-    definitions.map((definition) => definition.name),
-    ACTION_BINDINGS,
-    overrides,
-    "vimify.actions",
-    "an action",
-    registered,
+  const objects = new Map(
+    objectDefinitions().map((definition) => [definition.name, definition]),
   );
+  const entries = mergeMode(
+    `${SETTINGS_KEY}.keys.${zone}.${mode}`,
+    DEFAULTS[zone][mode],
+    overrides ?? {},
+    actions,
+    // INSERT types, so a text object has nowhere to resolve there.
+    mode === "i" ? undefined : objects,
+  );
+  const actionSequences = new Map<string, ActionDefinition>();
+  const actionPrefixes = new Set<string>();
+  const single = new Map<string, ActionDefinition>();
+  const objectSequences = new Map<string, ObjectDefinition>();
+  const objectPrefixes = new Set<string>();
+  for (const [joined, entry] of entries) {
+    if (entry.kind === "action") {
+      actionSequences.set(joined, entry.action);
+      if (entry.tokens.length === 1) single.set(joined, entry.action);
+      addPrefixes(actionPrefixes, entry.tokens);
+    } else {
+      objectSequences.set(joined, entry.object);
+      addPrefixes(objectPrefixes, entry.tokens);
+    }
+  }
   return {
-    actions: table.actions,
-    prefixes: table.prefixes,
-    single: table.single,
-    ...compileSearchKeys(table.single, keybindings),
+    actions: actionSequences,
+    prefixes: actionPrefixes,
+    single,
+    objects: { actions: objectSequences, prefixes: objectPrefixes },
+    ...compileSearchKeys(single, keybindings),
   };
 }
 
 /**
- * Compile `vimify.objects`: each object's key sequences, which only an
- * operator or a selection reads.
+ * Merge one mode's settings over its defaults: every default key stays unless
+ * the settings name its sequence, `null` unbinds it, and a name the zone or
+ * mode cannot bind is an error.
  *
- * @throws Error naming the offending property: unknown object, invalid key, two
- *   objects on one sequence, or a key that types a count digit.
+ * @param label - Settings path the errors name, e.g. `vimify.keys.prompt.n`.
+ * @param defaults - The keys each name has when the settings say nothing.
+ * @param overrides - The mode's settings: a key spec to the name it runs.
+ * @param actions - The actions the zone dispatches.
+ * @param objects - The text objects the mode takes, or undefined in INSERT.
+ * @returns Every key the mode resolves, by its joined tokens.
+ * @throws Error naming the offending property: unknown name, invalid key, two
+ *   names on one sequence, or a count digit in a text object's key.
  */
-export function compileObjects(
-  overrides: Record<string, unknown> = {},
-): Sequences<ObjectDefinition> {
-  registerBuiltins();
-  const definitions = objectDefinitions();
-  const registered = new Map(
-    definitions.map((definition) => [definition.name, definition]),
-  );
-  const names = definitions.map((definition) => definition.name);
-  const table = compileDefinitions(
-    names,
-    names,
-    OBJECT_BINDINGS,
-    overrides,
-    "vimify.objects",
-    "a text object",
-    registered,
-    // Counts read digits before the object table, so a digit inside an object
-    // would never be typed.
-    (tokens) =>
-      tokens.some((token) => /^[0-9]$/.test(token))
-        ? "holds a count digit"
-        : undefined,
-  );
-  return { actions: table.actions, prefixes: table.prefixes };
-}
-
-/** Compile one settings table into the registered definitions it names. */
-function compileDefinitions<T>(
-  names: readonly string[],
-  known: readonly string[],
+function mergeMode(
+  label: string,
   defaults: Bindings,
-  overrides: Record<string, unknown>,
-  settings: string,
-  noun: string,
-  definitions: ReadonlyMap<string, T>,
-  check?: (tokens: readonly string[]) => string | undefined,
-): Sequences<T> & { readonly single: ReadonlyMap<string, T> } {
-  const table = compileTable(
-    names,
-    known,
-    (name) => defaults[name] ?? [],
-    overrides,
-    settings,
-    noun,
-    check,
-  );
-  const entries = new Map<string, T>();
-  for (const [sequence, name] of table.actions) {
-    entries.set(sequence, definitionOf(definitions, name, settings));
-  }
-  const single = new Map<string, T>();
-  for (const [sequence, name] of table.single) {
-    single.set(sequence, definitionOf(definitions, name, settings));
-  }
-  return { actions: entries, prefixes: table.prefixes, single };
-}
+  overrides: KeyTable,
+  actions: ReadonlyMap<string, ActionDefinition>,
+  objects: ReadonlyMap<string, ObjectDefinition> | undefined,
+): ReadonlyMap<string, KeyEntry> {
+  const entries = new Map<string, KeyEntry>();
+  const names = [
+    ...actions.keys(),
+    ...(objects === undefined ? [] : objects.keys()),
+  ];
 
-/** The definition a compiled sequence names; the catalogue already has it. */
-function definitionOf<T>(
-  definitions: ReadonlyMap<string, T>,
-  name: string,
-  settings: string,
-): T {
-  const definition = definitions.get(name);
-  if (definition === undefined)
-    throw new Error(`${settings}.${name}: not registered`);
-  return definition;
-}
+  /** The tokens a key spec stands for. */
+  const tokensOf = (spec: string): readonly string[] => {
+    const tokens = parseKeySpec(spec);
+    if (tokens === undefined) throw new Error(`${label}.${spec}: not a key`);
+    return tokens;
+  };
 
-/**
- * Compile one settings table of key sequences over its defaults: each entry
- * replaces that name's keys, and no sequence may name two entries.
- *
- * @param names - Everything the table binds, in the order errors list them.
- * @param known - Everything the settings may name, which may be more.
- * @param defaults - The keys a name has when the settings say nothing.
- * @param overrides - The settings object: a name to a key spec or a list of them.
- * @param settings - Settings path the errors name, e.g. `vimify.actions`.
- * @param noun - What the names are, for the unknown-name error.
- * @param check - Why a parsed sequence is not allowed, if it is not.
- */
-function compileTable<T extends string>(
-  names: readonly T[],
-  known: readonly T[],
-  defaults: (name: T) => readonly string[],
-  overrides: Record<string, unknown>,
-  settings: string,
-  noun: string,
-  check?: (tokens: readonly string[]) => string | undefined,
-): Sequences<T> & { readonly single: ReadonlyMap<string, T> } {
-  for (const name of Object.keys(overrides)) {
-    if (!known.includes(name as T)) {
-      throw new Error(`${settings}.${name}: not ${noun} (${known.join(", ")})`);
+  /**
+   * Bind one key to one name.
+   *
+   * @returns False when the zone or mode cannot bind that name at all.
+   */
+  const bind = (
+    spec: string,
+    tokens: readonly string[],
+    name: string,
+  ): boolean => {
+    const action = actions.get(name);
+    const object = objects?.get(name);
+    if (action === undefined && object === undefined) return false;
+    // A count reads its digits before an operator or a selection reaches the
+    // objects, so a digit inside an object's key would never be typed.
+    if (object !== undefined && tokens.some((token) => /^[0-9]$/.test(token))) {
+      throw new Error(`${label}.${spec}: holds a count digit`);
     }
-  }
-  const sequences = new Map<string, T>();
-  const prefixes = new Set<string>();
-  const single = new Map<string, T>();
-  for (const name of names) {
-    const value =
-      overrides[name] === undefined ? defaults(name) : overrides[name];
-    for (const spec of specsOf(value, `${settings}.${name}`)) {
-      const tokens = parseKeySpec(spec);
-      if (tokens === undefined) {
-        throw new Error(
-          `${settings}.${name}: ${JSON.stringify(spec)} is not a key`,
-        );
-      }
-      const reason = check?.(tokens);
-      if (reason !== undefined) {
-        throw new Error(
-          `${settings}.${name}: ${JSON.stringify(spec)} ${reason}`,
-        );
-      }
-      const joined = tokens.join(SEP);
-      const owner = sequences.get(joined);
-      if (owner === name) continue;
-      if (owner !== undefined) {
-        throw new Error(
-          `${settings}.${name}: ${JSON.stringify(spec)} is already bound to ${owner}`,
-        );
-      }
-      sequences.set(joined, name);
-      if (tokens.length === 1) single.set(joined, name);
-      for (let length = 1; length < tokens.length; length++) {
-        prefixes.add(tokens.slice(0, length).join(SEP));
-      }
+    const joined = tokens.join(SEP);
+    if (action !== undefined) {
+      entries.set(joined, { kind: "action", tokens, action });
+    } else if (object !== undefined) {
+      entries.set(joined, { kind: "object", tokens, object });
     }
+    return true;
+  };
+
+  for (const [name, specs] of Object.entries(defaults)) {
+    for (const spec of specs) bind(spec, tokensOf(spec), name);
   }
-  return { actions: sequences, prefixes, single };
+
+  // Only the settings' own entries must not collide: an entry over a default
+  // key is how a key is remapped.
+  const claimed = new Map<string, string>();
+  for (const [spec, value] of Object.entries(overrides)) {
+    const tokens = tokensOf(spec);
+    const joined = tokens.join(SEP);
+    if (value === null) {
+      entries.delete(joined);
+      claimed.delete(joined);
+      continue;
+    }
+    if (typeof value !== "string") {
+      throw new Error(`${label}.${spec}: expected an action name or null`);
+    }
+    const owner = claimed.get(joined);
+    if (owner !== undefined) {
+      throw new Error(`${label}.${spec}: already bound to ${owner}`);
+    }
+    if (!bind(spec, tokens, value)) {
+      const noun =
+        objects === undefined ? "an action" : "an action or a text object";
+      throw new Error(
+        `${label}.${spec}: ${JSON.stringify(value)} is not ${noun} (${names.join(", ")})`,
+      );
+    }
+    claimed.set(joined, value);
+  }
+  return entries;
 }
 
-/** A settings value: one key spec, or a list of them for the same entry. */
-function specsOf(value: unknown, name: string): readonly string[] {
-  if (typeof value === "string") return [value];
-  if (
-    Array.isArray(value) &&
-    value.every((entry) => typeof entry === "string")
-  ) {
-    return value;
+/** Every proper prefix of a key sequence, as `resolveKeys` holds them. */
+function addPrefixes(prefixes: Set<string>, tokens: readonly string[]): void {
+  for (let length = 1; length < tokens.length; length++) {
+    prefixes.add(tokens.slice(0, length).join(SEP));
   }
-  throw new Error(`${name}: expected a key or a list of keys`);
 }
 
 /**
@@ -935,28 +1002,32 @@ export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
   return chars.every(isPrintable) ? chars.map(charToken) : [];
 }
 
-/**
- * The settings as written, before any name meets the catalogue: the scalars the
- * shortcut needs at load, and the two overrides the compile reads later.
- */
-export interface Settings {
-  readonly open: readonly string[];
-  readonly fromPrompt: string | null;
-  readonly thinkingHidden: boolean;
+/** The scalar settings under `vimify.opts`. */
+export interface Opts {
   readonly scrolloff: number;
   readonly shiftwidth: number;
   readonly textwidth: number;
-  readonly pad: number;
   readonly insertBorder: InsertBorder;
-  readonly actions: Record<string, unknown>;
-  readonly objects: Record<string, unknown>;
 }
 
 /**
- * Read and validate the scalar settings and the two overrides they may carry.
+ * The settings as written, before any name meets the catalogue: the scalars
+ * under `vimify.opts` and the key tables under `vimify.keys`.
+ */
+export interface Settings {
+  readonly thinkingHidden: boolean;
+  readonly pad: number;
+  readonly opts: Opts;
+  readonly keys: ZoneTables;
+}
+
+/**
+ * Read and validate the settings' shape: the scalars, and the zones and modes
+ * whose tables the compile reads later.
  *
  * @param settings - Parsed `settings.json`.
- * @throws Error naming the offending property when a value is not a key id.
+ * @throws Error naming the offending property when a value is not a scalar, a
+ *   zone, a mode, or a table.
  */
 export function readSettings(settings: unknown): Settings {
   const thinkingHidden =
@@ -967,16 +1038,15 @@ export function readSettings(settings: unknown): Settings {
   const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
   if (raw === undefined) {
     return {
-      open: [...ENTRY_KEYS.open],
-      fromPrompt: ENTRY_KEYS.fromPrompt[0],
       thinkingHidden,
-      scrolloff: DEFAULT_SCROLLOFF,
-      shiftwidth: DEFAULT_SHIFTWIDTH,
-      textwidth: DEFAULT_TEXTWIDTH,
       pad,
-      insertBorder: { ...DEFAULT_INSERT_BORDER },
-      actions: {},
-      objects: {},
+      opts: {
+        scrolloff: DEFAULT_SCROLLOFF,
+        shiftwidth: DEFAULT_SHIFTWIDTH,
+        textwidth: DEFAULT_TEXTWIDTH,
+        insertBorder: { ...DEFAULT_INSERT_BORDER },
+      },
+      keys: { transcript: { n: {}, x: {} }, prompt: { i: {}, n: {}, x: {} } },
     };
   }
   if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
@@ -987,24 +1057,76 @@ export function readSettings(settings: unknown): Settings {
       );
     }
   }
-  const actions = raw.actions ?? {};
-  if (!isRecord(actions))
-    throw new Error(`${SETTINGS_KEY}.actions must be an object`);
-  const objects = raw.objects ?? {};
-  if (!isRecord(objects))
-    throw new Error(`${SETTINGS_KEY}.objects must be an object`);
+  const opts = raw.opts ?? {};
+  if (!isRecord(opts))
+    throw new Error(`${SETTINGS_KEY}.opts must be an object`);
+  for (const name of Object.keys(opts)) {
+    if (!(OPTS as readonly string[]).includes(name)) {
+      throw new Error(
+        `${SETTINGS_KEY}.opts.${name}: not an option (${OPTS.join(", ")})`,
+      );
+    }
+  }
+  const keys = raw.keys ?? {};
+  if (!isRecord(keys))
+    throw new Error(`${SETTINGS_KEY}.keys must be an object`);
+  for (const name of Object.keys(keys)) {
+    if (!(name in ZONES)) {
+      throw new Error(
+        `${SETTINGS_KEY}.keys.${name}: not a zone (${Object.keys(ZONES).join(", ")})`,
+      );
+    }
+  }
   return {
-    open: openKeys(raw.open),
-    fromPrompt: promptKey(raw.fromPrompt),
     thinkingHidden,
-    scrolloff: scrolloffSetting(raw.scrolloff),
-    shiftwidth: shiftwidthSetting(raw.shiftwidth),
-    textwidth: textwidthSetting(raw.textwidth),
     pad,
-    insertBorder: insertBorderSetting(raw.insertBorder),
-    actions,
-    objects,
+    opts: {
+      scrolloff: scrolloffSetting(opts.scrolloff),
+      shiftwidth: shiftwidthSetting(opts.shiftwidth),
+      textwidth: textwidthSetting(opts.textwidth),
+      insertBorder: insertBorderSetting(opts.insertBorder),
+    },
+    keys: {
+      transcript: modeTables("transcript", keys.transcript),
+      prompt: modeTables("prompt", keys.prompt),
+    },
   };
+}
+
+/**
+ * One zone's tables: each mode's keys, or an empty table for a mode the
+ * settings leave out.
+ *
+ * @param zone - The zone whose modes bound the table.
+ * @param value - The zone's settings; undefined leaves every mode at its defaults.
+ * @throws Error naming the offending property when a value is not a table, or
+ *   names a mode the zone does not have.
+ */
+function modeTables<Z extends KeyZone>(
+  zone: Z,
+  value: unknown,
+): Readonly<Record<ModeOf<Z>, KeyTable>> {
+  const modes: readonly ModeOf<Z>[] = ZONES[zone];
+  const raw = value ?? {};
+  if (!isRecord(raw)) {
+    throw new Error(`${SETTINGS_KEY}.keys.${zone} must be an object`);
+  }
+  for (const name of Object.keys(raw)) {
+    if (!(modes as readonly string[]).includes(name)) {
+      throw new Error(
+        `${SETTINGS_KEY}.keys.${zone}.${name}: not a mode (${modes.join(", ")})`,
+      );
+    }
+  }
+  const tables = {} as Record<ModeOf<Z>, KeyTable>;
+  for (const mode of modes) {
+    const table = raw[mode] ?? {};
+    if (!isRecord(table)) {
+      throw new Error(`${SETTINGS_KEY}.keys.${zone}.${mode} must be an object`);
+    }
+    tables[mode] = table;
+  }
+  return tables;
 }
 
 /**
@@ -1016,9 +1138,16 @@ export function readSettings(settings: unknown): Settings {
  */
 export function compileConfig(settings: Settings): Config {
   return {
-    ...settings,
-    keys: compileKeys(settings.actions, settings.objects),
-    promptKeys: compileEditorKeys(settings.actions, settings.objects),
+    thinkingHidden: settings.thinkingHidden,
+    pad: settings.pad,
+    scrolloff: settings.opts.scrolloff,
+    shiftwidth: settings.opts.shiftwidth,
+    textwidth: settings.opts.textwidth,
+    insertBorder: settings.opts.insertBorder,
+    keys: {
+      transcript: compileKeys(settings.keys.transcript),
+      prompt: compileEditorKeys(settings.keys.prompt),
+    },
   };
 }
 
@@ -1076,49 +1205,49 @@ function parseSettingsFile(
   }
 }
 
-/** `vimify.scrolloff`: rows kept above and below the cursor. */
+/** `vimify.opts.scrolloff`: rows kept above and below the cursor. */
 function scrolloffSetting(value: unknown): number {
   if (value === undefined) return DEFAULT_SCROLLOFF;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
     throw new Error(
-      `${SETTINGS_KEY}.scrolloff: ${JSON.stringify(value)} is not a whole number of rows`,
+      `${SETTINGS_KEY}.opts.scrolloff: ${JSON.stringify(value)} is not a whole number of rows`,
     );
   }
   return value;
 }
 
-/** `vimify.shiftwidth`: columns `>` and `<` shift a row by, at least one. */
+/** `vimify.opts.shiftwidth`: columns `>` and `<` shift a row by, at least one. */
 function shiftwidthSetting(value: unknown): number {
   if (value === undefined) return DEFAULT_SHIFTWIDTH;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new Error(
-      `${SETTINGS_KEY}.shiftwidth: ${JSON.stringify(value)} is not a whole number of columns`,
+      `${SETTINGS_KEY}.opts.shiftwidth: ${JSON.stringify(value)} is not a whole number of columns`,
     );
   }
   return value;
 }
 
-/** `vimify.textwidth`: columns `gq` and `gw` wrap prose to, at least one. */
+/** `vimify.opts.textwidth`: columns `gq` and `gw` wrap prose to, at least one. */
 function textwidthSetting(value: unknown): number {
   if (value === undefined) return DEFAULT_TEXTWIDTH;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new Error(
-      `${SETTINGS_KEY}.textwidth: ${JSON.stringify(value)} is not a whole number of columns`,
+      `${SETTINGS_KEY}.opts.textwidth: ${JSON.stringify(value)} is not a whole number of columns`,
     );
   }
   return value;
 }
 
-/** `vimify.insertBorder`: the prompt bar's two border colours in INSERT. */
+/** `vimify.opts.insertBorder`: the prompt bar's two border colours in INSERT. */
 function insertBorderSetting(value: unknown): InsertBorder {
   if (value === undefined) return { ...DEFAULT_INSERT_BORDER };
   if (!isRecord(value)) {
-    throw new Error(`${SETTINGS_KEY}.insertBorder must be an object`);
+    throw new Error(`${SETTINGS_KEY}.opts.insertBorder must be an object`);
   }
   for (const name of Object.keys(value)) {
     if (name !== "top" && name !== "bottom") {
       throw new Error(
-        `${SETTINGS_KEY}.insertBorder.${name}: not a setting (top, bottom)`,
+        `${SETTINGS_KEY}.opts.insertBorder.${name}: not a setting (top, bottom)`,
       );
     }
   }
@@ -1136,7 +1265,7 @@ function borderColorSetting(name: "top" | "bottom", value: unknown): string {
     (literalColor(value) === undefined && !isThemeToken(value))
   ) {
     throw new Error(
-      `${SETTINGS_KEY}.insertBorder.${name}: ${JSON.stringify(value)} is not a theme token or a colour`,
+      `${SETTINGS_KEY}.opts.insertBorder.${name}: ${JSON.stringify(value)} is not a theme token or a colour`,
     );
   }
   return value;
@@ -1154,33 +1283,6 @@ export function literalColor(value: string): Color | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** `vimify.fromPrompt`: a key id, null to turn the prompt entry off. */
-function promptKey(value: unknown): string | null {
-  if (value === undefined) return ENTRY_KEYS.fromPrompt[0];
-  if (value === null || value === false) return null;
-  const key = typeof value === "string" ? canonicalKeyId(value) : undefined;
-  if (key === undefined) {
-    throw new Error(
-      `${SETTINGS_KEY}.fromPrompt: ${JSON.stringify(value)} is not a key or null`,
-    );
-  }
-  return key;
-}
-
-function openKeys(value: unknown): readonly string[] {
-  if (value === undefined) return [...ENTRY_KEYS.open];
-  const list = Array.isArray(value) ? value : [value];
-  return list.map((entry) => {
-    const key = typeof entry === "string" ? canonicalKeyId(entry) : undefined;
-    if (key === undefined) {
-      throw new Error(
-        `${SETTINGS_KEY}.open: ${JSON.stringify(entry)} is not a key`,
-      );
-    }
-    return key;
-  });
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

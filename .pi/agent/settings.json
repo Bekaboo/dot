@@ -7,7 +7,9 @@
     "clipboard": "unnamedplus"
   },
   "vimify": {
-    "scrolloff": 2
+    "opts": {
+      "scrolloff": 2
+    }
   },
   "packages": [
     "npm:pi-intercom@^0.18.1",

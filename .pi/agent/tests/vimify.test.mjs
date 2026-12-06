@@ -31,10 +31,10 @@ import {
   DEFAULT_SCROLLOFF,
   DEFAULT_SHIFTWIDTH,
   DEFAULT_TEXTWIDTH,
-  ENTRY_KEYS,
   loadConfig,
   normalizeKey,
   OBJECT_KEYS,
+  PROMPT_KEYS,
   parseKeySpec,
   READER_KEYS,
   readConfig,
@@ -163,9 +163,15 @@ const run = (state, action, count, styled) => {
 const act = run;
 
 /** Send one key token and read back both the next state and its effects. */
-const hit = (state, token, keymap, styled) => {
+const hit = (state, token, keys, styled) => {
   const effects = recordingEffects();
-  const next = handleKey(state, effects, token, keymap, styled);
+  const next = handleKey(
+    state,
+    effects,
+    token,
+    keymapOf(keys, state.mode),
+    styled,
+  );
   return withViews(next, effects.calls);
 };
 
@@ -176,7 +182,58 @@ initTheme("dark");
 /** An OSC 8 hyperlink, as Pi's markdown renderer draws a link around its label. */
 const hyperlink = (url, text) => `\x1b]8;;${url}\x07${text}\x1b]8;;\x07`;
 
-const keymap = compileKeys();
+/**
+ * The key map a reader state dispatches: NORMAL and the search box, or a
+ * selection.
+ */
+const keymapOf = (keys, mode) =>
+  mode === "normal" || mode === "search" ? keys.n : keys.x;
+
+/** The reader's default keys by name, as `vimify.keys.transcript` binds them. */
+const READER_DEFAULTS = { ...READER_KEYS, ...OBJECT_KEYS };
+
+/** The prompt's default keys by name, the entry keys aside. */
+const PROMPT_DEFAULTS = { ...READER_KEYS, ...PROMPT_KEYS, ...OBJECT_KEYS };
+
+/**
+ * One name -> keys override map as `vimify.keys` spells it: a key spec to the
+ * name it runs, with the name's default keys unbound first.
+ */
+const byKey = (defaults, overrides) => {
+  const table = {};
+  for (const [name, specs] of Object.entries(overrides)) {
+    for (const spec of defaults[name] ?? []) table[spec] = null;
+    for (const spec of typeof specs === "string" ? [specs] : specs) {
+      table[spec] = name;
+    }
+  }
+  return table;
+};
+
+/**
+ * Compile the transcript's key maps from one name -> keys override map, applied
+ * to NORMAL and Visual alike.
+ */
+const compileReader = (actions = {}, objects = {}, keybindings) => {
+  const table = {
+    ...byKey(READER_DEFAULTS, actions),
+    ...byKey(READER_DEFAULTS, objects),
+  };
+  return compileKeys({ n: table, x: table }, keybindings);
+};
+
+/**
+ * Compile the prompt's key maps the same way; INSERT keeps only its entry keys.
+ */
+const compilePrompt = (actions = {}, objects = {}, keybindings) => {
+  const table = {
+    ...byKey(PROMPT_DEFAULTS, actions),
+    ...byKey(PROMPT_DEFAULTS, objects),
+  };
+  return compileEditorKeys({ n: table, x: table }, keybindings);
+};
+
+const keymap = compileReader();
 
 /**
  * The key tokens of `action`'s first default binding, so a behavior test names
@@ -673,7 +730,7 @@ describe("vimify", () => {
     test("modifier order and shift+letter mean the same on both sides", () => {
       assert.equal(canonicalKeyId("shift+ctrl+a"), "ctrl+shift+a");
       assert.equal(canonicalKeyId("shift+g"), "G");
-      const keys = compileKeys({ down: "ctrl+shift+a", fileEnd: "shift+g" });
+      const keys = compileReader({ down: "ctrl+shift+a", fileEnd: "shift+g" });
       const ctrlShiftA = normalizeKey("\x1b[97;6u", {
         parseKey: () => "shift+ctrl+a",
       });
@@ -684,7 +741,7 @@ describe("vimify", () => {
         "normal",
       );
       assert.deepEqual(
-        resolveKeys(keys, [], "G"),
+        resolveKeys(keys.n, [], "G"),
         { action: "fileEnd", pending: [] },
         "shift+g is G",
       );
@@ -707,7 +764,7 @@ describe("vimify", () => {
           let reached;
           for (const token of tokens) {
             const resolution = resolveKeys(
-              keymap,
+              keymap.n,
               pending,
               token,
               tokens.length === 1,
@@ -721,45 +778,45 @@ describe("vimify", () => {
     });
 
     test("a sequence waits for its last key and then runs one action", () => {
-      assert.deepEqual(resolveKeys(keymap, [], "g"), { pending: ["g"] });
-      assert.deepEqual(resolveKeys(keymap, ["g"], "g"), {
+      assert.deepEqual(resolveKeys(keymap.n, [], "g"), { pending: ["g"] });
+      assert.deepEqual(resolveKeys(keymap.n, ["g"], "g"), {
         action: "fileStart",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(keymap, ["g"], "down"), {
+      assert.deepEqual(resolveKeys(keymap.n, ["g"], "down"), {
         action: "displayDown",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(keymap, ["g"], "up"), {
+      assert.deepEqual(resolveKeys(keymap.n, ["g"], "up"), {
         action: "displayUp",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(keymap, [], "]"), { pending: ["]"] });
-      assert.deepEqual(resolveKeys(keymap, ["]"], "]"), {
+      assert.deepEqual(resolveKeys(keymap.n, [], "]"), { pending: ["]"] });
+      assert.deepEqual(resolveKeys(keymap.n, ["]"], "]"), {
         action: "sectionNext",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(keymap, [], "Z"), { pending: ["Z"] });
-      assert.deepEqual(resolveKeys(keymap, ["Z"], "Z"), {
+      assert.deepEqual(resolveKeys(keymap.n, [], "Z"), { pending: ["Z"] });
+      assert.deepEqual(resolveKeys(keymap.n, ["Z"], "Z"), {
         action: "quit",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(keymap, ["Z"], "Q"), {
+      assert.deepEqual(resolveKeys(keymap.n, ["Z"], "Q"), {
         action: "quitForce",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(keymap, ["Z"], "R"), {
+      assert.deepEqual(resolveKeys(keymap.n, ["Z"], "R"), {
         action: "restart",
         pending: [],
       });
     });
 
     test("a false start drops the held keys and the new key starts over", () => {
-      assert.deepEqual(resolveKeys(keymap, ["g"], "j"), {
+      assert.deepEqual(resolveKeys(keymap.n, ["g"], "j"), {
         action: "displayDown",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(keymap, ["g"], "Q"), { pending: [] });
+      assert.deepEqual(resolveKeys(keymap.n, ["g"], "Q"), { pending: [] });
     });
 
     test("every object's default keys reach that object", () => {
@@ -769,7 +826,7 @@ describe("vimify", () => {
           let pending = [];
           let reached;
           for (const token of tokens) {
-            const resolution = resolveKeys(keymap.objects, pending, token);
+            const resolution = resolveKeys(keymap.n.objects, pending, token);
             pending = resolution.pending;
             reached = resolution.action ?? reached;
           }
@@ -779,51 +836,52 @@ describe("vimify", () => {
     });
 
     test("settings replace only the actions they name", () => {
-      const custom = compileKeys({ downOrNextPrompt: ["ctrl+n"] });
-      assert.deepEqual(resolveKeys(custom, [], "ctrl+n"), {
+      const custom = compileReader({ downOrNextPrompt: ["ctrl+n"] });
+      assert.deepEqual(resolveKeys(custom.n, [], "ctrl+n"), {
         action: "downOrNextPrompt",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
-      assert.deepEqual(resolveKeys(custom, [], "k"), {
+      assert.deepEqual(resolveKeys(custom.n, [], "j"), { pending: [] });
+      assert.deepEqual(resolveKeys(custom.n, [], "k"), {
         action: "upOrPrevPrompt",
         pending: [],
       });
     });
 
     test("an empty list disables the action; strings and lists both work", () => {
-      const custom = compileKeys({
+      const custom = compileReader({
         downOrNextPrompt: [],
         upOrPrevPrompt: "ctrl+p",
         fileStart: ["gg", "Q"],
       });
-      assert.deepEqual(resolveKeys(custom, [], "j"), { pending: [] });
-      assert.deepEqual(resolveKeys(custom, [], "ctrl+p"), {
+      assert.deepEqual(resolveKeys(custom.n, [], "j"), { pending: [] });
+      assert.deepEqual(resolveKeys(custom.n, [], "ctrl+p"), {
         action: "upOrPrevPrompt",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(custom, [], "Q"), {
+      assert.deepEqual(resolveKeys(custom.n, [], "Q"), {
         action: "fileStart",
         pending: [],
       });
     });
 
-    test("a bad setting fails loudly and names the property", () => {
+    test("a bad key table fails loudly and names the property", () => {
+      const compile = (table) => compileKeys({ n: table });
       assert.throws(
-        () => compileKeys({ downn: "j" }),
-        /vimify\.actions\.downn: not an action/,
+        () => compile({ j: "downn" }),
+        /vimify\.keys\.transcript\.n\.j: "downn" is not an action or a text object/,
       );
       assert.throws(
-        () => compileKeys({ down: "ctrl+ctrl+j" }),
-        /vimify\.actions\.down: .* is not a key/,
+        () => compile({ "ctrl+ctrl+j": "down" }),
+        /vimify\.keys\.transcript\.n\.ctrl\+ctrl\+j: not a key/,
       );
       assert.throws(
-        () => compileKeys({ down: 7 }),
-        /vimify\.actions\.down: expected a key/,
+        () => compile({ j: 7 }),
+        /vimify\.keys\.transcript\.n\.j: expected an action name or null/,
       );
       assert.throws(
-        () => compileKeys({ down: "j" }),
-        /vimify\.actions\.downOrNextPrompt: "j" is already bound to down/,
+        () => compile({ "<esc>": "down", escape: "up" }),
+        /vimify\.keys\.transcript\.n\.escape: already bound to down/,
       );
     });
 
@@ -857,43 +915,38 @@ describe("vimify", () => {
   describe("config", () => {
     test("without vimify settings the defaults apply", () => {
       const config = readConfig({});
-      assert.deepEqual(config.open, [...ENTRY_KEYS.open]);
-      assert.deepEqual(resolveKeys(config.keys, [], "j"), {
+      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "j"), {
         action: "downOrNextPrompt",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "q"), {
+        action: "close",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(config.keys.prompt.n, [], "escape"), {
+        action: "toTranscript",
         pending: [],
       });
     });
 
-    test("open takes one key id or a list; an empty list leaves only /vimify", () => {
-      assert.deepEqual(readConfig({ vimify: { open: "alt+s" } }).open, [
-        "alt+s",
-      ]);
+    test("every mode of a zone starts from that zone's defaults", () => {
+      const config = readConfig({});
+      const transcript = config.keys.transcript;
       assert.deepEqual(
-        readConfig({ vimify: { open: ["alt+a", "ctrl+v"] } }).open,
-        ["alt+a", "ctrl+v"],
+        transcript.n.actions.keys().toArray().sort(),
+        transcript.x.actions.keys().toArray().sort(),
       );
-      assert.deepEqual(readConfig({ vimify: { open: [] } }).open, []);
-    });
-
-    test("fromPrompt defaults to the escape key id, takes a key id, or null to turn it off", () => {
-      assert.equal(readConfig({}).fromPrompt, ENTRY_KEYS.fromPrompt[0]);
-      assert.equal(readConfig({ vimify: {} }).fromPrompt, "escape");
-      assert.equal(
-        readConfig({ vimify: { fromPrompt: "ctrl+e" } }).fromPrompt,
-        "ctrl+e",
+      assert.deepEqual(
+        transcript.n.objects.actions.keys().toArray().sort(),
+        transcript.x.objects.actions.keys().toArray().sort(),
       );
-      assert.equal(
-        readConfig({ vimify: { fromPrompt: null } }).fromPrompt,
-        null,
+      const prompt = config.keys.prompt;
+      assert.deepEqual(
+        prompt.n.actions.keys().toArray().sort(),
+        prompt.x.actions.keys().toArray().sort(),
       );
-      assert.equal(
-        readConfig({ vimify: { fromPrompt: false } }).fromPrompt,
-        null,
-      );
-      assert.throws(
-        () => readConfig({ vimify: { fromPrompt: "nope+" } }),
-        /vimify\.fromPrompt/,
-      );
+      assert.equal(prompt.i.actions.size, 1, "the entry key only");
+      assert.equal(prompt.i.actions.get("ctrl+q")?.name, "toTranscript");
     });
 
     test("pad mirrors Pi's outputPad, one column unless it is off", () => {
@@ -902,55 +955,66 @@ describe("vimify", () => {
       assert.equal(readConfig({ outputPad: 3 }).pad, 1);
     });
 
-    test("scrolloff is a whole number of rows, zero unless it is set", () => {
+    test("vimify.opts.scrolloff is a whole number of rows, zero unless set", () => {
       assert.equal(readConfig({}).scrolloff, DEFAULT_SCROLLOFF);
-      assert.equal(readConfig({ vimify: {} }).scrolloff, 0);
-      assert.equal(readConfig({ vimify: { scrolloff: 3 } }).scrolloff, 3);
+      assert.equal(readConfig({ vimify: { opts: {} } }).scrolloff, 0);
+      assert.equal(
+        readConfig({ vimify: { opts: { scrolloff: 3 } } }).scrolloff,
+        3,
+      );
       for (const bad of [-1, 1.5, "3", null]) {
         assert.throws(
-          () => readConfig({ vimify: { scrolloff: bad } }),
-          /vimify\.scrolloff/,
+          () => readConfig({ vimify: { opts: { scrolloff: bad } } }),
+          /vimify\.opts\.scrolloff/,
           JSON.stringify(bad),
         );
       }
     });
 
-    test("shiftwidth is a whole number of columns, two unless it is set", () => {
+    test("vimify.opts.shiftwidth is a whole number of columns, two unless set", () => {
       assert.equal(readConfig({}).shiftwidth, DEFAULT_SHIFTWIDTH);
-      assert.equal(readConfig({ vimify: {} }).shiftwidth, 2);
-      assert.equal(readConfig({ vimify: { shiftwidth: 4 } }).shiftwidth, 4);
+      assert.equal(readConfig({ vimify: { opts: {} } }).shiftwidth, 2);
+      assert.equal(
+        readConfig({ vimify: { opts: { shiftwidth: 4 } } }).shiftwidth,
+        4,
+      );
       for (const bad of [0, -2, 1.5, "4", null]) {
         assert.throws(
-          () => readConfig({ vimify: { shiftwidth: bad } }),
-          /vimify\.shiftwidth/,
+          () => readConfig({ vimify: { opts: { shiftwidth: bad } } }),
+          /vimify\.opts\.shiftwidth/,
           JSON.stringify(bad),
         );
       }
     });
 
-    test("textwidth is a whole number of columns, 79 unless it is set", () => {
+    test("vimify.opts.textwidth is a whole number of columns, 79 unless set", () => {
       assert.equal(readConfig({}).textwidth, DEFAULT_TEXTWIDTH);
-      assert.equal(readConfig({ vimify: {} }).textwidth, 79);
-      assert.equal(readConfig({ vimify: { textwidth: 40 } }).textwidth, 40);
+      assert.equal(readConfig({ vimify: { opts: {} } }).textwidth, 79);
+      assert.equal(
+        readConfig({ vimify: { opts: { textwidth: 40 } } }).textwidth,
+        40,
+      );
       for (const bad of [0, -2, 1.5, "4", null]) {
         assert.throws(
-          () => readConfig({ vimify: { textwidth: bad } }),
-          /vimify\.textwidth/,
+          () => readConfig({ vimify: { opts: { textwidth: bad } } }),
+          /vimify\.opts\.textwidth/,
           JSON.stringify(bad),
         );
       }
     });
 
-    test("insertBorder takes palette tokens or colour values", () => {
+    test("vimify.opts.insertBorder takes palette tokens or colour values", () => {
       assert.deepEqual(
         readConfig({
-          vimify: { insertBorder: { top: "warning", bottom: "#abcdef" } },
+          vimify: {
+            opts: { insertBorder: { top: "warning", bottom: "#abcdef" } },
+          },
         }).insertBorder,
         { top: "warning", bottom: "#abcdef" },
         "a token and a literal are both settings",
       );
       assert.deepEqual(
-        readConfig({ vimify: { insertBorder: { top: "warning" } } })
+        readConfig({ vimify: { opts: { insertBorder: { top: "warning" } } } })
           .insertBorder,
         { top: "warning", bottom: readConfig({}).insertBorder.bottom },
         "one line keeps its default",
@@ -963,8 +1027,8 @@ describe("vimify", () => {
         { top: "not a token" },
       ]) {
         assert.throws(
-          () => readConfig({ vimify: { insertBorder: bad } }),
-          /vimify\.insertBorder/,
+          () => readConfig({ vimify: { opts: { insertBorder: bad } } }),
+          /vimify\.opts\.insertBorder/,
           JSON.stringify(bad),
         );
       }
@@ -982,39 +1046,70 @@ describe("vimify", () => {
       );
     });
 
-    test("vimify.actions replaces the default keys of the actions it names", () => {
+    test("a mode's table maps a key to the name it runs, over the defaults", () => {
       const config = readConfig({
         vimify: {
-          actions: { down: ["ctrl+n"], upOrPrevPrompt: [], fileStart: "Q" },
+          keys: { transcript: { n: { j: "up", Q: "fileStart" } } },
         },
       });
-      assert.deepEqual(resolveKeys(config.keys, [], "ctrl+n"), {
-        action: "down",
+      const keys = config.keys.transcript.n;
+      assert.deepEqual(resolveKeys(keys, [], "j"), {
+        action: "up",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(config.keys, [], "k"), { pending: [] });
-      assert.deepEqual(resolveKeys(config.keys, [], "Q"), {
+      assert.deepEqual(resolveKeys(keys, [], "k"), {
+        action: "upOrPrevPrompt",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(keys, [], "Q"), {
         action: "fileStart",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(config.keys, [], "i"), {
+      assert.deepEqual(resolveKeys(keys, [], "i"), {
         action: "closeInsert",
         pending: [],
       });
     });
 
-    test("vimify.objects replaces the keys of the objects it names, the rest kept", () => {
+    test("keys belong to one mode, so NORMAL's change leaves Visual's alone", () => {
+      const config = readConfig({
+        vimify: { keys: { transcript: { n: { j: "up" } } } },
+      });
+      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "j"), {
+        action: "up",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(config.keys.transcript.x, [], "j"), {
+        action: "downOrNextPrompt",
+        pending: [],
+      });
+    });
+
+    test("null unbinds a key", () => {
+      const config = readConfig({
+        vimify: { keys: { transcript: { n: { j: null, q: null } } } },
+      });
+      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "j"), {
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "q"), {
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(config.keys.transcript.x, [], "q"), {
+        action: "close",
+        pending: [],
+      });
+    });
+
+    test("text objects sit in the same mode table as the actions", () => {
       const config = readConfig({
         vimify: {
-          objects: {
-            innerWord: "qw",
-            outerParen: [],
-            innerBlock: ["i.", "i<space>"],
+          keys: {
+            transcript: { n: { qw: "innerWord", qW: "innerSentence" } },
           },
         },
       });
-      const objects = config.keys.objects;
-      assert.deepEqual(resolveKeys(objects, [], "q"), { pending: ["q"] });
+      const objects = config.keys.transcript.n.objects;
       assert.deepEqual(resolveKeys(objects, ["q"], "w"), {
         action: "innerWord",
         pending: [],
@@ -1023,66 +1118,121 @@ describe("vimify", () => {
         action: "innerParagraph",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(objects, ["i"], "space"), {
-        action: "innerBlock",
+      assert.deepEqual(resolveKeys(objects, ["q"], "W"), {
+        action: "innerSentence",
         pending: [],
       });
       assert.deepEqual(
-        resolveKeys(objects, ["a"], "("),
+        resolveKeys(config.keys.prompt.n.objects, ["q"], "w"),
         { pending: [] },
-        "an empty list turns an object off",
-      );
-      assert.deepEqual(
-        resolveKeys(objects, ["a"], "w"),
-        { action: "outerWord", pending: [] },
-        "the objects not named keep their default keys",
-      );
-      assert.deepEqual(config.promptKeys.objects, objects);
-    });
-
-    test("bad object settings fail loudly, naming the property", () => {
-      assert.throws(
-        () => readConfig({ vimify: { objects: { innerWords: "iw" } } }),
-        /vimify\.objects\.innerWords: not a text object/,
-      );
-      assert.throws(
-        () => readConfig({ vimify: { objects: [] } }),
-        /vimify\.objects must be an object/,
-      );
-      assert.throws(
-        () => compileKeys({}, { innerWord: "i2w" }),
-        /vimify\.objects\.innerWord: "i2w" holds a count digit/,
-      );
-      assert.throws(
-        () => compileKeys({}, { innerWord: "ip" }),
-        /vimify\.objects\.innerParagraph: "ip" is already bound to innerWord/,
-      );
-      assert.throws(
-        () => compileKeys({}, { innerWord: "nope+" }),
-        /vimify\.objects\.innerWord: .* is not a key/,
+        "the prompt keeps its own table",
       );
     });
 
-    test("bad settings fail loudly, naming the property", () => {
+    test("an INSERT table binds only the entry key, not objects", () => {
+      const config = readConfig({
+        vimify: { keys: { prompt: { i: { "ctrl+t": "toTranscript" } } } },
+      });
+      assert.deepEqual(resolveKeys(config.keys.prompt.i, [], "ctrl+t"), {
+        action: "toTranscript",
+        pending: [],
+      });
       assert.throws(
-        () => readConfig({ vimify: { open: "nope+" } }),
-        /vimify\.open/,
+        () =>
+          readConfig({
+            vimify: { keys: { prompt: { i: { iw: "innerWord" } } } },
+          }),
+        /vimify\.keys\.prompt\.i\.iw: .* is not an action \(/,
       );
+    });
+
+    test("the prompt's entry and cancel keys follow its modes", () => {
+      const config = readConfig({});
+      const normal = config.keys.prompt.n;
+      assert.deepEqual(resolveKeys(normal, [], "escape"), {
+        action: "toTranscript",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(normal, [], "ctrl+q"), {
+        action: "toTranscript",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(normal, [], "ctrl+c"), {
+        action: "cancel",
+        pending: [],
+      });
+      const visual = config.keys.prompt.x;
+      assert.deepEqual(resolveKeys(visual, [], "escape"), {
+        action: "cancel",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(visual, [], "ctrl+q"), {
+        action: "toTranscript",
+        pending: [],
+      });
+    });
+
+    test("bad key tables fail loudly, naming the property", () => {
       assert.throws(
         () => readConfig({ vimify: "alt+a" }),
         /vimify must be an object/,
       );
       assert.throws(
-        () => readConfig({ vimify: { actions: { jump: "j" } } }),
-        /vimify\.actions\.jump: not an action/,
+        () => readConfig({ vimify: { open: "ctrl+q" } }),
+        /vimify\.open: not a setting/,
       );
       assert.throws(
-        () => readConfig({ vimify: { actions: [] } }),
-        /vimify\.actions must be an object/,
+        () => readConfig({ vimify: { opts: { actions: {} } } }),
+        /vimify\.opts\.actions: not an option/,
       );
       assert.throws(
-        () => readConfig({ vimify: { keyz: {} } }),
-        /vimify\.keyz: not a setting/,
+        () => readConfig({ vimify: { keys: { reader: {} } } }),
+        /vimify\.keys\.reader: not a zone/,
+      );
+      assert.throws(
+        () => readConfig({ vimify: { keys: { transcript: { v: {} } } } }),
+        /vimify\.keys\.transcript\.v: not a mode/,
+      );
+      assert.throws(
+        () => readConfig({ vimify: { keys: { transcript: { n: [] } } } }),
+        /vimify\.keys\.transcript\.n must be an object/,
+      );
+      assert.throws(
+        () =>
+          readConfig({
+            vimify: { keys: { transcript: { n: { z: "nope" } } } },
+          }),
+        /vimify\.keys\.transcript\.n\.z: "nope" is not an action or a text object/,
+      );
+      assert.throws(
+        () =>
+          readConfig({
+            vimify: { keys: { transcript: { n: { "ctrl+": "down" } } } },
+          }),
+        /vimify\.keys\.transcript\.n\.ctrl\+: not a key/,
+      );
+      assert.throws(
+        () =>
+          readConfig({
+            vimify: {
+              keys: { transcript: { n: { escape: "down", "<esc>": "up" } } },
+            },
+          }),
+        /vimify\.keys\.transcript\.n\.<esc>: already bound to down/,
+      );
+      assert.throws(
+        () =>
+          readConfig({
+            vimify: { keys: { transcript: { n: { z: ["down"] } } } },
+          }),
+        /vimify\.keys\.transcript\.n\.z: expected an action name or null/,
+      );
+      assert.throws(
+        () =>
+          readConfig({
+            vimify: { keys: { transcript: { n: { i2: "innerWord" } } } },
+          }),
+        /vimify\.keys\.transcript\.n\.i2: holds a count digit/,
       );
     });
 
@@ -1090,10 +1240,20 @@ describe("vimify", () => {
       const path = join("/agent", "settings.json");
       const read = (file) =>
         file === path
-          ? JSON.stringify({ vimify: { open: "alt+s" } })
+          ? JSON.stringify({
+              vimify: {
+                keys: { transcript: { n: { "alt+s": "close" } } },
+              },
+            })
           : undefined;
-      assert.deepEqual(loadConfig("/agent", read).open, ["alt+s"]);
-      assert.deepEqual(loadConfig("/other", read).open, [...ENTRY_KEYS.open]);
+      assert.equal(
+        loadConfig("/agent", read).keys.transcript.n.actions.get("alt+s")?.name,
+        "close",
+      );
+      assert.equal(
+        loadConfig("/other", read).keys.transcript.n.actions.get("alt+s"),
+        undefined,
+      );
       assert.throws(
         () => loadConfig("/agent", () => "{ nope"),
         /settings\.json is not valid JSON/,
@@ -1657,7 +1817,7 @@ describe("vimify", () => {
     });
 
     test("a held sequence is dropped when the next key starts over", () => {
-      const custom = compileKeys({ fileStart: ["qq"], up: ["u"] });
+      const custom = compileReader({ fileStart: ["qq"], up: ["u"] });
       const held = hit(open(), "q", custom).state;
       assert.deepEqual(held.pending, ["q"]);
       assert.deepEqual(hit(held, "q", custom).state.cursor, {
@@ -1671,7 +1831,7 @@ describe("vimify", () => {
     });
 
     test("cancel drops held keys instead of closing the reader", () => {
-      const custom = compileKeys({ fileStart: ["qq"] });
+      const custom = compileReader({ fileStart: ["qq"] });
       const held = hit(open(), "q", custom).state;
       const escaped = hit(held, "escape", custom);
       assert.deepEqual(escaped.effect, undefined);
@@ -1743,7 +1903,7 @@ describe("vimify", () => {
     });
 
     test("digits repeat the next motion and are used up by it", () => {
-      const keys = compileKeys({ down: ["J"], right: ["R"] });
+      const keys = compileReader({ down: ["J"], right: ["R"] });
       const start = createState(numbered(30), { height: 30, follow: false });
       assert.equal(press(keys, start, "5", "J").cursor.row, 5);
       assert.equal(press(keys, start, "1", "0", "J").cursor.row, 10);
@@ -1809,7 +1969,7 @@ describe("vimify", () => {
     });
 
     test("a count scales half pages, scrolls and copies", () => {
-      const keys = compileKeys({
+      const keys = compileReader({
         halfPageDown: ["D"],
         scrollDown: ["R"],
         yankLine: ["Q"],
@@ -1827,7 +1987,7 @@ describe("vimify", () => {
     });
 
     test("scrollDown and scrollUp scroll one row at a time", () => {
-      const keys = compileKeys({ scrollDown: ["R"], scrollUp: ["U"] });
+      const keys = compileReader({ scrollDown: ["R"], scrollUp: ["U"] });
       const start = createState(numbered(10), { height: 4, follow: false });
       assert.equal(press(keys, start, "R").top, 1);
       assert.equal(press(keys, start, "R", "R", "U").top, 1);
@@ -1835,7 +1995,7 @@ describe("vimify", () => {
     });
 
     test("pageDown and pageUp move a page, keeping two rows in view", () => {
-      const keys = compileKeys({ pageDown: ["J"], pageUp: ["K"] });
+      const keys = compileReader({ pageDown: ["J"], pageUp: ["K"] });
       const start = createState(numbered(40), { height: 10, follow: false });
       const down = press(keys, start, "J");
       assert.deepEqual([down.cursor.row, down.top], [8, 8]);
@@ -1849,7 +2009,7 @@ describe("vimify", () => {
     });
 
     test("topLine, centerLine and bottomLine put the cursor row at the top, middle and bottom", () => {
-      const keys = compileKeys({
+      const keys = compileReader({
         putBefore: [],
         topLine: ["P"],
         centerLine: ["C"],
@@ -2125,7 +2285,7 @@ describe("vimify", () => {
         "tui.editor.deleteWordBackward": "ctrl+backspace",
         "tui.editor.deleteCharBackward": "ctrl+x",
       });
-      const keys = compileKeys({}, {}, remapped);
+      const keys = compileReader({}, {}, remapped);
       const pressed = (state, ...list) => press(keys, state, ...list);
       const start = createState(["alpha beta"], { height: 2, follow: false });
       const typed = type(runAll(start, "searchForward"), "alpha beta");
@@ -3862,7 +4022,7 @@ describe("vimify", () => {
 
     test("vimify.objects gives a text object its own keys", () => {
       const lines = ["foo bar baz"];
-      const keys = compileKeys({}, { innerWord: ["qw", "qW"] });
+      const keys = compileReader({}, { innerWord: ["qw", "qW"] });
       const at = (...tokens) =>
         tokens.reduce(
           (current, token) => hit(current, token, keys),
@@ -5207,7 +5367,7 @@ describe("vimify", () => {
         lastCursor: () => undefined,
         chat: () => chat,
         showHardwareCursor: () => false,
-        keymap,
+        keys: keymap,
         normalize: (data) => normalizeKey(data, KEY_OPTIONS),
         copy: async () => {},
         open: async () => {},
@@ -6214,10 +6374,9 @@ describe("vimify", () => {
           factory = next;
         },
       };
-      const keys = options.keys ?? compileEditorKeys({}, {}, keybindings);
+      const keys = options.keys ?? compilePrompt({}, {}, keybindings);
       installPromptEntry(
         ui,
-        "escape",
         () => {
           calls.entered += 1;
         },
@@ -6243,19 +6402,30 @@ describe("vimify", () => {
         },
       );
       const wrapped = factory();
-      const tokensFor = (action) => {
-        for (const [joined, owner] of keys.actions) {
-          if (owner.name === action) return joined.split(SEP);
+      /**
+       * The tokens bound to `action`, from the first of `maps` that binds it.
+       *
+       * @param maps - Mode maps to search, NORMAL and the selections by default.
+       */
+      const tokensFor = (action, maps = [keys.n, keys.x, keys.i]) => {
+        for (const map of maps) {
+          for (const [joined, owner] of map.actions) {
+            if (owner.name === action) return joined.split(SEP);
+          }
         }
         throw new Error(`no key is bound to ${action}`);
+      };
+      /** Press `action`'s keys, read from the mode map a state dispatches. */
+      const pressIn = (maps, action) => {
+        for (const token of tokensFor(action, maps)) {
+          wrapped.handleInput(bytes(token));
+        }
       };
       const press = (action, count) => {
         if (count !== undefined) {
           for (const digit of String(count)) wrapped.handleInput(digit);
         }
-        for (const token of tokensFor(action)) {
-          wrapped.handleInput(bytes(token));
-        }
+        pressIn([keys.n, keys.x], action);
       };
       const piPress = (binding) => {
         for (const key of keybindings.getKeys(binding)) {
@@ -6270,6 +6440,7 @@ describe("vimify", () => {
         press,
         piPress,
         tokensFor,
+        pressIn,
         type: (text) => {
           for (const char of text) wrapped.handleInput(char);
         },
@@ -6325,7 +6496,7 @@ describe("vimify", () => {
       );
       assert.throws(
         () => borderPaint(theme, "bottom", "orange"),
-        /vimify\.insertBorder\.bottom/,
+        /vimify\.opts\.insertBorder\.bottom/,
         "an unknown token names the line",
       );
     });
@@ -6350,7 +6521,7 @@ describe("vimify", () => {
     });
 
     test("text objects take the prompt's own keys too", () => {
-      const keys = compileEditorKeys({}, { innerWord: "qw" });
+      const keys = compilePrompt({}, { innerWord: "qw" });
       const at = open({ keys });
       at.type("alpha beta");
       at.leave();
@@ -7235,8 +7406,25 @@ describe("vimify", () => {
       assert.equal(at.calls.entered, 1);
     });
 
+    test("the entry key leaves INSERT for the reader, keeping the draft", () => {
+      const at = open();
+      at.type("alpha");
+      at.pressIn([at.keys.i], "toTranscript");
+      assert.equal(at.calls.entered, 1);
+      assert.equal(at.text(), "alpha", "entering never types");
+    });
+
+    test("the entry key with a count drops it instead of entering", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
+      at.wrapped.handleInput("5");
+      at.press("toTranscript");
+      assert.equal(at.calls.entered, 0, "a held count keeps the cancel role");
+    });
+
     test("a remapped reader key edits the prompt too", () => {
-      const keys = compileEditorKeys({ right: "K" }, {}, keybindings);
+      const keys = compilePrompt({ right: "K" }, {}, keybindings);
       const at = open({ keys });
       at.type("alpha");
       at.leave();
@@ -7287,11 +7475,10 @@ describe("vimify", () => {
       };
       installPromptEntry(
         ui,
-        "escape",
         () => {
           throw new Error("must not open");
         },
-        { keys: compileEditorKeys({}, {}, keybindings) },
+        { keys: compilePrompt({}, {}, keybindings) },
       );
       const wrapped = factory();
       wrapped.handleInput("x");
@@ -7340,12 +7527,11 @@ describe("vimify", () => {
     const chat = { render: () => [], children: [{ render: () => ["hello"] }] };
     const theme = { inverse: (text) => text, bg: (_color, text) => text };
 
-    test("registers the open key and the command, and mounts the reader in a TUI", async () => {
+    test("registers the commands and mounts the reader in a TUI", async () => {
       const agentDir = mkdtempSync(join(tmpdir(), "vimify-"));
       const previous = process.env.PI_CODING_AGENT_DIR;
       process.env.PI_CODING_AGENT_DIR = agentDir;
       try {
-        const shortcuts = new Map();
         const commands = new Map();
         const sent = [];
         const listeners = new Map();
@@ -7361,19 +7547,17 @@ describe("vimify", () => {
         };
         const watching = () => (listeners.get("message_end") ?? []).length;
         vimify({
-          registerShortcut: (key, options) => shortcuts.set(key, options),
           registerCommand: (name, options) => commands.set(name, options),
           sendUserMessage: (content, options) => sent.push([content, options]),
           on,
         });
-        assert.deepEqual([...shortcuts.keys()], [...ENTRY_KEYS.open]);
         assert.equal(
           (listeners.get("session_start") ?? []).length,
           1,
           "the prompt entry installs itself on session start",
         );
         const command = commands.get("vimify");
-        assert.ok(command, "the command exists for hosts without the shortcut");
+        assert.ok(command, "the command exists for hosts without a prompt");
 
         // Outside the TUI nothing opens.
         let mounts = 0;
@@ -7505,13 +7689,6 @@ describe("vimify", () => {
         await quitting;
         assert.deepEqual(actions.slice(-2), ["abort", "shutdown"]);
 
-        // The shortcut opens the reader through its command, so the command
-        // handler owns the context that the leaving actions need.
-        shortcuts.get("ctrl+q").handler();
-        assert.deepEqual(sent.at(-1), [
-          "/vimify",
-          { expandPromptTemplates: true },
-        ]);
         assert.equal(commands.has("vimify-reload"), false, "no extra command");
       } finally {
         if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -7529,7 +7706,6 @@ describe("vimify", () => {
         const sent = [];
         const listeners = new Map();
         vimify({
-          registerShortcut: () => {},
           registerCommand: (name, options) => commands.set(name, options),
           sendUserMessage: (content, options) => sent.push([content, options]),
           on: (event, handler) => {
@@ -7580,14 +7756,16 @@ describe("vimify", () => {
         const wrapped = factory();
 
         // The keys the session's own prompt keymap binds, not literal ones.
-        const keys = compileEditorKeys(
+        const keys = compilePrompt(
           {},
           {},
           new KeybindingsManager(TUI_KEYBINDINGS),
         );
         const tokensFor = (action) => {
-          for (const [joined, owner] of keys.actions) {
-            if (owner.name === action) return joined.split("\u0000");
+          for (const map of [keys.n, keys.x]) {
+            for (const [joined, owner] of map.actions) {
+              if (owner.name === action) return joined.split("\u0000");
+            }
           }
           throw new Error(`no key is bound to ${action}`);
         };
@@ -7680,7 +7858,6 @@ describe("vimify", () => {
           };
         };
         vimify({
-          registerShortcut: () => {},
           registerCommand: (name, options) => commands.set(name, options),
           on,
           appendEntry: (customType, data) =>
@@ -8225,23 +8402,26 @@ describe("custom registrations", () => {
   });
 
   test("a registered name is inert until settings bind it", () => {
-    assert.deepEqual(resolveKeys(compileKeys().objects, ["i"], "z"), {
+    assert.deepEqual(resolveKeys(compileReader().n.objects, ["i"], "z"), {
       pending: [],
     });
-    assert.deepEqual(resolveKeys(compileKeys(), [], "Q"), { pending: [] });
+    assert.deepEqual(resolveKeys(compileReader().n, [], "Q"), {
+      pending: [],
+    });
   });
 
   test("settings bind a registered text object and the operator runs it", () => {
     const config = readConfig({
-      vimify: { objects: { innerSecondRow: "iz" } },
+      vimify: { keys: { transcript: { n: { iz: "innerSecondRow" } } } },
     });
-    assert.deepEqual(resolveKeys(config.keys.objects, ["i"], "z"), {
+    const keys = config.keys.transcript.n;
+    assert.deepEqual(resolveKeys(keys.objects, ["i"], "z"), {
       action: "innerSecondRow",
       pending: [],
     });
-    const afterOperator = hit(createState(ROWS), "y", config.keys);
-    const pending = hit(afterOperator, "i", config.keys);
-    const yanked = hit(pending, "z", config.keys);
+    const afterOperator = hit(createState(ROWS), "y", config.keys.transcript);
+    const pending = hit(afterOperator, "i", config.keys.transcript);
+    const yanked = hit(pending, "z", config.keys.transcript);
     assert.deepEqual(yanked.effect, { type: "copy", text: "gamma delta" });
   });
 
@@ -8256,15 +8436,18 @@ describe("custom registrations", () => {
 
   test("a registration can live in the prompt zone alone", () => {
     const config = readConfig({
-      vimify: { actions: { notePrompt: "ctrl+x" } },
+      vimify: { keys: { prompt: { n: { "ctrl+x": "notePrompt" } } } },
     });
-    assert.deepEqual(resolveKeys(config.promptKeys, [], "ctrl+x"), {
+    const promptKeys = config.keys.prompt.n;
+    assert.deepEqual(resolveKeys(promptKeys, [], "ctrl+x"), {
       action: "notePrompt",
       pending: [],
     });
-    assert.deepEqual(resolveKeys(config.keys, [], "ctrl+x"), { pending: [] });
+    assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "ctrl+x"), {
+      pending: [],
+    });
     const effects = recordingEffects();
-    handleKey(createState(ROWS), effects, "ctrl+x", config.promptKeys, [], {
+    handleKey(createState(ROWS), effects, "ctrl+x", promptKeys, [], {
       run: () => undefined,
     });
     assert.deepEqual(effects.calls, [
@@ -8273,14 +8456,19 @@ describe("custom registrations", () => {
   });
 
   test("settings bind a registered action and the dispatcher runs it", () => {
-    const config = readConfig({ vimify: { actions: { noteCursor: "Q" } } });
-    assert.deepEqual(resolveKeys(config.keys, [], "Q"), {
+    const config = readConfig({
+      vimify: { keys: { transcript: { n: { Q: "noteCursor" } } } },
+    });
+    assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "Q"), {
       action: "noteCursor",
       pending: [],
     });
-    assert.deepEqual(hit(createState(ROWS), "Q", config.keys).effect, {
-      type: "notice",
-      text: "2 rows",
-    });
+    assert.deepEqual(
+      hit(createState(ROWS), "Q", config.keys.transcript).effect,
+      {
+        type: "notice",
+        text: "2 rows",
+      },
+    );
   });
 });

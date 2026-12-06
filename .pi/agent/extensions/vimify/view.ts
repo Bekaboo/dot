@@ -16,7 +16,8 @@ import type {
 } from "@earendil-works/pi-tui";
 
 import { runAction } from "./actions.ts";
-import type { Action, Keymap } from "./config.ts";
+import type { Action, Keymap, ModeOf } from "./config.ts";
+import { transcriptKeymap } from "./config.ts";
 import { handleKey } from "./dispatch.ts";
 import type { ReaderRecord } from "./marks.ts";
 import { markPos, marksOf, recordChanged, recordOf } from "./marks.ts";
@@ -96,7 +97,8 @@ interface ReaderDeps {
   keep?(record: ReaderRecord): void;
   /** Columns Pi pads every transcript row with. */
   pad: number;
-  keymap: Keymap;
+  /** Keys the transcript dispatches, by mode. */
+  keys: Readonly<Record<ModeOf<"transcript">, Keymap>>;
   normalize(data: string): string[];
   copy(text: string): Promise<void>;
   open(target: OpenTarget): Promise<void>;
@@ -220,7 +222,7 @@ export class ReaderView implements Component {
           this.state,
           this.effects,
           token,
-          this.deps.keymap,
+          transcriptKeymap(this.deps.keys, this.state.mode),
           this.styled,
         ),
       );
