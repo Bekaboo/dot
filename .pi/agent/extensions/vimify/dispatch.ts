@@ -311,7 +311,11 @@ function handleOperatorKey(
         : [operator.key];
   const resolution = resolveKeys(keymap, held, token, false);
   if (resolution.action === undefined) {
-    return { ...state, operatorKeys: resolution.pending };
+    // A key that starts no sequence drops the operator, as vim does; a prefix
+    // is held until the sequence completes.
+    return resolution.pending.length === 0
+      ? clearOperator(state)
+      : { ...state, operatorKeys: resolution.pending };
   }
   const action = countedAction(
     resolution.action.name,

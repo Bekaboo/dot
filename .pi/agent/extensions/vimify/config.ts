@@ -182,7 +182,8 @@ export const READER_KEYS = {
   closeFold: ["zc"],
   openAllFolds: ["zR"],
   closeAllFolds: ["zM"],
-  close: ["q"],
+  // Unbound by default: `vimify.keys` can put `q` back on `close`.
+  close: [],
   closeInsert: ["i"],
   quit: ["ZZ"],
   quitForce: ["ZQ"],
@@ -236,13 +237,14 @@ export const TO_TRANSCRIPT = "toTranscript";
 
 /**
  * Keys that leave the prompt for the transcript, by prompt mode. NORMAL takes
- * Esc as well: the prompt editor enters the transcript only when nothing is
- * held, so Esc keeps dropping a pending key or leaving a selection.
+ * Esc: the prompt editor enters the transcript only when nothing is held, so
+ * Esc keeps dropping a pending key. INSERT and the selections start with no
+ * entry key; `toTranscript` may be bound under `vimify.keys.prompt`.
  */
 export const ENTRY_KEYS = {
-  i: ["ctrl+q"],
-  n: ["escape", "ctrl+q"],
-  x: ["ctrl+q"],
+  i: [],
+  n: ["escape"],
+  x: [],
 } as const satisfies Record<ModeOf<"prompt">, readonly string[]>;
 
 /**

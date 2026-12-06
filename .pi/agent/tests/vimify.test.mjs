@@ -919,8 +919,13 @@ describe("vimify", () => {
         action: "downOrNextPrompt",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "q"), {
-        action: "close",
+      assert.deepEqual(
+        resolveKeys(config.keys.transcript.n, [], "q"),
+        { pending: [] },
+        "close has no default key",
+      );
+      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "escape"), {
+        action: "cancel",
         pending: [],
       });
       assert.deepEqual(resolveKeys(config.keys.prompt.n, [], "escape"), {
@@ -945,8 +950,7 @@ describe("vimify", () => {
         prompt.n.actions.keys().toArray().sort(),
         prompt.x.actions.keys().toArray().sort(),
       );
-      assert.equal(prompt.i.actions.size, 1, "the entry key only");
-      assert.equal(prompt.i.actions.get("ctrl+q")?.name, "toTranscript");
+      assert.equal(prompt.i.actions.size, 0, "INSERT starts with no keys");
     });
 
     test("pad mirrors Pi's outputPad, one column unless it is off", () => {
@@ -1087,16 +1091,16 @@ describe("vimify", () => {
 
     test("null unbinds a key", () => {
       const config = readConfig({
-        vimify: { keys: { transcript: { n: { j: null, q: null } } } },
+        vimify: { keys: { transcript: { n: { j: null, "ctrl+d": null } } } },
       });
       assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "j"), {
         pending: [],
       });
-      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "q"), {
+      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "ctrl+d"), {
         pending: [],
       });
-      assert.deepEqual(resolveKeys(config.keys.transcript.x, [], "q"), {
-        action: "close",
+      assert.deepEqual(resolveKeys(config.keys.transcript.x, [], "ctrl+d"), {
+        action: "halfPageDown",
         pending: [],
       });
     });
@@ -1153,10 +1157,11 @@ describe("vimify", () => {
         action: "toTranscript",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(normal, [], "ctrl+q"), {
-        action: "toTranscript",
-        pending: [],
-      });
+      assert.deepEqual(
+        resolveKeys(normal, [], "ctrl+q"),
+        { pending: [] },
+        "INSERT and the selections start with no entry key",
+      );
       assert.deepEqual(resolveKeys(normal, [], "ctrl+c"), {
         action: "cancel",
         pending: [],
@@ -1166,10 +1171,7 @@ describe("vimify", () => {
         action: "cancel",
         pending: [],
       });
-      assert.deepEqual(resolveKeys(visual, [], "ctrl+q"), {
-        action: "toTranscript",
-        pending: [],
-      });
+      assert.deepEqual(resolveKeys(visual, [], "ctrl+q"), { pending: [] });
     });
 
     test("bad key tables fail loudly, naming the property", () => {
@@ -7406,8 +7408,13 @@ describe("vimify", () => {
       assert.equal(at.calls.entered, 1);
     });
 
-    test("the entry key leaves INSERT for the reader, keeping the draft", () => {
-      const at = open();
+    test("an entry key bound under INSERT leaves for the reader", () => {
+      const keys = compilePrompt();
+      const insert = compileEditorKeys(
+        { i: { "ctrl+t": "toTranscript" } },
+        keybindings,
+      ).i;
+      const at = open({ keys: { ...keys, i: insert } });
       at.type("alpha");
       at.pressIn([at.keys.i], "toTranscript");
       assert.equal(at.calls.entered, 1);

@@ -6,8 +6,8 @@
  * colors included, and leaves the prompt and the status line in place. Nothing
  * in the transcript is ever edited.
  *
- * Esc in the prompt's vim NORMAL mode enters the reader too, as do the
- * `toTranscript` keys of `vimify.keys.prompt`; overlays keep their own Esc,
+ * Esc in the prompt's vim NORMAL mode enters the reader too, as do the keys
+ * `vimify.keys.prompt` puts on `toTranscript`; overlays keep their own Esc,
  * because the prompt editor never sees their keys.
  *
  * Default keys, all replaceable in `vimify.keys`, count are supported, e.g.
@@ -15,11 +15,12 @@
  * the same way.
  *
  * - Entering and exit the transcript zone:
- *   - `vimify.keys.prompt.i.toTranscript` (`ctrl+q`) to enter transcript and
- *     start reading
- *   - `q` returns to the prompt
- *   - `i` returns and keeps typing (INSERT)
- *   - `esc` or `ctrl+c` closes or leaves a selection
+ *   - `esc` in the prompt's NORMAL mode enters the transcript
+ *     (`vimify.keys.prompt.n.toTranscript`); INSERT and the visual modes start
+ *     with no entry key, so bind one there to enter from them
+ *   - `i` returns to the prompt and keeps typing (INSERT)
+ *   - `esc` or `ctrl+c` closes the reader or leaves a selection; `close` has no
+ *     default key, so bind `q` to it to leave the prompt in NORMAL
  * - Move:
  *   - `j`/`k` by a line of the message, `gj`/`gk` (also `g<down>`/`g<up>`)
  *     by a row of the screen
