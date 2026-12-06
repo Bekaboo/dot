@@ -47,6 +47,9 @@ export const DEFAULT_SCROLLOFF = 0;
 /** Columns `>` and `<` shift a row by, vim's `shiftwidth`. */
 export const DEFAULT_SHIFTWIDTH = 2;
 
+/** Columns `gq` and `gw` wrap prose to, vim's `textwidth`. */
+export const DEFAULT_TEXTWIDTH = 79;
+
 /**
  * The prompt bar's border lines in INSERT mode, `vimify.insertBorder`: the
  * palette's `thinkingMedium` colour above and below until one is set.
@@ -551,6 +554,8 @@ export interface Config {
   readonly scrolloff: number;
   /** Columns `>` and `<` shift a row by; vim's `shiftwidth`. */
   readonly shiftwidth: number;
+  /** Columns `gq` and `gw` wrap prose to; vim's `textwidth`. */
+  readonly textwidth: number;
   /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
   readonly pad: number;
   /** The prompt bar's upper and lower border colours in INSERT mode. */
@@ -572,6 +577,7 @@ const SETTINGS = [
   "fromPrompt",
   "scrolloff",
   "shiftwidth",
+  "textwidth",
   "insertBorder",
   "actions",
   "objects",
@@ -939,6 +945,7 @@ export interface Settings {
   readonly thinkingHidden: boolean;
   readonly scrolloff: number;
   readonly shiftwidth: number;
+  readonly textwidth: number;
   readonly pad: number;
   readonly insertBorder: InsertBorder;
   readonly actions: Record<string, unknown>;
@@ -965,6 +972,7 @@ export function readSettings(settings: unknown): Settings {
       thinkingHidden,
       scrolloff: DEFAULT_SCROLLOFF,
       shiftwidth: DEFAULT_SHIFTWIDTH,
+      textwidth: DEFAULT_TEXTWIDTH,
       pad,
       insertBorder: { ...DEFAULT_INSERT_BORDER },
       actions: {},
@@ -991,6 +999,7 @@ export function readSettings(settings: unknown): Settings {
     thinkingHidden,
     scrolloff: scrolloffSetting(raw.scrolloff),
     shiftwidth: shiftwidthSetting(raw.shiftwidth),
+    textwidth: textwidthSetting(raw.textwidth),
     pad,
     insertBorder: insertBorderSetting(raw.insertBorder),
     actions,
@@ -1084,6 +1093,17 @@ function shiftwidthSetting(value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new Error(
       `${SETTINGS_KEY}.shiftwidth: ${JSON.stringify(value)} is not a whole number of columns`,
+    );
+  }
+  return value;
+}
+
+/** `vimify.textwidth`: columns `gq` and `gw` wrap prose to, at least one. */
+function textwidthSetting(value: unknown): number {
+  if (value === undefined) return DEFAULT_TEXTWIDTH;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error(
+      `${SETTINGS_KEY}.textwidth: ${JSON.stringify(value)} is not a whole number of columns`,
     );
   }
   return value;

@@ -16,6 +16,7 @@ import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Action, Keymap } from "./config.ts";
 import {
   DEFAULT_SHIFTWIDTH,
+  DEFAULT_TEXTWIDTH,
   KEY_OPTIONS,
   literalColor,
   normalizeKey,
@@ -89,6 +90,8 @@ export interface PromptOptions {
   readonly keys: Keymap;
   /** Columns `>` and `<` shift a row by; `vimify.shiftwidth`. */
   readonly shiftwidth?: number;
+  /** Columns `gq` and `gw` wrap prose to; `vimify.textwidth`. */
+  readonly textwidth?: number;
   readonly readClipboard?: ClipboardReader;
   readonly copy?: (text: string) => Promise<void>;
   readonly notify?: (
@@ -286,6 +289,7 @@ class PromptSession {
     this.options = {
       keys: options.keys,
       shiftwidth: options.shiftwidth ?? DEFAULT_SHIFTWIDTH,
+      textwidth: options.textwidth ?? DEFAULT_TEXTWIDTH,
       readClipboard: options.readClipboard ?? readClipboard,
       copy: options.copy ?? writeClipboard,
       notify: options.notify ?? (() => {}),
@@ -299,6 +303,7 @@ class PromptSession {
     this.state = this.readState("insert");
     const hooks: PromptHooks = {
       shiftwidth: this.options.shiftwidth,
+      textwidth: this.options.textwidth,
       undo: () => this.undo(),
       redo: () => this.redo(),
       repeat: (_state, count) => this.replay(count),
@@ -311,7 +316,10 @@ class PromptSession {
       historyStep: (direction) => this.historyStep(direction),
     };
     this.runner = promptRunner(hooks);
-    this.operator = promptOperator(this.options.shiftwidth);
+    this.operator = promptOperator(
+      this.options.shiftwidth,
+      this.options.textwidth,
+    );
   }
 
   /** Whether this key leaves the prompt for the reader. */
@@ -1229,6 +1237,8 @@ class PromptSession {
 interface PromptHooks {
   /** Columns `>` and `<` shift a row by. */
   readonly shiftwidth: number;
+  /** Columns `gq` and `gw` wrap prose to. */
+  readonly textwidth: number;
   /** Take the editor back one change. */
   undo(): State;
   /** Put back the change the last undo took away. */
@@ -1317,14 +1327,18 @@ function promptRunner(hooks: PromptHooks): ZoneRunner {
  * found.
  *
  * @param shiftwidth - Columns a shift adds, `vimify.shiftwidth`.
+ * @param textwidth - Columns a reflow wraps to, `vimify.textwidth`.
  */
-function promptOperator(shiftwidth: number): OperatorApplier {
+function promptOperator(
+  shiftwidth: number,
+  textwidth: number,
+): OperatorApplier {
   return (state, effects, action, range) => {
     if (range === null) {
       effects.notify(nothingTo(action));
       return clearOperator(state);
     }
-    return applyOperator(state, effects, action, range, shiftwidth);
+    return applyOperator(state, effects, action, range, shiftwidth, textwidth);
   };
 }
 
@@ -1335,6 +1349,7 @@ function applyOperator(
   action: Action,
   range: OperatorRange,
   shiftwidth: number,
+  textwidth: number,
 ): State {
   if (action === "yank") {
     return range.linewise
@@ -1356,7 +1371,7 @@ function applyOperator(
     return transformRange(state, range, action === "lowerCase");
   }
   if (action === "reflow" || action === "reflowKeep") {
-    return reflowRange(state, range);
+    return reflowRange(state, range, textwidth);
   }
   // A shift takes whole rows, whatever motion or object found the range.
   if (action === "indentLine" || action === "outdentLine") {
@@ -1564,7 +1579,7 @@ function runEdit(
     case "reflow":
     case "reflowKeep":
       return isVisual(state)
-        ? reflowSelection(state, effects)
+        ? reflowSelection(state, effects, hooks.textwidth)
         : startReflowOperator(state, action, count);
     case "undo":
       return isVisual(state) ? caseSelection(state, true) : hooks.undo();
@@ -1950,7 +1965,11 @@ function startReflowOperator(
 }
 
 /** Reflow the rows a Visual selection touches and leave the selection. */
-function reflowSelection(state: State, effects: ActionEffects): State {
+function reflowSelection(
+  state: State,
+  effects: ActionEffects,
+  textwidth: number,
+): State {
   const bounds = selectionBounds(state);
   if (bounds === null) return leaveVisual(state);
   return reflowRows(
@@ -1958,28 +1977,33 @@ function reflowSelection(state: State, effects: ActionEffects): State {
     bounds.start.row,
     bounds.end.row,
     effects,
+    textwidth,
   );
 }
 
 /** Reflow the rows an operator range touches. */
-function reflowRange(state: State, range: OperatorRange): State {
+function reflowRange(
+  state: State,
+  range: OperatorRange,
+  textwidth: number,
+): State {
   const low = Math.min(range.start.row, range.end.row);
   const high = Math.max(range.start.row, range.end.row);
-  return reflowRows(clearOperator(state), low, high, undefined);
+  return reflowRows(clearOperator(state), low, high, undefined, textwidth);
 }
-
-/** Prose width `gq` and `gw` wrap to, in display columns. */
-const REFLOW_WIDTH = 79;
 
 /**
  * Wrap the non-blank paragraphs in rows `start` through `end`; a row that
  * holds a pasted block is left alone, as its marker is one unit.
+ *
+ * @param textwidth - Columns a wrapped row may hold, `vimify.textwidth`.
  */
 function reflowRows(
   state: State,
   start: number,
   end: number,
   effects: ActionEffects | undefined,
+  textwidth: number,
 ): State {
   const [from, to] = orderedRows(state, start, end);
   const lines = [...state.lines];
@@ -1991,7 +2015,7 @@ function reflowRows(
   let paragraph: string[] = [];
   const flush = (): void => {
     if (paragraph.length === 0) return;
-    wrapped.push(...wrapProse(paragraph, REFLOW_WIDTH));
+    wrapped.push(...wrapProse(paragraph, textwidth));
     paragraph = [];
   };
   for (let row = from; row <= to; row++) {

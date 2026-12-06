@@ -42,7 +42,7 @@
  *   - `>`/`<` and `>>`/`<<` shift rows; like `d`, `>` takes any motion or
  *     text object and always covers whole rows: `>ip`, `<ap`, `>j`. One step
  *     is `vimify.shiftwidth` columns
- *   - `gu`/`gU` case operators, `gq`/`gw` reflow
+ *   - `gu`/`gU` case operators, `gq`/`gw` reflow to `vimify.textwidth`
  *   - `u`/`ctrl+r` undo and redo, `.` repeats the last change, `g;`/`g,` walk
  *     the change list
  *   - `gi` resumes at the last insert, `gI` inserts before the line's indent
@@ -214,6 +214,7 @@ class Vimify {
         {
           keys: this.config.promptKeys,
           shiftwidth: this.config.shiftwidth,
+          textwidth: this.config.textwidth,
           readClipboard,
           copy: writeClipboard,
           notify: (text, level) => ctx.ui.notify(text, level),
