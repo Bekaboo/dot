@@ -206,7 +206,10 @@ export interface State {
   readonly searchQuery: string | null;
   /** The selection a scoped search matches in; null matches the whole buffer. */
   readonly searchScope: Bounds | null;
-  /** The query came from `*` / `#`, so it only matches whole words. */
+  /**
+   * The query came from `*` / `#`, so it only matches whole words; `g*` and
+   * `g#` leave it off.
+   */
   readonly searchWholeWord: boolean;
   /** Whether the query's matches are painted; `ctrl+l` turns that off. */
   readonly searchHighlight: boolean;

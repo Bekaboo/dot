@@ -469,6 +469,10 @@ export function runAction(
       return searchWord(state, effects, true);
     case "searchWordBackward":
       return searchWord(state, effects, false);
+    case "searchPartialWordForward":
+      return searchWord(state, effects, true, true);
+    case "searchPartialWordBackward":
+      return searchWord(state, effects, false, true);
     case "clearSearch":
       // The pattern stays, as with `:nohlsearch`; the next search lights it up.
       return { ...state, searchHighlight: false };

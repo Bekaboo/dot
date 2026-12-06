@@ -146,6 +146,8 @@ export const READER_KEYS = {
   searchPreviewPrev: ["ctrl+t"],
   searchWordForward: ["*"],
   searchWordBackward: ["#"],
+  searchPartialWordForward: ["g*"],
+  searchPartialWordBackward: ["g#"],
   jumpBackward: ["ctrl+o"],
   jumpForward: ["ctrl+i", "tab"],
   setMark: ["m"],

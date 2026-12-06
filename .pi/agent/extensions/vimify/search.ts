@@ -626,13 +626,15 @@ const patternNotFound = (query: string): string =>
   `Pattern not found: ${query}`;
 
 /**
- * `*` and `#`: search the selected text, or else the word under the cursor.
- * Normal-mode searches match whole words only; a visual selection is literal.
+ * `*` and `#`, and their `g*` and `g#` forms: search the selected text, or else
+ * the word under the cursor. Normal-mode searches match whole words only unless
+ * `partial` is set, as vim's `g*` allows; a visual selection is literal.
  */
 export function searchWord(
   state: State,
   effects: ActionEffects,
   forward: boolean,
+  partial = false,
 ): State {
   const selected = selectedText(state);
   const query = selected ?? wordAt(state.lines, state.cursor, state.breaks);
@@ -642,7 +644,7 @@ export function searchWord(
     pending: [],
     searchQuery: query,
     searchScope: null,
-    searchWholeWord: selected === null,
+    searchWholeWord: selected === null && !partial,
     searchHighlight: true,
     searchForward: forward,
   };
