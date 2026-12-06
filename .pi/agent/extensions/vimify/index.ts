@@ -11,8 +11,7 @@
  * because the prompt editor never sees their keys.
  *
  * Default keys, all replaceable in `vimify.keys`, count are supported, e.g.
- * `5j`, `3gg`, `2ctrl+d`, `5yy`. A name another extension registers is keyed
- * the same way.
+ * `5j`, `3gg`, `2ctrl+d`, `5yy`.
  *
  * - Entering and exit the transcript zone:
  *   - `esc` in the prompt's NORMAL mode enters the transcript
@@ -168,7 +167,7 @@ const OVERLAY: Record<string, unknown> = {
 class Vimify {
   private readonly pi: ExtensionAPI;
   private readonly settings: Settings;
-  /** The bindings, compiled once on first use so every extension has registered. */
+  /** The bindings, compiled once on first use. */
   private compiled: Config | undefined;
   /** Where the cursor was when the reader last closed, so reopening returns there. */
   private cursor: Pos | undefined;
@@ -188,7 +187,7 @@ class Vimify {
     this.settings = settings;
   }
 
-  /** The compiled settings; every extension has registered before this runs. */
+  /** The compiled settings. */
   private get config(): Config {
     this.compiled ??= compileConfig(this.settings);
     return this.compiled;

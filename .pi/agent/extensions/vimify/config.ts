@@ -19,21 +19,13 @@ import {
   parseKey,
 } from "@earendil-works/pi-tui";
 
-import {
-  type ActionDefinition,
-  actionDefinitions,
-  registerAction,
-  runAction,
-  type Zone,
-} from "./actions.ts";
+import { type ActionDefinition, runAction, type Zone } from "./actions.ts";
 import { blockObject } from "./selection.ts";
 import type { Mode } from "./state.ts";
 import {
   type ObjectDefinition,
   type ObjectKind,
   type ObjectSide,
-  objectDefinitions,
-  registerObject,
   textObject,
 } from "./text.ts";
 
@@ -294,11 +286,6 @@ export type Action = ReaderAction | PromptAction;
 /** Everything a mode's table can name as a text object by default. */
 export type ObjectName = keyof typeof OBJECT_KEYS;
 
-/**
- * Vim's built-in actions and text objects: what each name does and where it
- * runs, registered so `settings.json` keys them like any other name.
- */
-
 /** One default text object: which side of which kind it selects. */
 interface ObjectKindSpec {
   readonly side: ObjectSide;
@@ -337,80 +324,81 @@ const OBJECT_KINDS: Record<ObjectName, ObjectKindSpec> = {
   outerBacktick: { side: "outer", kind: "backtick" },
 };
 
-let builtinsRegistered = false;
-
 /**
- * Register vim's own actions and text objects, once, on the first compile, when
- * every module has loaded and both registries are ready.
+ * Reader actions the prompt leaves unbound: `q` has no meaning there, `i`
+ * starts INSERT, `o`/`O` open lines, and a section is a transcript's block.
  */
-function registerBuiltins(): void {
-  if (builtinsRegistered) return;
-  builtinsRegistered = true;
-  for (const [name, { side, kind }] of Object.entries(OBJECT_KINDS)) {
-    registerObject({
+const READER_ONLY: ReadonlySet<string> = new Set([
+  "close",
+  "closeInsert",
+  "sectionNext",
+  "sectionPrev",
+  "sectionEndNext",
+  "sectionEndPrev",
+  "swapEnds",
+  "swapSides",
+]);
+
+/** Vim's own text objects, by the name `vimify.keys` spells them. */
+const OBJECTS: ReadonlyMap<string, ObjectDefinition> = new Map(
+  Object.entries(OBJECT_KINDS).map(
+    ([name, { side, kind }]): [string, ObjectDefinition] => [
       name,
-      select:
-        kind === "block"
-          ? (state, count) => blockObject(state, side === "outer", count)
-          : (state, count) =>
-              textObject(
-                state.lines,
-                state.breaks,
-                state.cursor,
-                side,
-                kind,
-                count,
-              ),
-    });
-  }
+      {
+        name,
+        select:
+          kind === "block"
+            ? (state, count) => blockObject(state, side === "outer", count)
+            : (state, count) =>
+                textObject(
+                  state.lines,
+                  state.breaks,
+                  state.cursor,
+                  side,
+                  kind,
+                  count,
+                ),
+      },
+    ],
+  ),
+);
 
-  registerAction({
-    name: TO_TRANSCRIPT,
-    zones: ["prompt"],
-    // The prompt editor enters the transcript before a key reaches dispatch;
-    // this runs only with keys held, where it drops them as Esc does.
-    run: (state) => ({ ...state, pending: [], count: null }),
-  });
-
-  /**
-   * Reader actions the prompt leaves unbound: `q` has no meaning there, `i`
-   * starts INSERT, `o`/`O` open lines, and a section is a transcript's block.
-   */
-  const READER_ONLY: ReadonlySet<string> = new Set([
-    "close",
-    "closeInsert",
-    "sectionNext",
-    "sectionPrev",
-    "sectionEndNext",
-    "sectionEndPrev",
-    "swapEnds",
-    "swapSides",
-  ]);
-
-  for (const name of [
-    ...Object.keys(READER_KEYS),
-    ...Object.keys(PROMPT_KEYS),
-  ]) {
-    registerAction({
+/** Vim's own actions, by name, with the zones their keys may live in. */
+const ACTIONS: ReadonlyMap<string, ActionDefinition> = new Map([
+  [
+    TO_TRANSCRIPT,
+    {
+      name: TO_TRANSCRIPT,
+      zones: ["prompt"],
+      // The prompt editor enters the transcript before a key reaches dispatch;
+      // this runs only with keys held, where it drops them as Esc does.
+      run: (state) => ({ ...state, pending: [], count: null }),
+    },
+  ],
+  ...[...Object.keys(READER_KEYS), ...Object.keys(PROMPT_KEYS)].map(
+    (name): [string, ActionDefinition] => [
       name,
-      zones:
-        name in PROMPT_KEYS
-          ? ["prompt"]
-          : READER_ONLY.has(name)
-            ? ["reader"]
-            : ["reader", "prompt"],
-      // The prompt editor runs its editing keys itself; the reader's switch runs
-      // the rest, and leaves a prompt-only name alone.
-      run: (state, action, effects, count, styled) =>
-        runAction(state, action as Action, effects, count, styled),
-    });
-  }
-}
+      {
+        name,
+        zones:
+          name in PROMPT_KEYS
+            ? ["prompt"]
+            : READER_ONLY.has(name)
+              ? ["reader"]
+              : ["reader", "prompt"],
+        // The prompt editor runs its editing keys itself; the reader's switch runs
+        // the rest, and leaves a prompt-only name alone.
+        run: (state, action, effects, count, styled) =>
+          runAction(state, action as Action, effects, count, styled),
+      },
+    ],
+  ),
+]);
 
 /** Token sequences are joined with a separator no key can contain. */
 const SEP = "\u0000";
 
-/** Bindings by name: the keys a registered name has when settings say nothing. */
+/** Bindings by name: the keys a name has when settings say nothing. */
 type Bindings = Readonly<Record<string, readonly string[]>>;
 
 /** The transcript's keys: the reader's actions and every text object. */
@@ -795,8 +783,8 @@ export function compileKeys(
 }
 
 /**
- * Compile the prompt editor's key tables: the actions registered for the
- * prompt, its editing keys, and the text objects they take as ranges.
+ * Compile the prompt editor's key tables: the actions for the prompt, its
+ * editing keys, and the text objects they take as ranges.
  *
  * @param tables - `vimify.keys.prompt`: each mode maps a key spec to the action
  *   or text object it runs, over that mode's defaults.
@@ -823,15 +811,11 @@ function compileMode(
   overrides: KeyTable | undefined,
   keybindings: KeybindingsManager,
 ): Keymap {
-  registerBuiltins();
-  const definitions = actionDefinitions().filter((definition) =>
+  const definitions = [...ACTIONS.values()].filter((definition) =>
     definition.zones.includes(ACTION_ZONE[zone]),
   );
   const actions = new Map(
     definitions.map((definition) => [definition.name, definition]),
-  );
-  const objects = new Map(
-    objectDefinitions().map((definition) => [definition.name, definition]),
   );
   const entries = mergeMode(
     `${SETTINGS_KEY}.keys.${zone}.${mode}`,
@@ -839,7 +823,7 @@ function compileMode(
     overrides ?? {},
     actions,
     // INSERT types, so a text object has nowhere to resolve there.
-    mode === "i" ? undefined : objects,
+    mode === "i" ? undefined : OBJECTS,
   );
   const actionSequences = new Map<string, ActionDefinition>();
   const actionPrefixes = new Set<string>();
@@ -1133,7 +1117,7 @@ function modeTables<Z extends KeyZone>(
 
 /**
  * Compile the settings' bindings over the catalogue, which must hold every name
- * they use: read this after every extension has registered what it offers.
+ * they use.
  *
  * @throws Error naming the offending property: unknown action or text object,
  *   invalid key, or two names on one sequence.

@@ -19,7 +19,6 @@ import {
 } from "@earendil-works/pi-tui";
 
 import {
-  registerAction,
   resolveTarget,
   runAction,
   runCharSearch,
@@ -99,7 +98,6 @@ import {
   matchingBracket,
   paragraphBackward,
   paragraphForward,
-  registerObject,
   sentenceBackward,
   sentenceForward,
   textObject,
@@ -8379,103 +8377,5 @@ describe("vimify", () => {
         `${PROSE[0]}\n`,
       );
     });
-  });
-});
-
-describe("custom registrations", () => {
-  const ROWS = ["alpha beta", "gamma delta"];
-
-  registerObject({
-    name: "innerSecondRow",
-    select: (state) => {
-      const row = 1;
-      const line = state.lines[row];
-      if (line === undefined) return null;
-      return {
-        start: { row, col: 0 },
-        end: { row, col: line.length - 1 },
-        linewise: false,
-      };
-    },
-  });
-
-  registerAction({
-    name: "noteCursor",
-    zones: ["reader"],
-    run: (state, _action, effects) => {
-      effects.notify(`${state.lines.length} rows`);
-      return state;
-    },
-  });
-
-  test("a registered name is inert until settings bind it", () => {
-    assert.deepEqual(resolveKeys(compileReader().n.objects, ["i"], "z"), {
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(compileReader().n, [], "Q"), {
-      pending: [],
-    });
-  });
-
-  test("settings bind a registered text object and the operator runs it", () => {
-    const config = readConfig({
-      vimify: { keys: { transcript: { n: { iz: "innerSecondRow" } } } },
-    });
-    const keys = config.keys.transcript.n;
-    assert.deepEqual(resolveKeys(keys.objects, ["i"], "z"), {
-      action: "innerSecondRow",
-      pending: [],
-    });
-    const afterOperator = hit(createState(ROWS), "y", config.keys.transcript);
-    const pending = hit(afterOperator, "i", config.keys.transcript);
-    const yanked = hit(pending, "z", config.keys.transcript);
-    assert.deepEqual(yanked.effect, { type: "copy", text: "gamma delta" });
-  });
-
-  registerAction({
-    name: "notePrompt",
-    zones: ["prompt"],
-    run: (state, _action, effects) => {
-      effects.notify(`${state.lines.length} prompt rows`);
-      return state;
-    },
-  });
-
-  test("a registration can live in the prompt zone alone", () => {
-    const config = readConfig({
-      vimify: { keys: { prompt: { n: { "ctrl+x": "notePrompt" } } } },
-    });
-    const promptKeys = config.keys.prompt.n;
-    assert.deepEqual(resolveKeys(promptKeys, [], "ctrl+x"), {
-      action: "notePrompt",
-      pending: [],
-    });
-    assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "ctrl+x"), {
-      pending: [],
-    });
-    const effects = recordingEffects();
-    handleKey(createState(ROWS), effects, "ctrl+x", promptKeys, [], {
-      run: () => undefined,
-    });
-    assert.deepEqual(effects.calls, [
-      { type: "notice", text: "2 prompt rows" },
-    ]);
-  });
-
-  test("settings bind a registered action and the dispatcher runs it", () => {
-    const config = readConfig({
-      vimify: { keys: { transcript: { n: { Q: "noteCursor" } } } },
-    });
-    assert.deepEqual(resolveKeys(config.keys.transcript.n, [], "Q"), {
-      action: "noteCursor",
-      pending: [],
-    });
-    assert.deepEqual(
-      hit(createState(ROWS), "Q", config.keys.transcript).effect,
-      {
-        type: "notice",
-        text: "2 rows",
-      },
-    );
   });
 });

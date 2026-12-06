@@ -159,29 +159,11 @@ export interface TextObject {
  */
 export type ObjectSide = "inner" | "outer";
 
-/** One registered text object: its name and what it covers. */
+/** One text object: its name and what it covers. */
 export interface ObjectDefinition {
   readonly name: string;
   /** The object at the cursor, `count` objects over; null when there is none. */
   readonly select: (state: State, count: number) => TextObject | null;
-}
-
-const registered = new Map<string, ObjectDefinition>();
-
-/**
- * Register one text object.
- *
- * @throws Error when the name is taken: a bug in the registering module.
- */
-export function registerObject(definition: ObjectDefinition): void {
-  if (registered.has(definition.name))
-    throw new Error(`text object ${definition.name}: already registered`);
-  registered.set(definition.name, definition);
-}
-
-/** Every registered text object, in registration order. */
-export function objectDefinitions(): readonly ObjectDefinition[] {
-  return [...registered.values()];
 }
 
 /** What a text object covers, as `vimify.keys` names its halves. */

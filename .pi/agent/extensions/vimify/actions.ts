@@ -107,32 +107,11 @@ export type ActionRun = (
   styled: readonly string[],
 ) => State;
 
-/** One registered action: its name, where it runs, and what it does. */
+/** One action in a keymap: its name, where it runs, and what it does. */
 export interface ActionDefinition {
   readonly name: string;
   readonly zones: readonly Zone[];
   readonly run: ActionRun;
-}
-
-const registered = new Map<string, ActionDefinition>();
-
-/**
- * Register one action.
- *
- * @throws Error when the name is taken or no zone is given: both are bugs in
- *   the registering module, not settings errors.
- */
-export function registerAction(definition: ActionDefinition): void {
-  if (registered.has(definition.name))
-    throw new Error(`action ${definition.name}: already registered`);
-  if (definition.zones.length === 0)
-    throw new Error(`action ${definition.name}: not in any zone`);
-  registered.set(definition.name, definition);
-}
-
-/** Every registered action, in registration order. */
-export function actionDefinitions(): readonly ActionDefinition[] {
-  return [...registered.values()];
 }
 
 /** The end of a section each motion lands on, and which way it goes. */
