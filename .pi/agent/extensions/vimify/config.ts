@@ -448,8 +448,14 @@ const PROMPT_NORMAL_DEFAULTS: Bindings = {
   [TO_TRANSCRIPT]: ENTRY_KEYS.n,
 };
 
-/** INSERT types, so the entry key is the only one the reader binds there. */
-const PROMPT_INSERT_DEFAULTS: Bindings = { [TO_TRANSCRIPT]: ENTRY_KEYS.i };
+/**
+ * INSERT types, so it binds only the keys that leave it: `cancel`, which
+ * `ctrl+c` runs by default, and the transcript entry.
+ */
+const PROMPT_INSERT_DEFAULTS: Bindings = {
+  cancel: ["ctrl+c"],
+  [TO_TRANSCRIPT]: ENTRY_KEYS.i,
+};
 
 /** The defaults of every zone and mode, filtered to what each one can bind. */
 const DEFAULTS: {

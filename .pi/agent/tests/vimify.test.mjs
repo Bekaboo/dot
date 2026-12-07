@@ -949,7 +949,14 @@ describe("vimify", () => {
         prompt.n.actions.keys().toArray().sort(),
         prompt.x.actions.keys().toArray().sort(),
       );
-      assert.equal(prompt.i.actions.size, 0, "INSERT starts with no keys");
+      assert.deepEqual(
+        prompt.i.actions
+          .values()
+          .toArray()
+          .map((definition) => definition.name),
+        ["cancel"],
+        "INSERT binds only the key that leaves it",
+      );
     });
 
     test("pad mirrors Pi's outputPad, one column unless it is off", () => {
@@ -1132,7 +1139,7 @@ describe("vimify", () => {
       );
     });
 
-    test("an INSERT table binds only the entry key, not objects", () => {
+    test("an INSERT table binds the keys that leave it, not objects", () => {
       const config = readConfig({
         vimify: { keys: { prompt: { i: { "ctrl+t": "toTranscript" } } } },
       });
@@ -6579,6 +6586,48 @@ describe("vimify", () => {
       at.press("lineEnd");
       assert.deepEqual(at.cursor(), { line: 1, col: 9 });
       assert.equal(at.text(), "one two\nthree four", "moving never types");
+    });
+
+    test("the cancel key leaves INSERT for NORMAL, as escape does", () => {
+      const at = open({ keys: readConfig({}).keys.prompt });
+      at.type("alpha beta");
+      const typed = at.cursor();
+      at.pressIn([at.keys.i], "cancel");
+      assert.deepEqual(
+        at.cursor(),
+        { line: typed.line, col: typed.col - 1 },
+        "the caret steps back onto the previous character",
+      );
+      at.press("fileStart");
+      assert.equal(
+        at.text(),
+        "alpha beta",
+        "NORMAL runs the keys, so nothing types",
+      );
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+    });
+
+    test("the cancel key also leaves REPLACE for NORMAL", () => {
+      const at = open({ keys: readConfig({}).keys.prompt });
+      at.type("abc");
+      at.leave();
+      at.press("fileStart");
+      at.press("replaceMode");
+      at.type("X");
+      at.pressIn([at.keys.i], "cancel");
+      at.press("fileStart");
+      assert.equal(at.text(), "Xbc");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+    });
+
+    test("the cancel key twice interrupts from INSERT", () => {
+      const at = open({ keys: readConfig({}).keys.prompt });
+      at.type("alpha");
+      at.pressIn([at.keys.i], "cancel");
+      assert.equal(at.calls.interrupted, 0, "the first leaves INSERT");
+      at.press("interrupt");
+      assert.equal(at.calls.interrupted, 1);
+      assert.equal(at.text(), "alpha");
     });
 
     test("the interrupt key aborts in NORMAL and leaves a prompt selection instead", () => {

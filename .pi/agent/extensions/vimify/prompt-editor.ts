@@ -3,8 +3,10 @@
  * cursor it hides while the reader is open, and put/paste.
  *
  * The wrapper edits the factory Pi's editor slot builds. In INSERT it forwards
- * every key to Pi; in NORMAL and Visual it runs the reader's keymap through the
- * shared dispatcher, with the prompt's own editing table and operator.
+ * every key to Pi but the ones that leave for NORMAL (Esc and `cancel`'s own
+ * key, `ctrl+c` by default); in NORMAL and Visual it runs the reader's keymap
+ * through the shared dispatcher, with the prompt's own editing table and
+ * operator.
  */
 
 import type { Theme, ThemeToken } from "@earendil-works/pi-coding-agent";
@@ -378,12 +380,31 @@ class PromptSession {
     return this.options[side === "top" ? "borderTop" : "borderBottom"];
   }
 
+  /** Whether INSERT's keymap gives this key `cancel`, which leaves for NORMAL. */
+  private leavesInsert(token: string): boolean {
+    return (
+      promptKeymap(this.options.keys, this.state.mode).actions.get(token)
+        ?.name === "cancel"
+    );
+  }
+
   /** Insert mode is Pi's; REPLACE overtypes the text it covers. */
   private inputInsert(data: string): void {
     const tokens = normalizeKey(data, KEY_OPTIONS);
     if (tokens.includes("escape") || tokens.includes("ctrl+[")) {
       if (this.editor.isShowingAutocomplete?.()) {
         this.forwardKey(data);
+        return;
+      }
+      this.finishInsert();
+      return;
+    }
+    // INSERT's `cancel` key leaves for NORMAL as Esc does, so it never reaches
+    // Pi's own `app.clear`; while the autocomplete is open it only cancels the
+    // menu, the way Esc does there.
+    if (tokens.some((token) => this.leavesInsert(token))) {
+      if (this.editor.isShowingAutocomplete?.()) {
+        this.editor.cancelAutocomplete?.();
         return;
       }
       this.finishInsert();

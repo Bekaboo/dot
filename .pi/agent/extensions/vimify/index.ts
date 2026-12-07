@@ -18,13 +18,14 @@
  *     (`vimify.keys.prompt.n.toTranscript`); INSERT and the visual modes start
  *     with no entry key, so bind one there to enter from them
  *   - `i` returns to the prompt and keeps typing (INSERT)
- *   - `esc` closes the reader or leaves a selection; `ctrl+c` leaves a
- *     selection in the visual modes, and interrupts the running response in
- *     NORMAL; `close` has no default key, so bind `q` to it to leave the prompt
- *     in NORMAL
+ *   - `esc` or `ctrl+c` leaves INSERT for NORMAL, `esc` leaves a selection or
+ *     closes the reader; `ctrl+c` leaves a selection and interrupts the running
+ *     response in NORMAL; `close` has no default key, so bind `q` to it to
+ *     leave the prompt in NORMAL
  * - Interrupt the running response:
- *   - `ctrl+c` in NORMAL aborts it, as Pi's `app.interrupt` does; INSERT keeps
- *     Pi's own `ctrl+c`, so leave INSERT (`esc`) first to interrupt from there
+ *   - `ctrl+c` in NORMAL aborts it, as Pi's `app.interrupt` does; INSERT leaves
+ *     for NORMAL on `esc` or `ctrl+c`, so `ctrl+c` twice interrupts from
+ *     anywhere
  * - Move:
  *   - `j`/`k` by a line of the message, `gj`/`gk` (also `g<down>`/`g<up>`)
  *     by a row of the screen
