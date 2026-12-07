@@ -25,6 +25,7 @@ import {
   typedChar,
 } from "./config.ts";
 import { handleKey, type ZoneRunner } from "./dispatch.ts";
+import { reflowLines } from "./reflow.ts";
 import { keepRegister, lastRegister } from "./register.ts";
 import {
   DEFAULT_STYLE,
@@ -2017,44 +2018,9 @@ function reflowRows(
     effects?.notify("Cannot reflow a pasted block");
     return state;
   }
-  const wrapped: string[] = [];
-  let paragraph: string[] = [];
-  const flush = (): void => {
-    if (paragraph.length === 0) return;
-    wrapped.push(...wrapProse(paragraph, textwidth));
-    paragraph = [];
-  };
-  for (let row = from; row <= to; row++) {
-    const line = lines[row] ?? "";
-    if (line.trim() === "") {
-      flush();
-      wrapped.push(line);
-    } else {
-      paragraph.push(line);
-    }
-  }
-  flush();
+  const wrapped = reflowLines(lines, from, to, textwidth);
   lines.splice(from, to - from + 1, ...wrapped);
   return place(state, lines, { row: from, col: 0 });
-}
-
-/** Wrap a run of prose lines at `width`, keeping the first line's indent. */
-function wrapProse(paragraph: readonly string[], width: number): string[] {
-  const indent = /^\s*/.exec(paragraph[0] ?? "")?.[0] ?? "";
-  const words = paragraph.join(" ").trim().split(/\s+/);
-  const out: string[] = [];
-  let line = indent;
-  for (const word of words) {
-    const candidate = line === indent ? indent + word : `${line} ${word}`;
-    if (candidate.length <= width || line === indent) {
-      line = candidate;
-    } else {
-      out.push(line);
-      line = indent + word;
-    }
-  }
-  out.push(line);
-  return out;
 }
 
 /** Replace every character of a Visual selection with `char`. */
