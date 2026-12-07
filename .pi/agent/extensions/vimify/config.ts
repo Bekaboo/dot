@@ -58,6 +58,9 @@ export const DEFAULT_SHIFTWIDTH = 2;
 /** Columns `gq` and `gw` wrap prose to, vim's `textwidth`. */
 export const DEFAULT_TEXTWIDTH = 79;
 
+/** Whether INSERT wraps at `textwidth` as it types, vim's `formatoptions` `t`. */
+export const DEFAULT_AUTOWRAP = false;
+
 /**
  * The prompt bar's border lines in INSERT mode, `vimify.opts.insertBorder`: the
  * palette's `thinkingMedium` colour above and below until one is set.
@@ -642,6 +645,8 @@ export interface Config {
   readonly shiftwidth: number;
   /** Columns `gq` and `gw` wrap prose to; vim's `textwidth`. */
   readonly textwidth: number;
+  /** Whether INSERT wraps at `textwidth` as it types. */
+  readonly autowrap: boolean;
   /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
   readonly pad: number;
   /** The prompt bar's upper and lower border colours in INSERT mode. */
@@ -659,7 +664,13 @@ export const KEY_OPTIONS: KeyOptions = {
 const SETTINGS = ["opts", "keys"] as const;
 
 /** The scalars under `vimify.opts`. */
-const OPTS = ["scrolloff", "shiftwidth", "textwidth", "insertBorder"] as const;
+const OPTS = [
+  "scrolloff",
+  "shiftwidth",
+  "textwidth",
+  "autowrap",
+  "insertBorder",
+] as const;
 
 /** One character the user can see: a single grapheme that is not a control character. */
 const isPrintable = (text: string): boolean =>
@@ -995,6 +1006,7 @@ export interface Opts {
   readonly scrolloff: number;
   readonly shiftwidth: number;
   readonly textwidth: number;
+  readonly autowrap: boolean;
   readonly insertBorder: InsertBorder;
 }
 
@@ -1032,6 +1044,7 @@ export function readSettings(settings: unknown): Settings {
         scrolloff: DEFAULT_SCROLLOFF,
         shiftwidth: DEFAULT_SHIFTWIDTH,
         textwidth: DEFAULT_TEXTWIDTH,
+        autowrap: DEFAULT_AUTOWRAP,
         insertBorder: { ...DEFAULT_INSERT_BORDER },
       },
       keys: { transcript: { n: {}, x: {} }, prompt: { i: {}, n: {}, x: {} } },
@@ -1072,6 +1085,7 @@ export function readSettings(settings: unknown): Settings {
       scrolloff: scrolloffSetting(opts.scrolloff),
       shiftwidth: shiftwidthSetting(opts.shiftwidth),
       textwidth: textwidthSetting(opts.textwidth),
+      autowrap: autowrapSetting(opts.autowrap),
       insertBorder: insertBorderSetting(opts.insertBorder),
     },
     keys: {
@@ -1131,6 +1145,7 @@ export function compileConfig(settings: Settings): Config {
     scrolloff: settings.opts.scrolloff,
     shiftwidth: settings.opts.shiftwidth,
     textwidth: settings.opts.textwidth,
+    autowrap: settings.opts.autowrap,
     insertBorder: settings.opts.insertBorder,
     keys: {
       transcript: compileKeys(settings.keys.transcript),
@@ -1221,6 +1236,17 @@ function textwidthSetting(value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new Error(
       `${SETTINGS_KEY}.opts.textwidth: ${JSON.stringify(value)} is not a whole number of columns`,
+    );
+  }
+  return value;
+}
+
+/** `vimify.opts.autowrap`: whether INSERT wraps at `textwidth` as it types. */
+function autowrapSetting(value: unknown): boolean {
+  if (value === undefined) return DEFAULT_AUTOWRAP;
+  if (typeof value !== "boolean") {
+    throw new Error(
+      `${SETTINGS_KEY}.opts.autowrap: ${JSON.stringify(value)} is not a boolean`,
     );
   }
   return value;

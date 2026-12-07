@@ -122,6 +122,108 @@ export function reflowLines(
   return format(lines, start, end, verbatimRows(lines), width);
 }
 
+/** The rows an autowrap made, and the caret's place among them. */
+export interface Autowrap {
+  readonly lines: string[];
+  readonly row: number;
+  readonly col: number;
+}
+
+/**
+ * Wrap the one row `row` overflows from, for a caret at `col` that is typing
+ * there. The row breaks at its last space before `width` and its remainder
+ * keeps the row's Markdown prefix; a row in a verbatim block or a fence is
+ * left alone, as is one whose words leave no break outside a protected span.
+ *
+ * @param lines - Every row of the text, so blocks around the row are recognized.
+ * @param row - The row being typed on.
+ * @param col - The caret's column on that row.
+ * @param width - Columns a row may hold before it wraps, `vimify.opts.textwidth`.
+ * @returns The replaced rows and the caret's new place, or null for no wrap.
+ */
+export function autowrapLine(
+  lines: readonly string[],
+  row: number,
+  col: number,
+  width: number,
+): Autowrap | null {
+  const line = lines[row] ?? "";
+  if (line.trimEnd().length <= width || line.trim() === "") return null;
+  if (verbatimRows(lines).has(row) || inFence(lines, row)) return null;
+  const prefix = splitPrefix(line);
+  const first =
+    prefix.marker === ""
+      ? prefix.quote + prefix.indent
+      : prefix.quote + prefix.marker;
+  if (first.length >= line.length) return null;
+  const at = breakPoint(line, first.length, width, typingSpans(line));
+  if (at === -1) return null;
+  const hang =
+    prefix.marker === ""
+      ? first
+      : prefix.quote + " ".repeat(prefix.marker.length);
+  const head = line.slice(0, at).trimEnd();
+  const rest = line.slice(at + 1);
+  const tail = rest.trimStart();
+  const dropped = rest.length - tail.length;
+  const next = [...lines];
+  next.splice(row, 1, head, hang + tail);
+  if (col <= at) return { lines: next, row, col };
+  return {
+    lines: next,
+    row: row + 1,
+    col: Math.max(hang.length, hang.length + col - at - 1 - dropped),
+  };
+}
+
+/**
+ * Whether `row` is inside a fenced code block, or opens one. `marked` leaves a
+ * fence inside a list or quote out of its top-level code token, so the scan
+ * below is what keeps autowrap out of its rows too.
+ */
+function inFence(lines: readonly string[], row: number): boolean {
+  let fence: Fence | null = null;
+  for (let at = 0; at <= row; at++) {
+    const prefix = splitPrefix(lines[at] ?? "");
+    if (fence === null) {
+      fence = fenceOpen(prefix);
+    } else if (fenceClose(prefix, fence)) {
+      fence = null;
+    }
+  }
+  return fence !== null;
+}
+
+/**
+ * The space to break a row at: the last one before `width` with content after
+ * it, or the first one past `width` when a long word filled the row before it.
+ */
+function breakPoint(
+  line: string,
+  from: number,
+  width: number,
+  spans: readonly Span[],
+): number {
+  for (let at = Math.min(width, line.length - 1); at >= from; at--) {
+    if (isBreak(line, at, spans)) return at;
+  }
+  for (let at = width + 1; at < line.length; at++) {
+    if (isBreak(line, at, spans)) return at;
+  }
+  return -1;
+}
+
+/** Whether `at` is a space between content, outside every protected span. */
+function isBreak(line: string, at: number, spans: readonly Span[]): boolean {
+  if (!/[ \t]/.test(line[at] ?? "")) return false;
+  if (line.slice(at + 1).trim() === "") return false;
+  for (const span of spans) {
+    if (at < span.start) return true;
+    if (at < span.end) return false;
+  }
+  return true;
+}
+
 /**
  * The rows `marked` reads as a block whose lines are not prose: code, tables,
  * setext and ATX headings, rules, HTML and link definitions.
@@ -332,6 +434,23 @@ function allSpans(text: string): Span[] {
     ...linkSpans(text),
     ...pathSpans(text),
   ].sort((a, b) => a.start - b.start || b.end - a.end);
+  return mergeSpans(spans);
+}
+
+/**
+ * A text's spans while it is being typed, where a construct may still be open:
+ * a code span missing its closing run, a link missing its closing paren, and a
+ * path that has not reached its extension all protect what follows them.
+ */
+function typingSpans(text: string): Span[] {
+  const spans = [...allSpans(text), ...partialSpans(text)].sort(
+    (a, b) => a.start - b.start || b.end - a.end,
+  );
+  return mergeSpans(spans);
+}
+
+/** Keep the outer spans, dropping the ones a span already covers. */
+function mergeSpans(spans: readonly Span[]): Span[] {
   const kept: Span[] = [];
   for (const span of spans) {
     const last = kept[kept.length - 1];
@@ -339,6 +458,41 @@ function allSpans(text: string): Span[] {
     kept.push(span);
   }
   return kept;
+}
+
+/** The spans of the constructs a row is still typing at its end. */
+function partialSpans(text: string): Span[] {
+  return [openCodeSpan(text), openLinkTarget(text), openPath(text)].filter(
+    (span): span is Span => span !== null,
+  );
+}
+
+/** From an unmatched backtick run to the row's end. */
+function openCodeSpan(text: string): Span | null {
+  const paired = text.replace(/(`+)[\s\S]*?\1/g, (run) =>
+    " ".repeat(run.length),
+  );
+  const at = paired.indexOf("`");
+  return at === -1 ? null : { start: at, end: text.length };
+}
+
+/** From a link's still-open target to the row's end. */
+function openLinkTarget(text: string): Span | null {
+  const at = text.lastIndexOf("](");
+  if (at === -1 || text.indexOf(")", at + 2) !== -1) return null;
+  return { start: at + 2, end: text.length };
+}
+
+/** A strong path opening -- `./`, `~/`, a drive or a rooted slash -- without its extension yet. */
+const PATH_START = /(?:^|[ \t])(\.{1,2}[\\/]|~[\\/]|[A-Za-z]:[\\/]|[\\/])/g;
+
+/** From a strong path opening that has no extension yet to the row's end. */
+function openPath(text: string): Span | null {
+  const match = [...text.matchAll(PATH_START)].at(-1);
+  if (match === undefined) return null;
+  const start = match.index + match[0].length - match[1].length;
+  if (/\.[A-Za-z0-9]+/.test(text.slice(start))) return null;
+  return { start, end: text.length };
 }
 
 /** The inline code, links, images and inline HTML of a text, as source spans. */

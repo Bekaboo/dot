@@ -25,7 +25,7 @@ import {
   typedChar,
 } from "./config.ts";
 import { handleKey, type ZoneRunner } from "./dispatch.ts";
-import { reflowLines } from "./reflow.ts";
+import { autowrapLine, reflowLines } from "./reflow.ts";
 import { keepRegister, lastRegister } from "./register.ts";
 import {
   DEFAULT_STYLE,
@@ -95,6 +95,8 @@ export interface PromptOptions {
   readonly shiftwidth?: number;
   /** Columns `gq` and `gw` wrap prose to; `vimify.opts.textwidth`. */
   readonly textwidth?: number;
+  /** Whether INSERT wraps at `textwidth` as it types; `vimify.opts.autowrap`. */
+  readonly autowrap?: boolean;
   readonly readClipboard?: ClipboardReader;
   readonly copy?: (text: string) => Promise<void>;
   readonly notify?: (
@@ -293,6 +295,7 @@ class PromptSession {
       keys: options.keys,
       shiftwidth: options.shiftwidth ?? DEFAULT_SHIFTWIDTH,
       textwidth: options.textwidth ?? DEFAULT_TEXTWIDTH,
+      autowrap: options.autowrap ?? false,
       readClipboard: options.readClipboard ?? readClipboard,
       copy: options.copy ?? writeClipboard,
       notify: options.notify ?? (() => {}),
@@ -389,6 +392,27 @@ class PromptSession {
     }
     this.recordInsert(data);
     this.forwardKey(data);
+    this.autowrap(tokens);
+  }
+
+  /** Wrap the row INSERT just overflowed, keeping its Markdown prefix. */
+  private autowrap(tokens: readonly string[]): void {
+    if (!this.options.autowrap) return;
+    // Only a key that types a character wraps: a paste, a motion or Enter is
+    // not the place to break a row.
+    const token = tokens[0];
+    if (tokens.length !== 1 || token === undefined || typedChar(token) === null)
+      return;
+    const cursor = this.editor.getCursor();
+    const wrapped = autowrapLine(
+      this.editor.getText().split("\n"),
+      cursor.line,
+      cursor.col,
+      this.options.textwidth,
+    );
+    if (wrapped === null) return;
+    this.replaceLines(wrapped.lines);
+    this.writeCursor({ row: wrapped.row, col: wrapped.col });
   }
 
   /** Keep a key the change being typed inserts, for `.`. */
