@@ -354,6 +354,10 @@ export function runAction(
       if (state.mode !== "normal") return leaveVisual(state);
       effects.close(false, state.cursor);
       return state;
+    case "interrupt":
+      // Pi's `app.interrupt`: abort the running response, tools included.
+      effects.interrupt();
+      return state;
     case "select":
     case "selectLine":
     case "selectBlock":

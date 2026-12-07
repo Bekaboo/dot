@@ -117,6 +117,8 @@ interface ReaderDeps {
   requestRender(): void;
   /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
   close(insert: boolean, cursor: Pos): void;
+  /** Abort the running response and its tools, as Pi's `app.interrupt`. */
+  interrupt(): void;
   /** Leave the reader and put `text` in the prompt, as `p` or `P` would. */
   paste(text: string, after: boolean, count: number, cursor: Pos): void;
   /**
@@ -196,6 +198,7 @@ export class ReaderView implements Component {
    */
   private readonly effects: ActionEffects = {
     close: (insert, cursor) => this.deps.close(insert, cursor),
+    interrupt: () => this.deps.interrupt(),
     leave: (request) => this.deps.leave(request),
     notify: (text) => this.deps.notify(text, "warning"),
     copy: (text) => {

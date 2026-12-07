@@ -96,6 +96,8 @@ export type Leave =
 export interface ActionEffects {
   /** Take the overlay down; `insert` returns to the prompt in INSERT mode. */
   close(insert: boolean, cursor: Pos): void;
+  /** Abort the running response and its tools, as Pi's `app.interrupt`. */
+  interrupt(): void;
   /** Quit or restart Pi; false when a running response blocks it. */
   leave(request: Leave): boolean;
   notify(text: string): void;

@@ -104,6 +104,8 @@ export interface PromptOptions {
     level?: "info" | "warning" | "error",
   ) => void;
   readonly open?: (target: OpenTarget, tui: unknown) => Promise<void>;
+  /** Abort the running response and its tools, as Pi's `app.interrupt`. */
+  readonly interrupt?: () => void;
   /**
    * `ZZ`, `ZQ` and `ZR`: ask Pi to quit or restart; false while it cannot
    * leave yet and the request is not forced.
@@ -300,6 +302,7 @@ class PromptSession {
       copy: options.copy ?? writeClipboard,
       notify: options.notify ?? (() => {}),
       open: options.open ?? (async () => {}),
+      interrupt: options.interrupt ?? (() => {}),
       leave: options.leave ?? (() => false),
       style: options.style ?? DEFAULT_STYLE,
       borderTop: options.borderTop ?? null,
@@ -1233,6 +1236,7 @@ class PromptSession {
 
   private readonly effects: ActionEffects = {
     close: () => {},
+    interrupt: () => this.options.interrupt(),
     leave: (request) => this.options.leave(request),
     notify: (text) => this.options.notify(text, "warning"),
     copy: (text) => {

@@ -118,6 +118,7 @@ const recordingEffects = () => {
   return {
     calls,
     close: (insert) => void calls.push({ type: "close", insert }),
+    interrupt: () => void calls.push({ type: "interrupt" }),
     leave: (request) => {
       calls.push(request);
       return true;
@@ -1148,10 +1149,15 @@ describe("vimify", () => {
       );
     });
 
-    test("the prompt's entry and cancel keys follow its modes", () => {
+    test("the prompt's entry, cancel and interrupt keys follow its modes", () => {
       const config = readConfig({});
       const normal = config.keys.prompt.n;
-      assert.deepEqual(resolveKeys(normal, [], "escape"), {
+      const visual = config.keys.prompt.x;
+      // Esc is the reader's `cancel` key; the prompt and a selection give it
+      // another meaning, so the test follows the action names, not the keys.
+      const cancelKey = tokensOf("cancel")[0];
+      const interrupt = tokensOf("interrupt")[0];
+      assert.deepEqual(resolveKeys(normal, [], cancelKey), {
         action: "toTranscript",
         pending: [],
       });
@@ -1160,16 +1166,32 @@ describe("vimify", () => {
         { pending: [] },
         "INSERT and the selections start with no entry key",
       );
-      assert.deepEqual(resolveKeys(normal, [], "ctrl+c"), {
+      assert.deepEqual(resolveKeys(normal, [], interrupt), {
+        action: "interrupt",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(visual, [], cancelKey), {
         action: "cancel",
         pending: [],
       });
-      const visual = config.keys.prompt.x;
-      assert.deepEqual(resolveKeys(visual, [], "escape"), {
+      assert.deepEqual(resolveKeys(visual, [], interrupt), {
         action: "cancel",
         pending: [],
       });
       assert.deepEqual(resolveKeys(visual, [], "ctrl+q"), { pending: [] });
+    });
+
+    test("the interrupt key aborts in NORMAL and cancels a selection", () => {
+      const config = readConfig({});
+      const interrupt = tokensOf("interrupt")[0];
+      assert.deepEqual(resolveKeys(config.keys.transcript.n, [], interrupt), {
+        action: "interrupt",
+        pending: [],
+      });
+      assert.deepEqual(resolveKeys(config.keys.transcript.x, [], interrupt), {
+        action: "cancel",
+        pending: [],
+      });
     });
 
     test("bad key tables fail loudly, naming the property", () => {
@@ -1789,6 +1811,14 @@ describe("vimify", () => {
       assert.deepEqual(act(selected, "close").effect, closed);
     });
 
+    test("interrupt aborts the running response and leaves the reader where it is", () => {
+      const state = open();
+      const interrupted = act(state, "interrupt");
+      assert.deepEqual(interrupted.effect, { type: "interrupt" });
+      assert.equal(interrupted.state.cursor.row, state.cursor.row);
+      assert.equal(interrupted.state.mode, "normal");
+    });
+
     test("quit leaves Pi, forcing it or reloading an empty session as the counts say", () => {
       assert.deepEqual(act(open(), "quit").effect, [
         { type: "quit", force: false },
@@ -1837,6 +1867,20 @@ describe("vimify", () => {
       assert.deepEqual(escaped.effect, undefined);
       assert.deepEqual(escaped.state.pending, []);
       assert.equal(escaped.state.mode, "normal");
+    });
+
+    test("the interrupt key aborts in NORMAL and leaves a selection instead", () => {
+      const keys = readConfig({}).keys.transcript;
+      const interrupt = tokensOf("interrupt")[0];
+      const interrupted = hit(open(), interrupt, keys);
+      assert.deepEqual(interrupted.effect, { type: "interrupt" });
+      assert.equal(interrupted.state.mode, "normal");
+
+      const selected = hit(open(), tokensOf("select")[0], keys).state;
+      const left = hit(selected, interrupt, keys);
+      assert.deepEqual(left.effect, undefined);
+      assert.equal(left.state.mode, "normal");
+      assert.equal(left.state.anchor, null);
     });
 
     test("horizontal motions step by grapheme, not by code unit", () => {
@@ -5377,6 +5421,7 @@ describe("vimify", () => {
         style: MARK_STYLE,
         requestRender: () => {},
         close: () => closed.push(true),
+        interrupt: () => {},
         paste: () => {},
         readClipboard: async () => null,
         leave: () => true,
@@ -5562,6 +5607,18 @@ describe("vimify", () => {
         { type: "restart", fresh: true, force: true },
         "close",
       ]);
+    });
+
+    test("interrupt aborts the response without closing the reader", () => {
+      let interrupts = 0;
+      const { view, closed } = mount(["one"], {
+        interrupt: () => {
+          interrupts += 1;
+        },
+      });
+      view.perform("interrupt");
+      assert.equal(interrupts, 1);
+      assert.deepEqual(closed, []);
     });
 
     test("a quit or restart a running response blocks keeps the reader open", () => {
@@ -6361,6 +6418,7 @@ describe("vimify", () => {
         copied: [],
         notified: [],
         left: [],
+        interrupted: 0,
         clipboard: options.clipboard,
         overlays: [],
       };
@@ -6394,6 +6452,9 @@ describe("vimify", () => {
             }),
           notify: (text, level) => {
             calls.notified.push([text, level]);
+          },
+          interrupt: () => {
+            calls.interrupted += 1;
           },
           leave: (request) => {
             calls.left.push(request);
@@ -6518,6 +6579,26 @@ describe("vimify", () => {
       at.press("lineEnd");
       assert.deepEqual(at.cursor(), { line: 1, col: 9 });
       assert.equal(at.text(), "one two\nthree four", "moving never types");
+    });
+
+    test("the interrupt key aborts in NORMAL and leaves a prompt selection instead", () => {
+      const keys = readConfig({}).keys.prompt;
+      const at = open({ keys });
+      at.type("alpha");
+      at.leave();
+      at.press("interrupt");
+      assert.equal(at.calls.interrupted, 1);
+      assert.equal(at.text(), "alpha", "interrupting never edits");
+
+      at.press("select");
+      at.press("interrupt");
+      assert.equal(
+        at.calls.interrupted,
+        1,
+        "the selection leaves before interrupting",
+      );
+      at.press("interrupt");
+      assert.equal(at.calls.interrupted, 2, "the next one interrupts again");
     });
 
     test("text objects take the prompt's own keys too", () => {

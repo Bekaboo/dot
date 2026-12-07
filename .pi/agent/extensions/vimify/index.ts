@@ -18,8 +18,13 @@
  *     (`vimify.keys.prompt.n.toTranscript`); INSERT and the visual modes start
  *     with no entry key, so bind one there to enter from them
  *   - `i` returns to the prompt and keeps typing (INSERT)
- *   - `esc` or `ctrl+c` closes the reader or leaves a selection; `close` has no
- *     default key, so bind `q` to it to leave the prompt in NORMAL
+ *   - `esc` closes the reader or leaves a selection; `ctrl+c` leaves a
+ *     selection in the visual modes, and interrupts the running response in
+ *     NORMAL; `close` has no default key, so bind `q` to it to leave the prompt
+ *     in NORMAL
+ * - Interrupt the running response:
+ *   - `ctrl+c` in NORMAL aborts it, as Pi's `app.interrupt` does; INSERT keeps
+ *     Pi's own `ctrl+c`, so leave INSERT (`esc`) first to interrupt from there
  * - Move:
  *   - `j`/`k` by a line of the message, `gj`/`gk` (also `g<down>`/`g<up>`)
  *     by a row of the screen
@@ -217,6 +222,7 @@ class Vimify {
         readClipboard,
         copy: writeClipboard,
         notify: (text, level) => ctx.ui.notify(text, level),
+        interrupt: () => ctx.abort(),
         leave: (request) => this.leaveFromPrompt(ctx, request),
         style: themed(theme),
         borderTop,
@@ -478,6 +484,7 @@ class Vimify {
       foldAll: (blocks, cursor, mode) =>
         foldAllBlocks(blocks, cursor, mode, this.config.thinkingHidden),
       notify: (text, level) => ctx.ui.notify(text, level),
+      interrupt: () => ctx.abort(),
       style: themed(theme),
       requestRender: () => tui.requestRender(),
       keep: (record) => this.keep(record),

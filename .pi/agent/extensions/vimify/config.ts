@@ -185,7 +185,8 @@ export const READER_KEYS = {
   quit: ["ZZ"],
   quitForce: ["ZQ"],
   restart: ["ZR"],
-  cancel: ["escape", "ctrl+c"],
+  cancel: ["escape"],
+  interrupt: ["ctrl+c"],
 } as const satisfies Record<string, readonly string[]>;
 
 /**
@@ -410,8 +411,18 @@ type Bindings = Readonly<Record<string, readonly string[]>>;
 const TRANSCRIPT_DEFAULTS: Bindings = { ...READER_KEYS, ...OBJECT_KEYS };
 
 /**
- * The prompt's keys in a selection: the reader's shared actions, the prompt's
- * own edits, and every text object. `toTranscript` leaves for the transcript.
+ * A selection's keys: `ctrl+c` leaves the selection, as it always has, so it
+ * does not interrupt there.
+ */
+const TRANSCRIPT_SELECT_DEFAULTS: Bindings = {
+  ...TRANSCRIPT_DEFAULTS,
+  cancel: ["escape", "ctrl+c"],
+  interrupt: [],
+};
+
+/**
+ * The prompt's base keys: the reader's shared actions, the prompt's own edits,
+ * and every text object. `toTranscript` leaves for the transcript.
  */
 const PROMPT_DEFAULTS: Bindings = {
   ...READER_KEYS,
@@ -420,13 +431,20 @@ const PROMPT_DEFAULTS: Bindings = {
   [TO_TRANSCRIPT]: ENTRY_KEYS.x,
 };
 
+/** A prompt selection also leaves on `ctrl+c`, instead of interrupting. */
+const PROMPT_SELECT_DEFAULTS: Bindings = {
+  ...PROMPT_DEFAULTS,
+  cancel: ["escape", "ctrl+c"],
+  interrupt: [],
+};
+
 /**
- * NORMAL's keys: Esc enters the transcript, so it no longer cancels there;
- * `ctrl+c` stays the one key that drops what NORMAL holds.
+ * NORMAL's keys: Esc enters the transcript, leaving `ctrl+c` to interrupt the
+ * running response.
  */
 const PROMPT_NORMAL_DEFAULTS: Bindings = {
   ...PROMPT_DEFAULTS,
-  cancel: ["ctrl+c"],
+  cancel: [],
   [TO_TRANSCRIPT]: ENTRY_KEYS.n,
 };
 
@@ -437,11 +455,11 @@ const PROMPT_INSERT_DEFAULTS: Bindings = { [TO_TRANSCRIPT]: ENTRY_KEYS.i };
 const DEFAULTS: {
   readonly [Z in KeyZone]: Readonly<Record<ModeOf<Z>, Bindings>>;
 } = {
-  transcript: { n: TRANSCRIPT_DEFAULTS, x: TRANSCRIPT_DEFAULTS },
+  transcript: { n: TRANSCRIPT_DEFAULTS, x: TRANSCRIPT_SELECT_DEFAULTS },
   prompt: {
     i: PROMPT_INSERT_DEFAULTS,
     n: PROMPT_NORMAL_DEFAULTS,
-    x: PROMPT_DEFAULTS,
+    x: PROMPT_SELECT_DEFAULTS,
   },
 };
 
