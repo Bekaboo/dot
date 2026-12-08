@@ -26,10 +26,25 @@
 - No redundant checks: if a library or upstream code already guarantees a
   property (existence, types, size, content, etc.), you must not re-assert it.
   Extra guards cost readability, not safety.
-- Doc-comment non-trivial functions, methods, types, and interfaces: purpose
-  and contract, `@param`/`@returns` when the signature is not self-explanatory.
 - Name constants that carry domain meaning; no magic numbers, but no trivial
   ones either (`MS_PER_SEC = 1000`) when the literal is self-evident.
+
+## Docs and Comments
+
+- Steady state, not a changelog: write docs and comments as if the system was
+  always built this way. Never narrate the prompt, commit, or change ("now
+  supports", "added so that", "instead of").
+- Never single out what follows from the general design: do not call out one
+  item as configurable or supported when the general mechanism already covers
+  it. Note only true exceptions, invariants, or non-obvious constraints.
+- Respect file scope and prominence: record each fact once in its canonical
+  place (usually an existing table), not mirrored across unrelated docs or
+  promoted into highlight sections for minor addons. Leaving docs untouched is
+  expected when nothing in a file's scope changed.
+- Doc-comment non-trivial functions, methods, types, and interfaces: purpose
+  and contract, `@param`/`@returns` when the signature is not self-explanatory.
+  Inline comments explain why (invariants, subtle tradeoffs), never what the
+  code does or which requirement asked for it.
 
 ## Tests
 
