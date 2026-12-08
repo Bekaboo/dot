@@ -7,7 +7,7 @@
  */
 
 import type { Keymap, PromptControl, PromptEdit } from "./config.ts";
-import { DEFAULT_SMARTCASE, typedChar } from "./config.ts";
+import { DEFAULT_OPTS, typedChar } from "./config.ts";
 import { jumped, jumpedFrom } from "./jumplist.ts";
 import { leaveVisual, selectedText, selectionBounds } from "./selection.ts";
 import type { ActionEffects, Mode, State } from "./state.ts";
@@ -43,7 +43,7 @@ export type SearchMatcher =
  */
 export function compileSearch(
   query: string,
-  smartcase = DEFAULT_SMARTCASE,
+  smartcase = DEFAULT_OPTS.smartcase,
 ): SearchMatcher {
   if (smartcase && isCaseSensitive(query)) return { literal: query };
   return { pattern: new RegExp(escapeRegExp(query), "giu") };
@@ -105,7 +105,7 @@ export function findInLine(
   line: string,
   query: string,
   wholeWord = false,
-  smartcase = DEFAULT_SMARTCASE,
+  smartcase = DEFAULT_OPTS.smartcase,
 ): Range[] {
   if (query === "") return [];
   return findMatches(line, compileSearch(query, smartcase), wholeWord);
@@ -140,7 +140,7 @@ export function searchCount(
   cursor: Pos,
   query: string,
   wholeWord = false,
-  smartcase = DEFAULT_SMARTCASE,
+  smartcase = DEFAULT_OPTS.smartcase,
   breaks: Breaks = [],
   scope: Bounds | null = null,
 ): { readonly index: number; readonly count: number } {
@@ -276,7 +276,7 @@ function searchFrom(
   query: string,
   forward: boolean,
   wholeWord = false,
-  smartcase = DEFAULT_SMARTCASE,
+  smartcase = DEFAULT_OPTS.smartcase,
   scope: Bounds | null = null,
 ): Pos | null {
   if (query === "" || lines.length === 0) return null;

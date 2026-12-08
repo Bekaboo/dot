@@ -17,9 +17,7 @@ import { ESC, ESCAPE, GRAPHEMES } from "./cells.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Action, Keymap, ModeOf } from "./config.ts";
 import {
-  DEFAULT_SHIFTWIDTH,
-  DEFAULT_SMARTCASE,
-  DEFAULT_TEXTWIDTH,
+  DEFAULT_OPTS,
   KEY_OPTIONS,
   literalColor,
   normalizeKey,
@@ -310,10 +308,10 @@ class PromptSession {
     this.forwardKey = forwardKey;
     this.options = {
       keys: options.keys,
-      shiftwidth: options.shiftwidth ?? DEFAULT_SHIFTWIDTH,
-      textwidth: options.textwidth ?? DEFAULT_TEXTWIDTH,
-      autowrap: options.autowrap ?? false,
-      smartcase: options.smartcase ?? DEFAULT_SMARTCASE,
+      shiftwidth: options.shiftwidth ?? DEFAULT_OPTS.shiftwidth,
+      textwidth: options.textwidth ?? DEFAULT_OPTS.textwidth,
+      autowrap: options.autowrap ?? DEFAULT_OPTS.autowrap,
+      smartcase: options.smartcase ?? DEFAULT_OPTS.smartcase,
       readClipboard: options.readClipboard ?? readClipboard,
       copy: options.copy ?? writeClipboard,
       notify: options.notify ?? (() => {}),

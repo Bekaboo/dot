@@ -49,34 +49,6 @@ export type ModeOf<Z extends KeyZone> = (typeof ZONES)[Z][number];
 /** Every mode a settings table can name. */
 export type KeyMode = ModeOf<KeyZone>;
 
-/** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
-export const DEFAULT_SCROLLOFF = 0;
-
-/** Columns `>` and `<` shift a row by, vim's `shiftwidth`. */
-export const DEFAULT_SHIFTWIDTH = 2;
-
-/** Columns `gq` and `gw` wrap prose to, vim's `textwidth`. */
-export const DEFAULT_TEXTWIDTH = 79;
-
-/** Whether INSERT wraps at `textwidth` as it types, vim's `formatoptions` `t`. */
-export const DEFAULT_AUTOWRAP = false;
-
-/**
- * Whether an uppercase character in the query makes a search case-sensitive,
- * vim's `smartcase` over its `ignorecase`. Without it a search is always
- * case-insensitive.
- */
-export const DEFAULT_SMARTCASE: boolean = true;
-
-/**
- * The prompt bar's border lines in INSERT mode, `vimify.opts.insertBorder`: the
- * palette's `thinkingMedium` colour above and below until one is set.
- */
-export const DEFAULT_INSERT_BORDER = {
-  top: "thinkingMedium",
-  bottom: "thinkingMedium",
-} as const;
-
 /** Colours the prompt bar's upper and lower border lines in INSERT mode. */
 export interface InsertBorder {
   /**
@@ -698,16 +670,6 @@ export const KEY_OPTIONS: KeyOptions = {
 /** The settings `settings.json` may put under `vimify`; errors list them. */
 const SETTINGS = ["opts", "keys"] as const;
 
-/** The scalars under `vimify.opts`. */
-const OPTS = [
-  "scrolloff",
-  "shiftwidth",
-  "textwidth",
-  "autowrap",
-  "smartcase",
-  "insertBorder",
-] as const;
-
 /** One character the user can see: a single grapheme that is not a control character. */
 const isPrintable = (text: string): boolean =>
   [...text].length === 1 && !/\p{C}/u.test(text);
@@ -1039,17 +1001,44 @@ export function normalizeKey(data: string, options: KeyOptions = {}): string[] {
 
 /** The scalar settings under `vimify.opts`. */
 export interface Opts {
+  /** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
   readonly scrolloff: number;
+  /** Columns `>` and `<` shift a row by, vim's `shiftwidth`. */
   readonly shiftwidth: number;
+  /** Columns `gq` and `gw` wrap prose to, vim's `textwidth`. */
   readonly textwidth: number;
+  /** Whether INSERT wraps at `textwidth` as it types, vim's `formatoptions` `t`. */
   readonly autowrap: boolean;
+  /**
+   * Whether an uppercase character in the query makes a search case-sensitive,
+   * vim's `smartcase` over its `ignorecase`. Without it a search is always
+   * case-insensitive.
+   */
   readonly smartcase: boolean;
+  /**
+   * The prompt bar's border lines in INSERT mode; they start as the palette's
+   * `thinkingMedium` colour above and below.
+   */
   readonly insertBorder: InsertBorder;
 }
 
 /**
- * The settings as written, before any name meets the catalogue: the scalars
- * under `vimify.opts` and the key tables under `vimify.keys`.
+ * Every option at its default: the shape `vimify.opts` must take, and what a
+ * settings file that names none of them gets.
+ */
+export const DEFAULT_OPTS: Opts = {
+  scrolloff: 0,
+  shiftwidth: 2,
+  textwidth: 79,
+  autowrap: false,
+  smartcase: true,
+  insertBorder: { top: "thinkingMedium", bottom: "thinkingMedium" },
+};
+
+/**
+ * The settings with the options filled out from their defaults, before any key
+ * name meets the catalogue: `vimify.opts` and the key tables under
+ * `vimify.keys`.
  */
 export interface Settings {
   readonly thinkingHidden: boolean;
@@ -1059,8 +1048,9 @@ export interface Settings {
 }
 
 /**
- * Read and validate the settings' shape: the scalars, and the zones and modes
- * whose tables the compile reads later.
+ * Read and validate the settings' shape: the scalars, with the options merged
+ * over their defaults, and the zones and modes whose tables the compile reads
+ * later.
  *
  * @param settings - Parsed `settings.json`.
  * @throws Error naming the offending property when a value is not a scalar, a
@@ -1072,37 +1062,15 @@ export function readSettings(settings: unknown): Settings {
   // Pi pads the transcript by its `outputPad` setting, 0 or 1; its own
   // `getOutputPad` treats anything but 0 as 1.
   const pad = isRecord(settings) && settings.outputPad === 0 ? 0 : 1;
-  const raw = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
-  if (raw === undefined) {
-    return {
-      thinkingHidden,
-      pad,
-      opts: {
-        scrolloff: DEFAULT_SCROLLOFF,
-        shiftwidth: DEFAULT_SHIFTWIDTH,
-        textwidth: DEFAULT_TEXTWIDTH,
-        autowrap: DEFAULT_AUTOWRAP,
-        smartcase: DEFAULT_SMARTCASE,
-        insertBorder: { ...DEFAULT_INSERT_BORDER },
-      },
-      keys: { transcript: { n: {}, x: {} }, prompt: { i: {}, n: {}, x: {} } },
-    };
-  }
+  // An absent table leaves every option and key at its default, so it reads
+  // as the empty one.
+  const named = isRecord(settings) ? settings[SETTINGS_KEY] : undefined;
+  const raw = named === undefined ? {} : named;
   if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY} must be an object`);
   for (const name of Object.keys(raw)) {
     if (!(SETTINGS as readonly string[]).includes(name)) {
       throw new Error(
         `${SETTINGS_KEY}.${name}: not a setting (${SETTINGS.join(", ")})`,
-      );
-    }
-  }
-  const opts = raw.opts ?? {};
-  if (!isRecord(opts))
-    throw new Error(`${SETTINGS_KEY}.opts must be an object`);
-  for (const name of Object.keys(opts)) {
-    if (!(OPTS as readonly string[]).includes(name)) {
-      throw new Error(
-        `${SETTINGS_KEY}.opts.${name}: not an option (${OPTS.join(", ")})`,
       );
     }
   }
@@ -1119,14 +1087,7 @@ export function readSettings(settings: unknown): Settings {
   return {
     thinkingHidden,
     pad,
-    opts: {
-      scrolloff: scrolloffSetting(opts.scrolloff),
-      shiftwidth: shiftwidthSetting(opts.shiftwidth),
-      textwidth: textwidthSetting(opts.textwidth),
-      autowrap: autowrapSetting(opts.autowrap),
-      smartcase: smartcaseSetting(opts.smartcase),
-      insertBorder: insertBorderSetting(opts.insertBorder),
-    },
+    opts: optsSetting(raw.opts),
     keys: {
       transcript: modeTables("transcript", keys.transcript),
       prompt: modeTables("prompt", keys.prompt),
@@ -1248,56 +1209,69 @@ function parseSettingsFile(
   }
 }
 
-/** `vimify.opts.scrolloff`: rows kept above and below the cursor. */
-function scrolloffSetting(value: unknown): number {
-  if (value === undefined) return DEFAULT_SCROLLOFF;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+/**
+ * `vimify.opts` merged over its defaults, every option checked against the
+ * shape its default has.
+ *
+ * @param value - What `vimify.opts` holds; undefined leaves every option at
+ *   its default.
+ * @throws Error naming the offending property when a value is not the shape
+ *   its default has, or is not an option.
+ */
+function optsSetting(value: unknown): Opts {
+  const raw = value ?? {};
+  if (!isRecord(raw)) throw new Error(`${SETTINGS_KEY}.opts must be an object`);
+  for (const name of Object.keys(raw)) {
+    if (!Object.hasOwn(DEFAULT_OPTS, name)) {
+      throw new Error(
+        `${SETTINGS_KEY}.opts.${name}: not an option (${Object.keys(DEFAULT_OPTS).join(", ")})`,
+      );
+    }
+  }
+  const opts: Record<string, unknown> = { ...DEFAULT_OPTS, ...raw };
+  return {
+    scrolloff: countSetting("scrolloff", opts.scrolloff, 0, "rows"),
+    shiftwidth: countSetting("shiftwidth", opts.shiftwidth, 1, "columns"),
+    textwidth: countSetting("textwidth", opts.textwidth, 1, "columns"),
+    autowrap: booleanSetting("autowrap", opts.autowrap),
+    smartcase: booleanSetting("smartcase", opts.smartcase),
+    // Half a border is still a border: its two lines merge with their defaults
+    // one by one, unlike the scalars a spread replaces whole.
+    insertBorder: insertBorderSetting(raw.insertBorder),
+  };
+}
+
+/**
+ * The option `name` as a whole number of `unit`s, no less than `min`.
+ *
+ * @throws Error naming the option when the value is not such a number.
+ */
+function countSetting(
+  name: "scrolloff" | "shiftwidth" | "textwidth",
+  value: unknown,
+  min: number,
+  unit: "rows" | "columns",
+): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min) {
     throw new Error(
-      `${SETTINGS_KEY}.opts.scrolloff: ${JSON.stringify(value)} is not a whole number of rows`,
+      `${SETTINGS_KEY}.opts.${name}: ${JSON.stringify(value)} is not a whole number of ${unit}`,
     );
   }
   return value;
 }
 
-/** `vimify.opts.shiftwidth`: columns `>` and `<` shift a row by, at least one. */
-function shiftwidthSetting(value: unknown): number {
-  if (value === undefined) return DEFAULT_SHIFTWIDTH;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
-    throw new Error(
-      `${SETTINGS_KEY}.opts.shiftwidth: ${JSON.stringify(value)} is not a whole number of columns`,
-    );
-  }
-  return value;
-}
-
-/** `vimify.opts.textwidth`: columns `gq` and `gw` wrap prose to, at least one. */
-function textwidthSetting(value: unknown): number {
-  if (value === undefined) return DEFAULT_TEXTWIDTH;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
-    throw new Error(
-      `${SETTINGS_KEY}.opts.textwidth: ${JSON.stringify(value)} is not a whole number of columns`,
-    );
-  }
-  return value;
-}
-
-/** `vimify.opts.autowrap`: whether INSERT wraps at `textwidth` as it types. */
-function autowrapSetting(value: unknown): boolean {
-  if (value === undefined) return DEFAULT_AUTOWRAP;
+/**
+ * The option `name` as true or false.
+ *
+ * @throws Error naming the option when the value is anything else.
+ */
+function booleanSetting(
+  name: "autowrap" | "smartcase",
+  value: unknown,
+): boolean {
   if (typeof value !== "boolean") {
     throw new Error(
-      `${SETTINGS_KEY}.opts.autowrap: ${JSON.stringify(value)} is not a boolean`,
-    );
-  }
-  return value;
-}
-
-/** `vimify.opts.smartcase`: whether an uppercase query is case-sensitive. */
-function smartcaseSetting(value: unknown): boolean {
-  if (value === undefined) return DEFAULT_SMARTCASE;
-  if (typeof value !== "boolean") {
-    throw new Error(
-      `${SETTINGS_KEY}.opts.smartcase: ${JSON.stringify(value)} is not a boolean`,
+      `${SETTINGS_KEY}.opts.${name}: ${JSON.stringify(value)} is not a boolean`,
     );
   }
   return value;
@@ -1305,7 +1279,7 @@ function smartcaseSetting(value: unknown): boolean {
 
 /** `vimify.opts.insertBorder`: the prompt bar's two border colours in INSERT. */
 function insertBorderSetting(value: unknown): InsertBorder {
-  if (value === undefined) return { ...DEFAULT_INSERT_BORDER };
+  if (value === undefined) return { ...DEFAULT_OPTS.insertBorder };
   if (!isRecord(value)) {
     throw new Error(`${SETTINGS_KEY}.opts.insertBorder must be an object`);
   }
@@ -1324,7 +1298,7 @@ function insertBorderSetting(value: unknown): InsertBorder {
 
 /** One border colour: a theme token, or a value `parseColor` reads. */
 function borderColorSetting(name: "top" | "bottom", value: unknown): string {
-  if (value === undefined) return DEFAULT_INSERT_BORDER[name];
+  if (value === undefined) return DEFAULT_OPTS.insertBorder[name];
   if (
     typeof value !== "string" ||
     (literalColor(value) === undefined && !isThemeToken(value))

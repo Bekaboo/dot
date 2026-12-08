@@ -7,7 +7,7 @@
  */
 
 import { cells, GRAPHEMES, PRINTABLE_ASCII } from "./cells.ts";
-import { type Action, DEFAULT_SCROLLOFF, DEFAULT_SMARTCASE } from "./config.ts";
+import { type Action, DEFAULT_OPTS } from "./config.ts";
 import type { SearchPrompt } from "./search.ts";
 import type { Bounds, CharMotion, Pos } from "./text.ts";
 import { clamp } from "./text.ts";
@@ -309,9 +309,12 @@ export function createState(
     wantCol: null,
     top: 0,
     height: Math.max(1, options.height ?? 20),
-    scrolloff: Math.max(0, Math.floor(options.scrolloff ?? DEFAULT_SCROLLOFF)),
+    scrolloff: Math.max(
+      0,
+      Math.floor(options.scrolloff ?? DEFAULT_OPTS.scrolloff),
+    ),
     pad: Math.max(0, Math.floor(options.pad ?? 0)),
-    smartcase: options.smartcase ?? DEFAULT_SMARTCASE,
+    smartcase: options.smartcase ?? DEFAULT_OPTS.smartcase,
     count: null,
     mode: "normal",
     anchor: null,
