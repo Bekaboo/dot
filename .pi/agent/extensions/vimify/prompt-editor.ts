@@ -27,9 +27,10 @@ import {
   literalColor,
   normalizeKey,
   promptKeymap,
+  resolveKeys,
   typedChar,
 } from "./config.ts";
-import { handleKey, type ZoneRunner } from "./dispatch.ts";
+import { handleKey, opensOperator, type ZoneRunner } from "./dispatch.ts";
 import { autowrapLine, reflowLines } from "./reflow.ts";
 import { keepRegister, lastRegister } from "./register.ts";
 import {
@@ -72,6 +73,7 @@ import {
   createState,
   firstNonBlank,
   isIdle,
+  isVisualMode,
   lastRow,
   move,
   setHeight,
@@ -91,6 +93,9 @@ const dataFor = (
   data: string,
   token: string,
 ): string => (tokens.length === 1 ? data : token);
+
+/** The actions INSERT runs itself: they leave the mode, which the keymap cannot. */
+const INSERT_ACTIONS: ReadonlySet<string> = new Set(["cancel", "toTranscript"]);
 
 /** The system clipboard, or the register when there is none to read. */
 type ClipboardReader = () => Promise<string | null | undefined>;
@@ -277,12 +282,19 @@ class SearchBoxView {
   invalidate(): void {}
 }
 
+/** One INSERT key held while a longer sequence may still complete. */
+interface HeldKey {
+  readonly token: string;
+  readonly data: string;
+}
+
 /**
  * The prompt's vim session: one wrapped editor, its mode, and its history.
  */
 class PromptSession {
   private readonly editor: EditorLike;
   private readonly forwardKey: (data: string) => void;
+  private readonly openReader: () => void;
   private readonly options: Required<PromptOptions>;
   private readonly style: PaintStyle;
   private readonly runner: ReturnType<typeof promptRunner>;
@@ -291,6 +303,8 @@ class PromptSession {
   private redoStack: Snapshot[] = [];
   private redoing = false;
   private replaceOriginal: readonly string[] = [];
+  /** INSERT's keys held while a longer sequence may still complete. */
+  private insertKeys: HeldKey[] = [];
   /** Raw keys typed since the last complete command, for `.`. */
   private pendingRecord: string[] = [];
   /** The keys of the change being typed, from its command through its text. */
@@ -324,9 +338,11 @@ class PromptSession {
     editor: EditorLike,
     options: PromptOptions,
     forwardKey: (data: string) => void,
+    openReader: () => void,
   ) {
     this.editor = editor;
     this.forwardKey = forwardKey;
+    this.openReader = openReader;
     this.options = {
       keys: options.keys,
       shiftwidth: options.shiftwidth ?? DEFAULT_OPTS.shiftwidth,
@@ -351,7 +367,7 @@ class PromptSession {
       textwidth: this.options.textwidth,
       undo: () => this.undo(),
       redo: () => this.redo(),
-      repeat: (_state, count) => this.replay(count),
+      repeat: (_state, count) => this.repeatChange(count),
       insertBlock: (state, left) => this.beginBlockInsert(state, left),
       changeBlock: (state) => this.beginBlockChange(state),
       lastInsert: () => this.lastInsertPos,
@@ -369,18 +385,27 @@ class PromptSession {
 
   /** Whether this key leaves the prompt for the transcript. */
   entersReader(data: string): boolean {
+    const mode = this.state.mode;
+    // INSERT resolves its own keys, sequences included: what a key does is not
+    // known until the keys that complete it are typed.
+    if (mode === "insert" || mode === "replace") return false;
     const tokens = normalizeKey(data, KEY_OPTIONS);
     if (tokens.length !== 1) return false;
-    const keymap = promptKeymap(this.options.keys, this.state.mode);
+    const keymap = promptKeymap(this.options.keys, mode);
     if (keymap.actions.get(tokens[0])?.name !== "toTranscript") return false;
-    if (this.editor.jumpMode !== undefined && this.editor.jumpMode !== null) {
-      return false;
-    }
-    if (this.editor.isShowingAutocomplete?.()) return false;
+    if (!this.canEnter()) return false;
     // NORMAL and the search box enter only when nothing is held, so Esc keeps
-    // its cancel role; INSERT and the selections enter at any time.
-    const mode = this.state.mode;
+    // its cancel role; the selections enter at any time.
     return mode === "normal" || mode === "search" ? isIdle(this.state) : true;
+  }
+
+  /** Whether Pi waits for no key of its own and offers no autocomplete. */
+  private canEnter(): boolean {
+    const jump = this.editor.jumpMode;
+    return (
+      (jump === undefined || jump === null) &&
+      !this.editor.isShowingAutocomplete?.()
+    );
   }
 
   /** Put the prompt in INSERT without moving its caret. */
@@ -399,6 +424,7 @@ class PromptSession {
   /** Start INSERT from the editor's caret, recording `key` for `.`. */
   private startInsert(key: "i" | "a"): void {
     this.state = this.readState("insert");
+    this.insertKeys = [];
     this.replaceOriginal = [];
     this.insertRecord = this.replaying ? null : [key];
     if (!this.replaying) this.redoStack = [];
@@ -426,25 +452,117 @@ class PromptSession {
     return this.options[side === "top" ? "borderTop" : "borderBottom"];
   }
 
-  /** Whether INSERT's keymap gives this key `cancel`, which leaves for NORMAL. */
-  private leavesInsert(token: string): boolean {
+  /**
+   * Run the action INSERT's keymap gave a key, when INSERT runs it: `cancel`
+   * leaves for NORMAL, `toTranscript` opens the reader.
+   *
+   * @returns Whether INSERT took the key. Every other action runs through the
+   *   dispatcher, as it does in NORMAL.
+   */
+  private insertAction(name: string): boolean {
+    switch (name) {
+      case "cancel":
+        if (this.editor.isShowingAutocomplete?.()) {
+          this.editor.cancelAutocomplete?.();
+          return true;
+        }
+        this.finishInsert();
+        return true;
+      case "toTranscript":
+        if (!this.canEnter()) return false;
+        this.openReader();
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** Whether INSERT runs a command whose next key is its argument. */
+  private insertWaiting(): boolean {
+    const state = this.state;
     return (
-      promptKeymap(this.options.keys, this.state.mode).actions.get(token)
-        ?.name === "cancel"
+      state.replaceWaiting !== null ||
+      state.operator !== null ||
+      state.charWaiting !== null ||
+      state.markWaiting !== null
     );
   }
 
-  /** Insert mode is Pi's; REPLACE overtypes the text it covers. */
-  private inputInsert(data: string): void {
-    const tokens = normalizeKey(data, KEY_OPTIONS);
-    if (tokens.some((token) => this.leavesInsert(token))) {
-      if (this.editor.isShowingAutocomplete?.()) {
-        this.editor.cancelAutocomplete?.();
-        return;
+  /** Read Pi's text and caret into the state, keeping the command in progress. */
+  private syncInsert(): void {
+    const lines = this.editor.getText().split("\n");
+    const cursor = this.editor.getCursor();
+    this.state = {
+      ...this.state,
+      lines,
+      cursor: {
+        row: clamp(cursor.line, 0, Math.max(0, lines.length - 1)),
+        col: clamp(cursor.col, 0, (lines[cursor.line] ?? "").length),
+      },
+      height: this.height(),
+    };
+  }
+
+  /** Record what an INSERT command changed, for the change list. */
+  private noteInsertChange(before: string): void {
+    if (this.replaying || this.editor.getText() === before) return;
+    this.recordChange(this.state.cursor);
+  }
+
+  /**
+   * Run one INSERT key through the dispatcher, as the command its mapping names.
+   *
+   * INSERT types through Pi's editor, so the state's text and caret are read
+   * back first; what the command writes and where it leaves the caret then go to
+   * the editor, as NORMAL's edits do.
+   *
+   * @param held - Keys the keymap held for the sequence this one completes.
+   */
+  private dispatchInsert(token: string, held: readonly string[]): void {
+    // A command's arguments are NORMAL's keys: its motions and objects come
+    // from that table, as `<C-o>` takes one command with vim's own mappings. A
+    // doubled operator key is the one INSERT bound, so that repeat uses the
+    // INSERT table.
+    const operator = this.state.operator;
+    const doubled = operator !== null && token === operator.key;
+    const keymap =
+      doubled || !this.insertWaiting()
+        ? promptKeymap(this.options.keys, this.state.mode)
+        : this.options.keys.n;
+    this.syncInsert();
+    // The dispatcher resolves the whole sequence, as the keymap just did.
+    this.state = { ...this.state, pending: held };
+    const before = this.editor.getText();
+    const next = handleKey(this.state, this.effects, token, keymap, [], {
+      run: this.runner,
+      operate: this.operator,
+    });
+    this.state = next;
+    this.writeState(next);
+    this.noteInsertChange(before);
+    this.syncSearchBox();
+    if (next.mode === "insert" || next.mode === "replace") {
+      if (next.mode === "replace") {
+        // Overtype's Backspace restores the rows it covers now, after the command.
+        this.replaceOriginal = [...next.lines];
       }
-      this.finishInsert();
       return;
     }
+    if (next.mode === "search") {
+      // The search returns to INSERT, where the change being typed goes on.
+      return;
+    }
+    // The command ended the insert: its caret names a character again, and the
+    // change `.` repeats is the text typed up to here.
+    this.state = this.endInsert(place(next, next.lines, next.cursor));
+    this.writeState(this.state);
+    this.collapseBlockUndo();
+  }
+
+  /** Type one INSERT key's text: Pi's editor gets it, and autowrap wraps it. */
+  private typeInsert(data: string, tokens: readonly string[]): void {
+    // Typing sets the column the caret is in, as it does in vim.
+    this.state = { ...this.state, wantCol: null };
     if (this.state.mode === "replace") {
       this.replaceKey(data, tokens);
       return;
@@ -452,6 +570,98 @@ class PromptSession {
     this.recordInsert(data);
     this.forwardKey(data);
     this.autowrap(tokens);
+  }
+
+  /** Type the keys held for a sequence that no later key completed. */
+  private typeInsertKeys(): void {
+    const held = this.insertKeys;
+    this.insertKeys = [];
+    for (const key of held) this.typeInsert(key.data, [key.token]);
+  }
+
+  /** `r`'s character, typed into INSERT's command rather than into its text. */
+  private replaceInsertChar(token: string): void {
+    this.syncInsert();
+    const before = this.editor.getText();
+    this.replaceChars(token);
+    this.noteInsertChange(before);
+  }
+
+  /**
+   * Feed one INSERT key to the mode's keymap: run the command it names, hold it
+   * while a longer sequence is still possible, or type it as text.
+   *
+   * Held keys are text once a key ends their sequence, so they type before that
+   * key: `fd` bound to `cancel` leaves INSERT on `d`, while typing `f` and then
+   * `j` puts `fj` in the prompt.
+   */
+  private insertKey(token: string, data: string): void {
+    // Undo, redo and a replay leave this for the next key, as NORMAL's change
+    // bookkeeping takes it.
+    this.suppressRecord = false;
+    // A command waiting for its argument takes every key, as NORMAL's does.
+    if (this.insertWaiting()) {
+      if (this.state.replaceWaiting !== null) this.replaceInsertChar(token);
+      else this.dispatchInsert(token, []);
+      return;
+    }
+    const keymap = promptKeymap(this.options.keys, this.state.mode);
+    const held = this.insertKeys;
+    const opens =
+      held.length === 0 ? keymap.single.get(token)?.name : undefined;
+    // An operator opens at once even when a longer sequence starts with it, as
+    // NORMAL's `y` does before `yy`.
+    if (opens !== undefined && opensOperator(opens)) {
+      this.dispatchInsert(token, []);
+      return;
+    }
+    const resolution = resolveKeys(
+      keymap,
+      held.map((key) => key.token),
+      token,
+    );
+    const action = resolution.action;
+    if (action !== undefined) {
+      // Keys held for a sequence that this key drops are text, not its command.
+      const keys = resolution.continued ? held : [];
+      if (!resolution.continued) this.typeInsertKeys();
+      this.insertKeys = [];
+      if (INSERT_ACTIONS.has(action.name)) {
+        if (this.insertAction(action.name)) return;
+        // The action could not run here, so the keys that named it are text.
+        for (const key of keys) this.typeInsert(key.data, [key.token]);
+        this.typeInsert(data, [token]);
+        return;
+      }
+      this.dispatchInsert(
+        token,
+        keys.map((key) => key.token),
+      );
+      return;
+    }
+    if (resolution.pending.length > 0) {
+      // A sequence grows, or a new one starts where the held keys were text.
+      if (!resolution.continued) this.typeInsertKeys();
+      this.insertKeys.push({ token, data });
+      return;
+    }
+    this.typeInsertKeys();
+    this.typeInsert(data, [token]);
+  }
+
+  /** INSERT types Pi's own text, and runs a key its keymap names as a command. */
+  private inputInsert(data: string): void {
+    const tokens = normalizeKey(data, KEY_OPTIONS);
+    // A chunk no key is named in is Pi's own: a bracketed paste, or a key the
+    // terminal spells in no token. It types as it came, after any held keys.
+    if (tokens.length === 0) {
+      this.typeInsertKeys();
+      this.typeInsert(data, tokens);
+      return;
+    }
+    for (const token of tokens) {
+      this.insertKey(token, dataFor(tokens, data, token));
+    }
   }
 
   /** Wrap the row INSERT just overflowed, keeping its Markdown prefix. */
@@ -481,13 +691,19 @@ class PromptSession {
     }
   }
 
-  /** Leave INSERT or REPLACE, moving the cursor onto the character before it. */
-  private finishInsert(): void {
+  /**
+   * End the change INSERT is typing: `.` keeps the text it typed, a block
+   * insert lands on every row it covered, and `gi` returns to where it stopped.
+   *
+   * @param state - The state INSERT ends in, holding its text and caret.
+   * @returns That state, with the block insert's text on the rows it covered.
+   */
+  private endInsert(state: State): State {
+    this.insertKeys = [];
     if (!this.replaying && this.insertRecord !== null) {
       this.lastChange = this.insertRecord;
     }
     this.insertRecord = null;
-    const state = this.readState("normal");
     const finished = this.blockInsert
       ? applyBlockInsert(state, this.blockInsert)
       : state;
@@ -496,12 +712,18 @@ class PromptSession {
       this.lastInsertPos = finished.cursor;
       this.recordChange(finished.cursor);
     }
+    this.replaceOriginal = [];
+    return finished;
+  }
+
+  /** Leave INSERT or REPLACE, moving the cursor onto the character before it. */
+  private finishInsert(): void {
+    const finished = this.endInsert(this.readState("normal"));
     const col = finished.cursor.col > 0 ? finished.cursor.col - 1 : 0;
     this.state = move(finished, {
       row: finished.cursor.row,
       col: clampCol(finished, finished.cursor.row, col),
     });
-    this.replaceOriginal = [];
     this.writeState(this.state);
     this.collapseBlockUndo();
   }
@@ -633,7 +855,9 @@ class PromptSession {
   /** Paint the search matches and, in a Visual mode, the selected cells. */
   private paintMarks(lines: string[], width: number): string[] {
     const matcher = this.viewMatcher();
-    const bounds = isVisual(this.state) ? selectionBounds(this.state) : null;
+    const bounds = isVisualMode(this.state.mode)
+      ? selectionBounds(this.state)
+      : null;
     if (matcher === null && bounds === null) return lines;
     const layout = this.editor.buildVisualLineMap?.(
       this.editor.lastWidth ?? width,
@@ -849,15 +1073,42 @@ class PromptSession {
     this.state = this.readState("normal");
   }
 
+  /** `.` repeats the last change, which INSERT runs as `<C-o>.` does. */
+  private repeatChange(count: number): State {
+    const mode = this.state.mode;
+    if (mode !== "insert" && mode !== "replace") return this.replay(count);
+    const typing = this.insertRecord;
+    const original = this.replaceOriginal;
+    // The change starts with a NORMAL command, so it runs from a caret on a
+    // character; INSERT then goes on from where the repeat left the caret.
+    const placed = place(
+      { ...this.state, mode: "normal" },
+      this.state.lines,
+      this.state.cursor,
+    );
+    this.state = placed;
+    this.writeCursor(placed.cursor);
+    const next = this.replay(count);
+    this.insertRecord = typing;
+    this.replaceOriginal = original;
+    this.state = { ...next, mode };
+    this.writeCursor(this.state.cursor);
+    return this.state;
+  }
+
   /** Replay the last change at the cursor, count times, as `.` does. */
   private replay(count: number): State {
     const record = this.lastChange;
-    if (record === null) return this.state;
+    // A `.` bound in INSERT can sit in the change it replays; one replay at a
+    // time keeps that from recursing.
+    if (record === null || this.replaying) return this.state;
     this.replaying = true;
     for (let step = 0; step < count; step++) {
       for (const chunk of record) this.handleInput(chunk);
+      // The change's own keys end in INSERT, and the key that ends it may be
+      // rebound or unbound: the replay ends it the way it was recorded.
       if (this.state.mode === "insert" || this.state.mode === "replace") {
-        this.handleInput("\x1b");
+        this.finishInsert();
       }
     }
     this.replaying = false;
@@ -885,7 +1136,7 @@ class PromptSession {
       this.state = clean;
       return;
     }
-    if (isVisual(clean)) {
+    if (isVisualMode(clean.mode)) {
       const next = replaceSelectedChars(clean, char);
       this.state = next;
       this.writeState(next);
@@ -999,7 +1250,10 @@ class PromptSession {
     const block = this.blockInsert !== null;
     const before = block ? this.undoDepth() : 0;
     if (!this.replaying) {
-      this.insertRecord = this.pendingRecord;
+      // A search that returns to INSERT goes on with the change it left: the
+      // query's keys are not text that change typed.
+      const returning = this.state.prompt?.returnTo === "insert";
+      if (!returning) this.insertRecord = this.pendingRecord;
       this.pendingRecord = [];
       this.redoStack = [];
     }
@@ -1558,23 +1812,25 @@ function runEdit(
             col: lineLength(state, state.cursor.row),
           });
     case "openBelow":
-      if (isVisual(state)) return runAction(state, "swapEnds", effects);
+      if (isVisualMode(state.mode))
+        return runAction(state, "swapEnds", effects);
       return openLine(state, state.cursor.row + 1);
     case "openAbove":
-      if (isVisual(state)) return runAction(state, "swapSides", effects);
+      if (isVisualMode(state.mode))
+        return runAction(state, "swapSides", effects);
       return openLine(state, state.cursor.row);
     case "replaceMode":
       return { ...state, mode: "replace", cursor: state.cursor };
     case "delete":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? deleteSelection(rememberSelection(state, effects))
         : clearOperator(state);
     case "change":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? changeSelection(rememberSelection(state, effects), hooks)
         : clearOperator(state);
     case "deleteChar": {
-      if (isVisual(state))
+      if (isVisualMode(state.mode))
         return deleteSelection(rememberSelection(state, effects));
       const end = targetAfter(state, count - 1);
       return deleteChars(
@@ -1599,7 +1855,7 @@ function runEdit(
       );
     }
     case "substitute": {
-      if (isVisual(state))
+      if (isVisualMode(state.mode))
         return changeSelection(rememberSelection(state, effects), hooks);
       const end = targetAfter(state, count - 1);
       return changeChars(
@@ -1639,13 +1895,15 @@ function runEdit(
     case "replaceChar":
       return { ...state, replaceWaiting: count };
     case "toggleCase":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? caseSelection(state, null)
         : toggleChar(state, count);
     case "join":
-      return isVisual(state) ? joinSelection(state) : joinLines(state, count);
+      return isVisualMode(state.mode)
+        ? joinSelection(state)
+        : joinLines(state, count);
     case "indentLine":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? indentSelection(state, 1, hooks.shiftwidth)
         : indentRange(
             state,
@@ -1655,7 +1913,7 @@ function runEdit(
             hooks.shiftwidth,
           );
     case "outdentLine":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? indentSelection(state, -1, hooks.shiftwidth)
         : indentRange(
             state,
@@ -1665,20 +1923,22 @@ function runEdit(
             hooks.shiftwidth,
           );
     case "lowerCase":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? caseSelection(state, true)
         : startCaseOperator(state, "lowerCase", count);
     case "upperCase":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? caseSelection(state, false)
         : startCaseOperator(state, "upperCase", count);
     case "reflow":
     case "reflowKeep":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? reflowSelection(state, effects, hooks.textwidth)
         : startReflowOperator(state, action, count);
     case "undo":
-      return isVisual(state) ? caseSelection(state, true) : hooks.undo();
+      return isVisualMode(state.mode)
+        ? caseSelection(state, true)
+        : hooks.undo();
     case "redo":
       return hooks.redo();
     case "repeatChange":
@@ -1688,18 +1948,13 @@ function runEdit(
     case "changeNewer":
       return hooks.changeJump(state, 1, count);
     case "cancel":
-      return isVisual(state)
+      return isVisualMode(state.mode)
         ? leaveVisual(state)
         : { ...state, pending: [], count: null };
     default:
       return undefined;
   }
 }
-
-const isVisual = (state: State): boolean =>
-  state.mode === "visual" ||
-  state.mode === "visual-line" ||
-  state.mode === "visual-block";
 
 const lineLength = (state: State, row: number): number =>
   state.lines[row]?.length ?? 0;
@@ -2324,7 +2579,7 @@ export function installPromptEntry(
       return clickable(hideCursor(editor), enter, options);
     }
     const handle = editor.handleInput.bind(editor);
-    const session = new PromptSession(editor, options, handle);
+    const session = new PromptSession(editor, options, handle, () => enter());
     // A replaced editor leaves its box behind otherwise: overlays outlive the
     // session that asked for them.
     promptEditor?.hideSearchBox();

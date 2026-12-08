@@ -28,7 +28,7 @@ import type {
   OperatorRange,
   State,
 } from "./state.ts";
-import { clearOperator, firstNonBlank, move } from "./state.ts";
+import { clearOperator, firstNonBlank, isVisualMode, move } from "./state.ts";
 import type { CharMotion, MotionTarget, ObjectDefinition } from "./text.ts";
 import {
   bigClassAt,
@@ -149,6 +149,11 @@ const OPERATOR_ACTIONS: ReadonlySet<Action> = new Set<Action>([
   "outdentLine",
 ]);
 
+/** Whether an action opens an operator, waiting for the motion it covers. */
+export function opensOperator(name: string): boolean {
+  return OPERATOR_ACTIONS.has(name as Action);
+}
+
 /** A zone's own runner: the prompt editor's editing keys. */
 export type ZoneRunner = (
   state: State,
@@ -202,7 +207,9 @@ export function handleKey(
       operate,
     );
   }
-  const visual = state.mode !== "normal";
+  // INSERT types: a digit there is text, not a count.
+  const typing = state.mode === "insert" || state.mode === "replace";
+  const visual = isVisualMode(state.mode);
   const held = state.pending.length > 0;
   // In a selection an object's keys name what it selects, as vim's visual mode
   // does; a key that names none ends the keys held for one.
@@ -222,15 +229,12 @@ export function handleKey(
   // An operator opens before the keymap sees it: `y` is also the start of
   // `yy`, so the keymap alone would only ever hold it.
   const opens = keymap.single.get(token)?.name;
-  if (
-    !(visual || held) &&
-    opens !== undefined &&
-    OPERATOR_ACTIONS.has(opens as Action)
-  ) {
+  if (!(visual || held) && opens !== undefined && opensOperator(opens)) {
     return startOperator(state, token, opens as Action);
   }
   // Digits in front of a key repeat it; `0` without a count is the line start.
-  if (!held && isCountDigit(token, state.count)) {
+  // INSERT has no counts: a digit there is text unless its keymap takes it.
+  if (!held && !typing && isCountDigit(token, state.count)) {
     return { ...state, count: extendCount(state.count, token) };
   }
   const resolution = resolveKeys(keymap, state.pending, token, visual);

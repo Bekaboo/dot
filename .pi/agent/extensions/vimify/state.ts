@@ -417,6 +417,11 @@ export function isIdle(state: State): boolean {
   );
 }
 
+/** Whether a mode dispatches a selection rather than a single cursor. */
+export function isVisualMode(mode: Mode): boolean {
+  return mode === "visual" || mode === "visual-line" || mode === "visual-block";
+}
+
 /** Drop the operator and everything held for it. */
 export function clearOperator(state: State): State {
   return {

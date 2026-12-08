@@ -12,6 +12,7 @@ import {
   type ActionEffects,
   clampCol,
   clearOperator,
+  isVisualMode,
   lastRow,
   type Mode,
   move,
@@ -291,7 +292,9 @@ function blockKeys(state: State, level: number): readonly unknown[] | null {
 /** Start a visual mode, or leave it when it is already on; the anchor stays put when switching between them. */
 export function select(state: State, mode: Mode): State {
   if (state.mode === mode) return leaveVisual(state);
-  const anchor = state.mode === "normal" ? state.cursor : state.anchor;
+  // A selection starts at the cursor from any mode that holds none: NORMAL, and
+  // INSERT too, which can bind `v` and then extend with the selection's keys.
+  const anchor = isVisualMode(state.mode) ? state.anchor : state.cursor;
   // Output that keeps arriving must not drag the cursor and grow the selection.
   return { ...state, mode, anchor, following: false };
 }

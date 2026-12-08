@@ -1154,6 +1154,11 @@ export interface Resolution<T> {
   readonly action?: T;
   /** Keys held back while a longer sequence is still possible. */
   readonly pending: readonly string[];
+  /**
+   * Whether the token extended the held keys, rather than starting over alone
+   * because it belonged to no sequence they began.
+   */
+  readonly continued: boolean;
 }
 
 const MODIFIER_PREFIX = /^(ctrl|shift|alt|super)\+/i;
@@ -1546,6 +1551,9 @@ function addPrefixes(prefixes: Set<string>, tokens: readonly string[]): void {
  *
  * @param immediate - Run a complete key at once even though a longer sequence
  *   starts with it. Visual modes set this so `y` yanks instead of waiting.
+ * @returns The action the token completed; otherwise the keys still held. A
+ *   token that completes an entry or extends it continues the held keys; one
+ *   that belonged to no such sequence resolves alone, and says so.
  */
 export function resolveKeys<T>(
   keymap: Sequences<T>,
@@ -1555,13 +1563,14 @@ export function resolveKeys<T>(
 ): Resolution<T> {
   const tokens = [...pending, token];
   const joined = tokens.join(SEP);
+  const continued = pending.length > 0;
   const action = keymap.actions.get(joined);
   if (action !== undefined && (immediate || !keymap.prefixes.has(joined))) {
-    return { action, pending: [] };
+    return { action, pending: [], continued };
   }
-  if (keymap.prefixes.has(joined)) return { pending: tokens };
+  if (keymap.prefixes.has(joined)) return { pending: tokens, continued };
   if (pending.length > 0) return resolveKeys(keymap, [], token);
-  return { pending: [] };
+  return { pending: [], continued: false };
 }
 
 /** One chunk of terminal input as reader tokens; pasted text is one token per character. */

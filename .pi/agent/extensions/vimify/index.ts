@@ -43,7 +43,7 @@
  *   - `[[`/`]]` to go to the start of the previous/next section and `[]`/`][`
  *     to the end of the previous/next one; a section is a message the user
  *     sent together with the replies it got
- * - Edit (the prompt's NORMAL mode; INSERT is Pi's own editor):
+ * - Edit (the prompt's NORMAL mode, and INSERT for the keys its table binds):
  *   - `i`/`a`/`I`/`A` insert, `o`/`O` open a line, `R` overtypes
  *   - `d`/`c` with motions and text objects, `dd`/`cc` whole lines
  *   - `v` after `d`/`c`/`y` forces a character-wise, inclusive motion
