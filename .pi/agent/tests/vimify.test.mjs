@@ -959,14 +959,6 @@ describe("vimify", () => {
         prompt.n.actions.keys().toArray().sort(),
         prompt.x.actions.keys().toArray().sort(),
       );
-      assert.deepEqual(
-        prompt.i.actions
-          .values()
-          .toArray()
-          .map((definition) => definition.name),
-        ["cancel"],
-        "INSERT binds only the key that leaves it",
-      );
     });
 
     test("pad mirrors Pi's outputPad, one column unless it is off", () => {

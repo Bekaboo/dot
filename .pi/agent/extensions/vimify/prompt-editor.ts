@@ -2,11 +2,8 @@
  * Pi's prompt editor: vim's INSERT and NORMAL modes for the prompt bar, the
  * cursor it hides while the reader is open, and put/paste.
  *
- * The wrapper edits the factory Pi's editor slot builds. In INSERT it forwards
- * every key to Pi but the ones that leave for NORMAL (Esc and `cancel`'s own
- * key, `ctrl+c` by default); in NORMAL and Visual it runs the reader's keymap
- * through the shared dispatcher, with the prompt's own editing table and
- * operator.
+ * The wrapper edits the factory Pi's editor slot builds, so the prompt handles
+ * every mapped key first and pass through the remaining keys to Pi.
  *
  * It also gives a click the cursor of the zone it lands in: on the bar, the
  * prompt takes the keyboard back from the reader, and on the transcript, the
@@ -440,17 +437,6 @@ class PromptSession {
   /** Insert mode is Pi's; REPLACE overtypes the text it covers. */
   private inputInsert(data: string): void {
     const tokens = normalizeKey(data, KEY_OPTIONS);
-    if (tokens.includes("escape") || tokens.includes("ctrl+[")) {
-      if (this.editor.isShowingAutocomplete?.()) {
-        this.forwardKey(data);
-        return;
-      }
-      this.finishInsert();
-      return;
-    }
-    // INSERT's `cancel` key leaves for NORMAL as Esc does, so it never reaches
-    // Pi's own `app.clear`; while the autocomplete is open it only cancels the
-    // menu, the way Esc does there.
     if (tokens.some((token) => this.leavesInsert(token))) {
       if (this.editor.isShowingAutocomplete?.()) {
         this.editor.cancelAutocomplete?.();

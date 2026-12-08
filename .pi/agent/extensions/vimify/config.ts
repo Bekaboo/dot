@@ -647,6 +647,8 @@ export const DEFAULT_KEYS: {
   },
   prompt: {
     i: {
+      "escape": "cancel",
+      "ctrl+[": "cancel",
       "ctrl+c": "cancel",
     },
     n: {
