@@ -48,6 +48,9 @@
 
 ## Tests
 
+- Keep tests few and general: cover vital behavior, real bugs, and regressions
+  rather than minor variants. Skipping tests for trivial or already-covered
+  paths is expected.
 - Assert outcomes, not routes: return values, on-disk state, outgoing
   requests -- not intermediates that refactor away or pass while the
   outcome is wrong.
