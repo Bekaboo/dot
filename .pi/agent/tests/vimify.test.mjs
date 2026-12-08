@@ -27,13 +27,11 @@ import {
   canonicalKeyId,
   compileEditorKeys,
   compileKeys,
+  DEFAULT_KEYS,
   DEFAULT_OPTS,
   loadConfig,
   normalizeKey,
-  OBJECT_KEYS,
-  PROMPT_KEYS,
   parseKeySpec,
-  READER_KEYS,
   readConfig,
   resolveKeys as resolveKeysOf,
 } from "../extensions/vimify/config.ts";
@@ -187,11 +185,23 @@ const hyperlink = (url, text) => `\x1b]8;;${url}\x07${text}\x1b]8;;\x07`;
 const keymapOf = (keys, mode) =>
   mode === "normal" || mode === "search" ? keys.n : keys.x;
 
-/** The reader's default keys by name, as `vimify.keys.transcript` binds them. */
-const READER_DEFAULTS = { ...READER_KEYS, ...OBJECT_KEYS };
+/**
+ * One mode's default keys by name, inverted from the key spec -> name table the
+ * settings spell.
+ */
+const defaultsByName = (zone, mode) => {
+  const names = {};
+  for (const [spec, name] of Object.entries(DEFAULT_KEYS[zone][mode])) {
+    names[name] = [...(names[name] ?? []), spec];
+  }
+  return names;
+};
+
+/** The reader's default keys by name, as `vimify.keys.transcript.n` binds them. */
+const READER_DEFAULTS = defaultsByName("transcript", "n");
 
 /** The prompt's default keys by name, the entry keys aside. */
-const PROMPT_DEFAULTS = { ...READER_KEYS, ...PROMPT_KEYS, ...OBJECT_KEYS };
+const PROMPT_DEFAULTS = defaultsByName("prompt", "n");
 
 /**
  * One name -> keys override map as `vimify.keys` spells it: a key spec to the
@@ -237,7 +247,10 @@ const keymap = compileReader();
  * The key tokens of `action`'s first default binding, so a behavior test names
  * actions while the bindings stay free to change.
  */
-const tokensOf = (action) => parseKeySpec(READER_KEYS[action][0]);
+const defaultSpec = (action) => READER_DEFAULTS[action][0];
+
+/** The tokens of `action`'s first default binding. */
+const tokensOf = (action) => parseKeySpec(defaultSpec(action));
 
 /**
  * The default tokens of a text object. `vimify.objects` names objects rather
@@ -763,25 +776,29 @@ describe("vimify", () => {
       assert.equal(canonicalKeyId("cmd+a"), undefined);
     });
 
-    test("every action's default keys reach that action", () => {
-      for (const [action, specs] of Object.entries(READER_KEYS)) {
-        for (const spec of specs) {
-          const tokens = parseKeySpec(spec);
+    /** The text objects by name, which resolve only after an operator. */
+    const objectNames = new Set(
+      [...keymap.n.objects.actions.values()].map((object) => object.name),
+    );
+
+    test("every default key reaches the action or object it names", () => {
+      for (const [spec, name] of Object.entries(DEFAULT_KEYS.transcript.n)) {
+        const tokens = parseKeySpec(spec);
+        const objects = objectNames.has(name);
+        let pending = [];
+        let reached;
+        for (const token of tokens) {
           // A single key runs at once in a visual mode, which is how `y` fires.
-          let pending = [];
-          let reached;
-          for (const token of tokens) {
-            const resolution = resolveKeys(
-              keymap.n,
-              pending,
-              token,
-              tokens.length === 1,
-            );
-            pending = resolution.pending;
-            reached = resolution.action ?? reached;
-          }
-          assert.equal(reached, action, `${action} on ${spec}`);
+          const resolution = resolveKeys(
+            objects ? keymap.n.objects : keymap.n,
+            pending,
+            token,
+            !objects && tokens.length === 1,
+          );
+          pending = resolution.pending;
+          reached = resolution.action ?? reached;
         }
+        assert.equal(reached, name, `${name} on ${spec}`);
       }
     });
 
@@ -825,22 +842,6 @@ describe("vimify", () => {
         pending: [],
       });
       assert.deepEqual(resolveKeys(keymap.n, ["g"], "Q"), { pending: [] });
-    });
-
-    test("every object's default keys reach that object", () => {
-      for (const [name, specs] of Object.entries(OBJECT_KEYS)) {
-        for (const spec of specs) {
-          const tokens = parseKeySpec(spec);
-          let pending = [];
-          let reached;
-          for (const token of tokens) {
-            const resolution = resolveKeys(keymap.n.objects, pending, token);
-            pending = resolution.pending;
-            reached = resolution.action ?? reached;
-          }
-          assert.equal(reached, name, `${name} on ${spec}`);
-        }
-      }
     });
 
     test("settings replace only the actions they name", () => {
@@ -1669,7 +1670,7 @@ describe("vimify", () => {
 
     test("a counted matchBracket hands the jump to percentJump", () => {
       const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
-      const key = READER_KEYS.matchBracket[0];
+      const key = defaultSpec("matchBracket");
       const typed = (tokens) =>
         tokens.reduce(
           (state, token) => hit(state, token, keymap).state,
@@ -1687,7 +1688,7 @@ describe("vimify", () => {
       const buffer = Array.from({ length: 40 }, (_, index) => `row ${index}`);
       const effects = [];
       let state = createState(buffer, { height: 10, follow: false });
-      const tokens = [READER_KEYS.yank[0], "5", READER_KEYS.matchBracket[0]];
+      const tokens = [defaultSpec("yank"), "5", defaultSpec("matchBracket")];
       for (const token of tokens) {
         const result = hit(state, token, keymap);
         state = result.state;
@@ -1785,13 +1786,13 @@ describe("vimify", () => {
 
     test("putAfter and putBefore ask for the system clipboard, after the caret or before it", () => {
       const put = (token) => hit(open(), token, keymap).effect;
-      assert.deepEqual(put(READER_KEYS.putAfter[0]), {
+      assert.deepEqual(put(defaultSpec("putAfter")), {
         type: "paste",
         register: null,
         after: true,
         count: 1,
       });
-      assert.deepEqual(put(READER_KEYS.putBefore[0]), {
+      assert.deepEqual(put(defaultSpec("putBefore")), {
         type: "paste",
         register: null,
         after: false,
@@ -1800,16 +1801,17 @@ describe("vimify", () => {
     });
 
     test("a yank keeps the same text as the register a put falls back to", () => {
-      const { yank, putAfter } = READER_KEYS;
-      const yanked = hit(open(), yank[0], keymap);
+      const yank = defaultSpec("yank");
+      const putAfter = defaultSpec("putAfter");
+      const yanked = hit(open(), yank, keymap);
       assert.equal(
         yanked.state.register,
         null,
         "the operator alone copies nothing yet",
       );
-      const copied = hit(yanked.state, yank[0], keymap);
+      const copied = hit(yanked.state, yank, keymap);
       assert.equal(copied.state.register, "tail\n");
-      assert.deepEqual(hit(copied.state, putAfter[0], keymap).effect, {
+      assert.deepEqual(hit(copied.state, putAfter, keymap).effect, {
         type: "paste",
         register: "tail\n",
         after: true,
@@ -1818,9 +1820,10 @@ describe("vimify", () => {
     });
 
     test("a visual yank copies exactly the selection to the clipboard", () => {
-      const { select, right, yank } = READER_KEYS;
-      const selected = press(keymap, open(), select[0], right[0], right[0]);
-      assert.deepEqual(hit(selected, yank[0], keymap).effect, {
+      const select = defaultSpec("select");
+      const right = defaultSpec("right");
+      const selected = press(keymap, open(), select, right, right);
+      assert.deepEqual(hit(selected, defaultSpec("yank"), keymap).effect, {
         type: "copy",
         text: "tai",
       });
@@ -1839,12 +1842,15 @@ describe("vimify", () => {
           text: "question two\ntail\n",
         },
       );
-      const { yank, down } = READER_KEYS;
-      const operator = hit(runAll(open(), "fileStart"), yank[0], keymap);
-      assert.deepEqual(hit(operator.state, down[0], keymap).effect, {
-        type: "copy",
-        text: "hello there\nanswer one here\n",
-      });
+      const yank = defaultSpec("yank");
+      const operator = hit(runAll(open(), "fileStart"), yank, keymap);
+      assert.deepEqual(
+        hit(operator.state, defaultSpec("down"), keymap).effect,
+        {
+          type: "copy",
+          text: "hello there\nanswer one here\n",
+        },
+      );
     });
 
     test("close leaves the reader, closeInsert leaves it into INSERT, closeInsertAfter past the caret; cancel clears a selection first", () => {
@@ -2059,7 +2065,7 @@ describe("vimify", () => {
       );
       // A typed count reaches the action: `1` is a line, not "no count".
       const typed = (count, action) =>
-        [...String(count), ...parseKeySpec(READER_KEYS[action][0])].reduce(
+        [...String(count), ...tokensOf(action)].reduce(
           (current, token) => hit(current, token, keymap).state,
           start,
         );

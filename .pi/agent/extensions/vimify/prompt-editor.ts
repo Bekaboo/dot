@@ -22,7 +22,6 @@ import {
   literalColor,
   normalizeKey,
   promptKeymap,
-  TO_TRANSCRIPT,
   typedChar,
 } from "./config.ts";
 import { handleKey, type ZoneRunner } from "./dispatch.ts";
@@ -350,7 +349,7 @@ class PromptSession {
     const tokens = normalizeKey(data, KEY_OPTIONS);
     if (tokens.length !== 1) return false;
     const keymap = promptKeymap(this.options.keys, this.state.mode);
-    if (keymap.actions.get(tokens[0])?.name !== TO_TRANSCRIPT) return false;
+    if (keymap.actions.get(tokens[0])?.name !== "toTranscript") return false;
     if (this.editor.jumpMode !== undefined && this.editor.jumpMode !== null) {
       return false;
     }
