@@ -721,7 +721,9 @@ function thinkingHidden(block: object, fallback: boolean): boolean {
 export function visibleSlice(state: State): Slice {
   const query = state.searchQuery ?? "";
   const matcher =
-    state.searchHighlight && query !== "" ? compileSearch(query) : null;
+    state.searchHighlight && query !== ""
+      ? compileSearch(query, state.smartcase)
+      : null;
   const scope = state.searchScope;
   const bounds = selectionBounds(state);
   const rows: SliceRow[] = [];

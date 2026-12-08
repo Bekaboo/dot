@@ -18,6 +18,7 @@ import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Action, Keymap, ModeOf } from "./config.ts";
 import {
   DEFAULT_SHIFTWIDTH,
+  DEFAULT_SMARTCASE,
   DEFAULT_TEXTWIDTH,
   KEY_OPTIONS,
   literalColor,
@@ -99,6 +100,8 @@ export interface PromptOptions {
   readonly textwidth?: number;
   /** Whether INSERT wraps at `textwidth` as it types; `vimify.opts.autowrap`. */
   readonly autowrap?: boolean;
+  /** Whether an uppercase character in the query makes a search case-sensitive; `vimify.opts.smartcase`. */
+  readonly smartcase?: boolean;
   readonly readClipboard?: ClipboardReader;
   readonly copy?: (text: string) => Promise<void>;
   readonly notify?: (
@@ -310,6 +313,7 @@ class PromptSession {
       shiftwidth: options.shiftwidth ?? DEFAULT_SHIFTWIDTH,
       textwidth: options.textwidth ?? DEFAULT_TEXTWIDTH,
       autowrap: options.autowrap ?? false,
+      smartcase: options.smartcase ?? DEFAULT_SMARTCASE,
       readClipboard: options.readClipboard ?? readClipboard,
       copy: options.copy ?? writeClipboard,
       notify: options.notify ?? (() => {}),
@@ -660,7 +664,7 @@ class PromptSession {
     ) {
       return null;
     }
-    return compileSearch(query);
+    return compileSearch(query, this.state.smartcase);
   }
 
   /** The runs a Visual selection and the search matches mark on one rendered row. */
@@ -791,6 +795,7 @@ class PromptSession {
       this.state.cursor,
       prompt.input,
       this.state.searchWholeWord,
+      this.state.smartcase,
       this.state.breaks,
       this.state.searchScope,
     );
@@ -1018,7 +1023,11 @@ class PromptSession {
     };
     const height = this.height();
     if (this.state === undefined) {
-      const base = createState(lines, { height, follow: false });
+      const base = createState(lines, {
+        height,
+        follow: false,
+        smartcase: this.options.smartcase,
+      });
       return { ...base, cursor: at, mode, breaks: [], pad: 0 };
     }
     return {

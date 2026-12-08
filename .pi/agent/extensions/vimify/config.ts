@@ -62,6 +62,13 @@ export const DEFAULT_TEXTWIDTH = 79;
 export const DEFAULT_AUTOWRAP = false;
 
 /**
+ * Whether an uppercase character in the query makes a search case-sensitive,
+ * vim's `smartcase` over its `ignorecase`. Without it a search is always
+ * case-insensitive.
+ */
+export const DEFAULT_SMARTCASE: boolean = true;
+
+/**
  * The prompt bar's border lines in INSERT mode, `vimify.opts.insertBorder`: the
  * palette's `thinkingMedium` colour above and below until one is set.
  */
@@ -673,6 +680,8 @@ export interface Config {
   readonly textwidth: number;
   /** Whether INSERT wraps at `textwidth` as it types. */
   readonly autowrap: boolean;
+  /** Whether an uppercase character in the query makes a search case-sensitive. */
+  readonly smartcase: boolean;
   /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
   readonly pad: number;
   /** The prompt bar's upper and lower border colours in INSERT mode. */
@@ -695,6 +704,7 @@ const OPTS = [
   "shiftwidth",
   "textwidth",
   "autowrap",
+  "smartcase",
   "insertBorder",
 ] as const;
 
@@ -1033,6 +1043,7 @@ export interface Opts {
   readonly shiftwidth: number;
   readonly textwidth: number;
   readonly autowrap: boolean;
+  readonly smartcase: boolean;
   readonly insertBorder: InsertBorder;
 }
 
@@ -1071,6 +1082,7 @@ export function readSettings(settings: unknown): Settings {
         shiftwidth: DEFAULT_SHIFTWIDTH,
         textwidth: DEFAULT_TEXTWIDTH,
         autowrap: DEFAULT_AUTOWRAP,
+        smartcase: DEFAULT_SMARTCASE,
         insertBorder: { ...DEFAULT_INSERT_BORDER },
       },
       keys: { transcript: { n: {}, x: {} }, prompt: { i: {}, n: {}, x: {} } },
@@ -1112,6 +1124,7 @@ export function readSettings(settings: unknown): Settings {
       shiftwidth: shiftwidthSetting(opts.shiftwidth),
       textwidth: textwidthSetting(opts.textwidth),
       autowrap: autowrapSetting(opts.autowrap),
+      smartcase: smartcaseSetting(opts.smartcase),
       insertBorder: insertBorderSetting(opts.insertBorder),
     },
     keys: {
@@ -1172,6 +1185,7 @@ export function compileConfig(settings: Settings): Config {
     shiftwidth: settings.opts.shiftwidth,
     textwidth: settings.opts.textwidth,
     autowrap: settings.opts.autowrap,
+    smartcase: settings.opts.smartcase,
     insertBorder: settings.opts.insertBorder,
     keys: {
       transcript: compileKeys(settings.keys.transcript),
@@ -1273,6 +1287,17 @@ function autowrapSetting(value: unknown): boolean {
   if (typeof value !== "boolean") {
     throw new Error(
       `${SETTINGS_KEY}.opts.autowrap: ${JSON.stringify(value)} is not a boolean`,
+    );
+  }
+  return value;
+}
+
+/** `vimify.opts.smartcase`: whether an uppercase query is case-sensitive. */
+function smartcaseSetting(value: unknown): boolean {
+  if (value === undefined) return DEFAULT_SMARTCASE;
+  if (typeof value !== "boolean") {
+    throw new Error(
+      `${SETTINGS_KEY}.opts.smartcase: ${JSON.stringify(value)} is not a boolean`,
     );
   }
   return value;

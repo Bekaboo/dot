@@ -7,7 +7,7 @@
  */
 
 import type { Keymap, PromptControl, PromptEdit } from "./config.ts";
-import { typedChar } from "./config.ts";
+import { DEFAULT_SMARTCASE, typedChar } from "./config.ts";
 import { jumped, jumpedFrom } from "./jumplist.ts";
 import { leaveVisual, selectedText, selectionBounds } from "./selection.ts";
 import type { ActionEffects, Mode, State } from "./state.ts";
@@ -35,9 +35,17 @@ export type SearchMatcher =
   | { readonly literal: string }
   | { readonly pattern: RegExp };
 
-/** Compile `query` once for a scan across many lines. */
-export function compileSearch(query: string): SearchMatcher {
-  if (isCaseSensitive(query)) return { literal: query };
+/**
+ * Compile `query` once for a scan across many lines.
+ *
+ * @param smartcase - Whether an uppercase character in the query makes it
+ *   case-sensitive; false searches case-insensitively whatever the query holds.
+ */
+export function compileSearch(
+  query: string,
+  smartcase = DEFAULT_SMARTCASE,
+): SearchMatcher {
+  if (smartcase && isCaseSensitive(query)) return { literal: query };
   return { pattern: new RegExp(escapeRegExp(query), "giu") };
 }
 
@@ -90,14 +98,17 @@ export function findMatches(
  *
  * @param wholeWord - Only count occurrences that stand as a word of their own,
  *   as `*` and `#` do.
+ * @param smartcase - Whether an uppercase character in `query` makes it
+ *   case-sensitive.
  */
 export function findInLine(
   line: string,
   query: string,
   wholeWord = false,
+  smartcase = DEFAULT_SMARTCASE,
 ): Range[] {
   if (query === "") return [];
-  return findMatches(line, compileSearch(query), wholeWord);
+  return findMatches(line, compileSearch(query, smartcase), wholeWord);
 }
 
 /** Binary search for `target` in a sorted list of positions, or -1 if absent. */
@@ -119,6 +130,8 @@ export function findPosIndex(positions: readonly Pos[], target: Pos): number {
  * (1-based, or 0 when it sits on none).
  *
  * @param wholeWord - Count only whole-word matches, as `*` and `#` do.
+ * @param smartcase - Whether an uppercase character in `query` makes it
+ *   case-sensitive.
  * @param breaks - What joins each row to the next.
  * @param scope - Selection a scoped search stays inside; null counts every row.
  */
@@ -127,6 +140,7 @@ export function searchCount(
   cursor: Pos,
   query: string,
   wholeWord = false,
+  smartcase = DEFAULT_SMARTCASE,
   breaks: Breaks = [],
   scope: Bounds | null = null,
 ): { readonly index: number; readonly count: number } {
@@ -134,7 +148,7 @@ export function searchCount(
   const hits = searchPositions(
     lines,
     breaks,
-    compileSearch(query),
+    compileSearch(query, smartcase),
     wholeWord,
     scope,
   );
@@ -251,6 +265,8 @@ export function matchesOnRow(
  * First match after (or before) the cursor, wrapping around the buffer or,
  * with a `scope`, the rows and columns it selects.
  *
+ * @param smartcase - Whether an uppercase character in `query` makes it
+ *   case-sensitive.
  * @param scope - Selection a scoped search stays inside; null searches every row.
  */
 function searchFrom(
@@ -260,13 +276,14 @@ function searchFrom(
   query: string,
   forward: boolean,
   wholeWord = false,
+  smartcase = DEFAULT_SMARTCASE,
   scope: Bounds | null = null,
 ): Pos | null {
   if (query === "" || lines.length === 0) return null;
   const hits = searchPositions(
     lines,
     breaks,
-    compileSearch(query),
+    compileSearch(query, smartcase),
     wholeWord,
     scope,
   );
@@ -527,6 +544,7 @@ function stepMatch(
     query,
     forward,
     false,
+    state.smartcase,
     state.searchScope,
   );
   return hit === null ? state : move(state, hit);
@@ -555,6 +573,7 @@ function applyQuery(state: State, prompt: SearchPrompt): State {
           query,
           state.searchForward,
           false,
+          state.smartcase,
           state.searchScope,
         );
   return move(applied, hit ?? prompt.anchor);
@@ -586,6 +605,7 @@ function finishPrompt(
     prompt.input,
     state.searchForward,
     false,
+    state.smartcase,
     state.searchScope,
   );
   if (hit === null) {
@@ -692,6 +712,7 @@ function runSearch(
           query,
           forward,
           state.searchWholeWord,
+          state.smartcase,
           state.searchScope,
         )
       : null;

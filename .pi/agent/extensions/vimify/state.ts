@@ -7,7 +7,7 @@
  */
 
 import { cells, GRAPHEMES, PRINTABLE_ASCII } from "./cells.ts";
-import { type Action, DEFAULT_SCROLLOFF } from "./config.ts";
+import { type Action, DEFAULT_SCROLLOFF, DEFAULT_SMARTCASE } from "./config.ts";
 import type { SearchPrompt } from "./search.ts";
 import type { Bounds, CharMotion, Pos } from "./text.ts";
 import { clamp } from "./text.ts";
@@ -171,6 +171,8 @@ export interface State {
   readonly scrolloff: number;
   /** Columns of Pi's `outputPad` left out of `lines`; the chat still draws them. */
   readonly pad: number;
+  /** Whether an uppercase character in the query makes a search case-sensitive. */
+  readonly smartcase: boolean;
   /** Digits typed before a key, or null when none are waiting. */
   readonly count: number | null;
   readonly mode: Mode;
@@ -251,6 +253,8 @@ interface CreateOptions {
   scrolloff?: number;
   /** Columns of Pi's `outputPad` left out of `lines`. */
   pad?: number;
+  /** Whether an uppercase character in the query makes a search case-sensitive. */
+  smartcase?: boolean;
   /** Open on the last row following live output (default true). */
   follow?: boolean;
   /** Marks an earlier open kept, by the character that names them; empty on a first visit. */
@@ -307,6 +311,7 @@ export function createState(
     height: Math.max(1, options.height ?? 20),
     scrolloff: Math.max(0, Math.floor(options.scrolloff ?? DEFAULT_SCROLLOFF)),
     pad: Math.max(0, Math.floor(options.pad ?? 0)),
+    smartcase: options.smartcase ?? DEFAULT_SMARTCASE,
     count: null,
     mode: "normal",
     anchor: null,

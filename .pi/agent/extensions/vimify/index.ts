@@ -228,6 +228,7 @@ class Vimify {
         shiftwidth: this.config.shiftwidth,
         textwidth: this.config.textwidth,
         autowrap: this.config.autowrap,
+        smartcase: this.config.smartcase,
         readClipboard,
         copy: writeClipboard,
         notify: (text, level) => ctx.ui.notify(text, level),
@@ -456,6 +457,7 @@ class Vimify {
       showHardwareCursor: () => tui.getShowHardwareCursor(),
       scrolloff: this.config.scrolloff,
       pad: this.config.pad,
+      smartcase: this.config.smartcase,
       sync: (top, following) =>
         transcriptScroll(tui)?.scrollTo(top, { disableFollow: !following }),
       position: () => {

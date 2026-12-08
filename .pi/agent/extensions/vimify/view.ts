@@ -98,6 +98,8 @@ interface ReaderDeps {
   keep?(record: ReaderRecord): void;
   /** Columns Pi pads every transcript row with. */
   pad: number;
+  /** Whether an uppercase character in the query makes a search case-sensitive. */
+  smartcase: boolean;
   /** Keys the transcript dispatches, by mode. */
   keys: Readonly<Record<ModeOf<"transcript">, Keymap>>;
   normalize(data: string): string[];
@@ -347,7 +349,7 @@ export class ReaderView implements Component {
     const positions = searchPositions(
       this.state.lines,
       this.state.breaks,
-      compileSearch(query),
+      compileSearch(query, this.state.smartcase),
       false,
       scope,
     );
@@ -445,6 +447,7 @@ export class ReaderView implements Component {
       height,
       scrolloff: this.deps.scrolloff,
       pad: this.deps.pad,
+      smartcase: this.deps.smartcase,
       follow: at.following,
       marks: marksOf(this.deps.record),
       jumps: this.deps.record?.jumps,
