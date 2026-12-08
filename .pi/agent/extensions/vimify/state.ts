@@ -479,24 +479,32 @@ function offsetAtColumn(text: string, column: number): number {
 }
 
 /**
- * Put the cursor on the cell a click hit: the row drawn at `y` and the cell at
- * column `x` of it. A row the chat drew (`styled`) starts `pad` columns in,
- * which the reader's text leaves out, so a click there drops them first.
+ * A click in the cells of the frame that took it: its column and its row, from
+ * that frame's own top left.
+ */
+export interface Click {
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Put the cursor on the cell a click hit: the row drawn at the click's `y` and
+ * the cell at column `x` of it. A row the chat drew (`styled`) starts `pad`
+ * columns in, which the reader's text leaves out, so a click there drops them
+ * first.
  *
  * @param state - Reader state, as the clicked frame was rendered from.
- * @param x - Column of the click, from the left of the reader's rows.
- * @param y - Row of the click, from the top of the viewport.
+ * @param click - The click, from the left of the reader's rows and the top of the viewport.
  * @param styled - The chat's rendering per transcript row.
  */
 export function clickAt(
   state: State,
-  x: number,
-  y: number,
+  click: Click,
   styled: readonly string[],
 ): State {
-  const row = clamp(state.top + y, 0, lastRow(state));
+  const row = clamp(state.top + click.y, 0, lastRow(state));
   const pad = styled[row] === undefined ? 0 : state.pad;
-  const col = offsetAtColumn(state.lines[row] ?? "", x - pad);
+  const col = offsetAtColumn(state.lines[row] ?? "", click.x - pad);
   return move(state, { row, col: clampCol(state, row, col) });
 }
 

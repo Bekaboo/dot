@@ -6247,6 +6247,56 @@ describe("vimify", () => {
       assert.match(text(view.render(20))[0].trimEnd(), /^ p\[a\]dded row$/);
     });
 
+    test("a click on the chat opens the reader on the cell it hit", () => {
+      const { view } = mount(["alpha", "bravo", "charlie"], {
+        startClick: { x: 2, y: 1 },
+      });
+      assert.match(text(view.render(20))[1], /^br\[a\]vo/);
+    });
+
+    test("a click moves the cursor only where no block takes it", () => {
+      const offered = [];
+      const { view } = mount(["alpha", "bravo", "charlie"], {
+        offerClick: (event) => {
+          offered.push(event.screenY);
+          return event.screenY === 101 ? { handled: true } : undefined;
+        },
+      });
+      view.render(20);
+      view.perform("fileStart");
+      const leftClick = { type: "click", button: "left", x: 0, screenX: 0 };
+      view.handleMouse({ ...leftClick, y: 1, screenY: 101 });
+      assert.match(
+        text(view.render(20))[0],
+        /^\[a\]lpha/,
+        "a block took this click, so the cursor stays where it was",
+      );
+      view.handleMouse({ ...leftClick, x: 2, y: 2, screenY: 102 });
+      assert.match(
+        text(view.render(20))[2],
+        /^ch\[a\]rlie/,
+        "no block took this one, so the cursor moves under the pointer",
+      );
+      assert.deepEqual(
+        offered,
+        [101, 102],
+        "every click is offered to the chat first, as the screen reported it",
+      );
+    });
+
+    test("the clicked cell is read in the rows the chat shows", () => {
+      const { view } = mount(["alpha", "bravo", "charlie", "delta"], {
+        rows: () => 2,
+        position: () => ({ top: 1, following: false }),
+        startClick: { x: 0, y: 0 },
+      });
+      assert.match(
+        text(view.render(20))[0],
+        /^\[b\]ravo/,
+        "the chat's own scroll offset moves the row, not the cursor's",
+      );
+    });
+
     test("clicks other than the left button are left alone", () => {
       const { view } = mount(["alpha", "bravo"]);
       view.render(20);
@@ -6429,6 +6479,12 @@ describe("vimify", () => {
       return {
         terminal: { rows: 24, columns },
         requestRender() {},
+        /** The transcript's scroll view, which holds the chat a click lands on. */
+        getPrimaryScrollView() {
+          return options.chat === undefined
+            ? undefined
+            : { child: options.chat };
+        },
         get currentLayout() {
           if (options.layout === false) return undefined;
           return {
@@ -6490,6 +6546,8 @@ describe("vimify", () => {
       keepRegister("");
       const calls = {
         entered: 0,
+        enteredAt: [],
+        toPrompt: 0,
         copied: [],
         notified: [],
         left: [],
@@ -6510,8 +6568,9 @@ describe("vimify", () => {
       const keys = options.keys ?? compilePrompt({}, {}, keybindings);
       installPromptEntry(
         ui,
-        () => {
+        (at) => {
           calls.entered += 1;
+          calls.enteredAt.push(at);
         },
         {
           keys,
@@ -6534,6 +6593,9 @@ describe("vimify", () => {
           leave: (request) => {
             calls.left.push(request);
             return options.leave === undefined || options.leave(request);
+          },
+          toPrompt: () => {
+            calls.toPrompt += 1;
           },
         },
       );
@@ -7708,6 +7770,136 @@ describe("vimify", () => {
       assert.match(at.wrapped.render(30).join(""), /\x1b_pi:/);
     });
 
+    test("a click on the bar takes the cursor back from the reader", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
+      at.wrapped.render(30);
+      const click = { type: "click", button: "left", x: 3, y: 1, width: 30 };
+      at.wrapped.handleMouse(click);
+      assert.equal(at.calls.toPrompt, 0, "the reader is not open");
+      setPromptCursor(true);
+      try {
+        at.wrapped.handleMouse(click);
+      } finally {
+        setPromptCursor(false);
+      }
+      assert.equal(at.calls.toPrompt, 1, "the reader let go of the keyboard");
+      assert.deepEqual(
+        at.cursor(),
+        { line: 0, col: 3 },
+        "Pi put the caret where the click landed",
+      );
+    });
+
+    test("a click on the chat opens the reader on the cell it hit", () => {
+      const chat = { children: [] };
+      const at = open({ chat });
+      at.editor.focused = true;
+      at.wrapped.render(30);
+      chat.handleMouse({
+        type: "click",
+        button: "left",
+        screenX: 7,
+        screenY: 22,
+      });
+      assert.deepEqual(at.calls.enteredAt, [{ x: 7, y: 22 }]);
+    });
+
+    test("the chat takes left clicks only, and only while it has the keyboard", () => {
+      const chat = { children: [] };
+      const at = open({ chat });
+      at.wrapped.render(30);
+      const left = { type: "click", button: "left", screenX: 1, screenY: 21 };
+      chat.handleMouse(left);
+      assert.equal(
+        at.calls.entered,
+        0,
+        "a dialog or an overlay has the keyboard",
+      );
+      at.editor.focused = true;
+      chat.handleMouse({ ...left, type: "press" });
+      chat.handleMouse({ ...left, button: "right" });
+      assert.equal(at.calls.entered, 0, "only a left click moves the cursor");
+      chat.handleMouse(left);
+      assert.equal(at.calls.entered, 1);
+    });
+
+    test("a left click moves the cursor to the zone, folding nothing", () => {
+      const seen = [];
+      const chat = {
+        children: [],
+        handleMouse: (event) => {
+          seen.push(event.type);
+          return event.type === "click" ? { handled: true } : undefined;
+        },
+      };
+      const at = open({ chat });
+      at.editor.focused = true;
+      at.wrapped.render(30);
+      const left = { type: "click", button: "left", screenX: 3, screenY: 21 };
+      chat.handleMouse({ ...left, type: "press" });
+      assert.deepEqual(
+        seen,
+        ["press"],
+        "Pi's own blocks still see the rest of the gesture",
+      );
+      chat.handleMouse(left);
+      assert.deepEqual(at.calls.enteredAt, [{ x: 3, y: 21 }]);
+      assert.deepEqual(
+        seen,
+        ["press"],
+        "the block does not fold on this click",
+      );
+    });
+
+    test("with the reader open a click is the block's, as it is without vimify", () => {
+      const seen = [];
+      const chat = {
+        children: [],
+        handleMouse: (event) => {
+          seen.push(event.type);
+          return { handled: true };
+        },
+      };
+      const at = open({ chat });
+      at.wrapped.render(30);
+      setPromptCursor(true);
+      try {
+        at.editor.focused = true;
+        chat.handleMouse({
+          type: "click",
+          button: "left",
+          screenX: 3,
+          screenY: 21,
+        });
+      } finally {
+        setPromptCursor(false);
+      }
+      assert.deepEqual(seen, ["click"], "the block under the click took it");
+      assert.equal(
+        at.calls.entered,
+        0,
+        "the cursor is already in the transcript",
+      );
+    });
+
+    test("a chat laid out after the first frame is patched on a later one", () => {
+      const options = { chat: undefined };
+      const at = open(options);
+      at.wrapped.render(30);
+      options.chat = { children: [] };
+      at.wrapped.render(30);
+      at.editor.focused = true;
+      options.chat.handleMouse({
+        type: "click",
+        button: "left",
+        screenX: 2,
+        screenY: 21,
+      });
+      assert.deepEqual(at.calls.enteredAt, [{ x: 2, y: 21 }]);
+    });
+
     test("enterInsert puts a NORMAL prompt back into INSERT", () => {
       const at = open();
       at.type("alpha");
@@ -7801,7 +7993,18 @@ describe("vimify", () => {
           currentLayout: {
             root: {
               children: [
-                { rect: { x: 0, y: 1, width: 30, height: 4 }, scrollView },
+                {
+                  rect: { x: 0, y: 1, width: 30, height: 4 },
+                  scrollView,
+                  // The transcript's own box, which its blocks count from.
+                  children: [
+                    {
+                      component: chat,
+                      rect: { x: 0, y: 1, width: 30, height: 4 },
+                      children: [],
+                    },
+                  ],
+                },
               ],
             },
           },
@@ -7847,6 +8050,34 @@ describe("vimify", () => {
           scrolled.at(-1),
           [0, { disableFollow: false }],
           "the chat's own scroll view follows the reader, for the footer's ruler",
+        );
+
+        // A click inside the reader is the block's, as it is without vimify: the
+        // chat gets it in its own cells, and the cursor stays where it was.
+        const clicks = [];
+        chat.handleMouse = (event) => {
+          clicks.push(event);
+          return { handled: true };
+        };
+        component.handleMouse({
+          type: "click",
+          button: "left",
+          x: 2,
+          y: 0,
+          screenX: 2,
+          screenY: 3,
+          width: 30,
+          height: 4,
+          shift: false,
+          alt: false,
+          ctrl: false,
+        });
+        delete chat.handleMouse;
+        const click = clicks[0];
+        assert.deepEqual(
+          [click?.x, click?.y, click?.width, click?.height],
+          [2, 2, 30, 4],
+          "the click is retargeted into the chat's own rows",
         );
         component.perform("close");
         await opening;

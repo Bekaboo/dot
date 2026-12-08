@@ -7,10 +7,18 @@
  * key, `ctrl+c` by default); in NORMAL and Visual it runs the reader's keymap
  * through the shared dispatcher, with the prompt's own editing table and
  * operator.
+ *
+ * It also gives a click the cursor of the zone it lands in: on the bar, the
+ * prompt takes the keyboard back from the reader, and on the transcript, the
+ * reader opens on the cell the click hit.
  */
 
 import type { Theme, ThemeToken } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import {
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 
 import { runAction } from "./actions.ts";
 import { ESC, ESCAPE, GRAPHEMES } from "./cells.ts";
@@ -28,7 +36,9 @@ import { handleKey, type ZoneRunner } from "./dispatch.ts";
 import { autowrapLine, reflowLines } from "./reflow.ts";
 import { keepRegister, lastRegister } from "./register.ts";
 import {
+  type ChatLike,
   DEFAULT_STYLE,
+  findChat,
   hostRect,
   type PaintStyle,
   type SearchBoxFrame,
@@ -52,6 +62,7 @@ import {
 } from "./selection.ts";
 import type {
   ActionEffects,
+  Click,
   Leave,
   OpenTarget,
   OperatorApplier,
@@ -113,6 +124,11 @@ export interface PromptOptions {
    * leave yet and the request is not forced.
    */
   readonly leave?: (request: Leave) => boolean;
+  /**
+   * Take the cursor back from the reader, as a click on the bar asks: the
+   * reader lets go of the keyboard and the bar keeps the mode it had.
+   */
+  readonly toPrompt?: () => void;
   /** The reader's paint, so a Visual selection uses the same colors. */
   readonly style?: PaintStyle;
   /**
@@ -131,6 +147,10 @@ interface PromptCursor {
 
 interface EditorLike {
   handleInput(data: string): void;
+  /** Pi's click handler: it moves the caret and picks the open autocomplete's row. */
+  handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
+  /** Whether Pi last gave this editor the keyboard; a dialog or an overlay takes it away. */
+  focused?: boolean;
   /** Put `text` in at the cursor, as one undo step, as a paste would. */
   insertTextAtCursor(text: string): void;
   getText(): string;
@@ -164,6 +184,8 @@ interface EditorLike {
     requestRender?(): void;
     /** Pi's last layout frame, which its fullscreen renderer keeps. */
     currentLayout?: unknown;
+    /** The transcript's scroll view, whose child is the chat the mouse lands on. */
+    getPrimaryScrollView?(): unknown;
     /** A passive overlay over the frame, which leaves the keyboard where it is. */
     showOverlay?(
       component: { render(width: number): string[] },
@@ -199,6 +221,9 @@ let promptEditor: PromptSession | undefined;
 
 /** True while the reader covers the chat: the prompt then draws no cursor. */
 let reading = false;
+
+/** Pi's chat container, once a click on it has a reader to open. */
+let chatClick: ChatLike | undefined;
 
 /** pi-tui's zero-width APC markers: the hardware cursor and the fake cursor. */
 const PI_MARKER = new RegExp(
@@ -317,6 +342,7 @@ class PromptSession {
       open: options.open ?? (async () => {}),
       interrupt: options.interrupt ?? (() => {}),
       leave: options.leave ?? (() => false),
+      toPrompt: options.toPrompt ?? (() => {}),
       style: options.style ?? DEFAULT_STYLE,
       borderTop: options.borderTop ?? null,
       borderBottom: options.borderBottom ?? null,
@@ -2276,14 +2302,14 @@ export function pasteIntoPrompt(text: string, after: boolean, count = 1): void {
  * never reach it: Pi gives them the keyboard while the prompt editor waits.
  *
  * @param ui - Pi's editor slot.
- * @param enter - Opens the reader.
+ * @param enter - Opens the reader, on the cell a click on the chat hit when one did.
  * @param options - The prompt's keymaps and the host it reaches.
  * @returns The bar's text, as the session will hold it; undefined when Pi's
  *   editor slot is not one this extension can wrap.
  */
 export function installPromptEntry(
   ui: EditorUi,
-  enter: () => void,
+  enter: (at?: Click) => void,
   options: PromptOptions,
 ): (() => string) | undefined {
   const { getEditorComponent, setEditorComponent } = ui;
@@ -2309,7 +2335,7 @@ export function installPromptEntry(
       // Without Pi's editor internals there is no NORMAL mode to keep, so the
       // prompt keeps its plain editing and the entry key is not installed.
       promptEditor = undefined;
-      return hideCursor(editor);
+      return clickable(hideCursor(editor), enter, options);
     }
     const handle = editor.handleInput.bind(editor);
     const session = new PromptSession(editor, options, handle);
@@ -2325,7 +2351,7 @@ export function installPromptEntry(
       session.handleInput(data);
     };
     paintBorders(editor, session);
-    return hideCursor(editor, session);
+    return clickable(hideCursor(editor, session), enter, options);
   };
   Object.defineProperty(factory, OURS, { value: true });
   setEditorComponent.call(ui, factory);
@@ -2531,4 +2557,88 @@ function hideCursor(editor: EditorLike, session?: PromptSession): EditorLike {
       : painted;
   };
   return editor;
+}
+
+/**
+ * Give a click on either zone the cursor of the zone it landed in.
+ *
+ * Pi's editor already puts its caret where a click on the bar lands; this adds
+ * the two halves the reader needs: a click on the bar takes the keyboard back
+ * from an open reader, and a click on the transcript opens the reader on the
+ * cell it hit.
+ *
+ * @param editor - The prompt editor, wrapped in place.
+ * @param enter - Opens the reader on the clicked cell.
+ * @param options - The prompt's host, whose `toPrompt` gives the bar its keyboard back.
+ * @returns The same editor, wrapped.
+ */
+function clickable(
+  editor: EditorLike,
+  enter: (at?: Click) => void,
+  options: PromptOptions,
+): EditorLike {
+  const handle = editor.handleMouse?.bind(editor);
+  editor.handleMouse = (
+    event: TuiMouseEvent,
+  ): TuiMouseEventResult | undefined => {
+    const result = handle?.(event);
+    if (reading && event.type === "click" && event.button === "left") {
+      options.toPrompt?.();
+    }
+    return result;
+  };
+  const render = editor.render?.bind(editor);
+  if (render === undefined) return editor;
+  let patched = false;
+  editor.render = (width: number): string[] => {
+    // Pi's chat is laid out after its first frame, which may come after the
+    // editor is built, so the patch is retried until the container is there.
+    if (!patched) patched = patchTranscript(editor, enter);
+    return render(width);
+  };
+  return editor;
+}
+
+/**
+ * Make a left click anywhere in Pi's transcript open the reader at that cell.
+ *
+ * Pi offers extensions no mouse hook, so the click is taken from the chat
+ * container. While the bar owns the keyboard a left click opens the reader and
+ * nothing else: no block under it folds. Once the reader is open, the click
+ * comes back through the same container from the reader (`offerClick`), which
+ * hands it on to Pi's own blocks, as it would without this extension. Every
+ * other event goes down to Pi as before, so a drag still selects text and a
+ * right click still does whatever the block makes of it. A click while a dialog
+ * or an overlay has the keyboard is not a move between the zones and is left
+ * alone.
+ *
+ * @param editor - The prompt editor, whose TUI holds the chat and whose focus
+ *   says whether the bar owns the keyboard.
+ * @param enter - Opens the reader on the clicked cell.
+ * @returns True once the container is patched.
+ */
+function patchTranscript(
+  editor: EditorLike,
+  enter: (at?: Click) => void,
+): boolean {
+  const chat = findChat(editor.tui);
+  if (chat === undefined) return false;
+  if (chat === chatClick) return true;
+  const handle = chat.handleMouse?.bind(chat);
+  chat.handleMouse = (
+    event: TuiMouseEvent,
+  ): TuiMouseEventResult | undefined => {
+    if (
+      !reading &&
+      editor.focused &&
+      event.type === "click" &&
+      event.button === "left"
+    ) {
+      enter({ x: event.screenX, y: event.screenY });
+      return { handled: true };
+    }
+    return handle?.(event);
+  };
+  chatClick = chat;
+  return true;
 }

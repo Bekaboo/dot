@@ -41,6 +41,7 @@ import type { SearchPrompt } from "./search.ts";
 import { compileSearch, findPosIndex, searchPositions } from "./search.ts";
 import type {
   ActionEffects,
+  Click,
   FoldAllMode,
   FoldMode,
   Leave,
@@ -88,6 +89,20 @@ interface ReaderDeps {
   lastCursor(): Pos | undefined;
   /** The mark `/marks` chose, to open on; undefined opens where the reader left. */
   startMark?: string;
+  /**
+   * The transcript cell a click on the chat opened the reader from, in the
+   * overlay's own cells; undefined opens where the reader left.
+   */
+  startClick?: Click;
+  /**
+   * Offer a click to the chat's own components, whose tool output and thinking
+   * blocks fold on a left click as they do without the reader; whatever took
+   * it is done with the click.
+   *
+   * @param event - The click as the screen reported it, in the terminal's cells.
+   * @returns Pi's result, or undefined when nothing under the click wanted it.
+   */
+  offerClick?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
   /** Marks and jumps from the session, which `/marks` and `ctrl+o` carry on with. */
   readonly record?: ReaderRecord;
   /**
@@ -153,6 +168,8 @@ export interface OverlayMount {
   readonly done: (result: undefined) => void;
   /** Where to open, when `/marks` chose a mark; undefined opens where the reader left. */
   readonly startMark?: string;
+  /** The screen cell a click on the chat opened the reader from, if one did. */
+  readonly startClick?: Click;
 }
 
 /** The overlay component: the reader state, the chat it reads and the effects it runs. */
@@ -255,6 +272,14 @@ export class ReaderView implements Component {
     this.deps.requestRender();
   }
 
+  /**
+   * Where the reader's cursor stands, which a click that leaves it keeps as the
+   * place the next opening returns to.
+   */
+  cursor(): Pos {
+    return this.state.cursor;
+  }
+
   private dispatch(next: State): void {
     const previous = this.state;
     this.state = next;
@@ -273,12 +298,23 @@ export class ReaderView implements Component {
     this.deps.sync(top, following);
   }
 
-  /** The wheel scrolls; a left click puts the cursor under the pointer. */
+  /** The wheel scrolls; a left click folds the block under it or moves the cursor. */
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "wheel") {
       this.state = scrollBy(this.state, event.wheelDelta ?? 0);
     } else if (event.type === "click" && event.button === "left") {
-      this.state = clickAt(this.state, event.x, event.y, this.styled);
+      // A block under the click keeps the meaning it has without the reader;
+      // a cell nothing takes holds the cursor, as a click in the reader does.
+      if (this.deps.offerClick?.(event) === undefined) {
+        this.state = clickAt(
+          this.state,
+          { x: event.x, y: event.y },
+          this.styled,
+        );
+      } else {
+        // The block changed the rows: keep the cursor in the one it was in.
+        this.keepIn(this.block[this.state.cursor.row], this.state.cursor.row);
+      }
     } else {
       return undefined;
     }
@@ -453,6 +489,16 @@ export class ReaderView implements Component {
       jumps: this.deps.record?.jumps,
       jumpIndex: this.deps.record?.jumpIndex,
     });
+    const click = this.deps.startClick;
+    if (click !== undefined) {
+      // A click on the transcript opened the reader: the cursor goes where it
+      // landed, in the rows the chat is showing.
+      return clickAt(
+        { ...state, top: clamp(at.top, 0, maxTop(state)) },
+        click,
+        this.styled,
+      );
+    }
     const target =
       this.deps.startMark === undefined
         ? undefined

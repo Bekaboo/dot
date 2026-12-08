@@ -12,6 +12,8 @@ import {
   CURSOR_MARKER,
   compositeTuiLine,
   sliceByColumn,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
@@ -83,6 +85,11 @@ export interface ChatTranscript {
 
 export interface ChatLike {
   children: unknown[];
+  /**
+   * Pi's own click handler, which the transcript's click wraps; absent on a
+   * container that draws nothing but its children.
+   */
+  handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
 }
 
 /** Containers already seen to draw nothing but their children, by identity. */
@@ -239,8 +246,8 @@ const isContainer = (value: unknown): value is ChatLike =>
  */
 export function findChat(tui: unknown): ChatLike | undefined {
   const scrollView = (
-    tui as { getPrimaryScrollView?(): unknown }
-  ).getPrimaryScrollView?.();
+    tui as { getPrimaryScrollView?(): unknown } | undefined
+  )?.getPrimaryScrollView?.();
   const child = (scrollView as { child?: unknown } | undefined)?.child;
   return isContainer(child) ? child : undefined;
 }
