@@ -136,7 +136,7 @@ interface ChatScroll {
   scrollTo(top: number, options?: { disableFollow?: boolean }): void;
 }
 
-/** What one chat block folds: a tool output's body, or thinking. */
+/** What one chat block folds: tool output, custom message content, or thinking. */
 type FoldKind = "block" | "thinking";
 
 /** Status text a fold reports. */
@@ -252,19 +252,38 @@ export function findChat(tui: unknown): ChatLike | undefined {
   return isContainer(child) ? child : undefined;
 }
 
+/**
+ * Any component Pi can expand and collapse, which is the test Pi itself uses to
+ * find the children a tool-output toggle reaches.
+ */
+function isExpandable(
+  child: unknown,
+): child is { setExpanded(expanded: boolean): void } {
+  return (
+    typeof (child as { setExpanded?: unknown } | null | undefined)
+      ?.setExpanded === "function"
+  );
+}
+
+/**
+ * Whether `block` is expanded.
+ *
+ * Pi's tool outputs and summaries keep the state in a public `expanded` field;
+ * the custom message and custom entry components an extension renders into keep
+ * it in the private `_expanded` field they are compiled with, so that is read
+ * too. A block that keeps it somewhere else starts collapsed, as Pi's own do.
+ */
+function isExpanded(block: object): boolean {
+  const value = block as { expanded?: unknown; _expanded?: unknown };
+  return typeof value.expanded === "boolean"
+    ? value.expanded
+    : value._expanded === true;
+}
+
 /** The fold a chat block offers, or null when it folds nothing, as `foldBlock` does. */
 function foldKind(child: unknown): FoldKind | null {
-  const value = child as {
-    expanded?: unknown;
-    setExpanded?: unknown;
-    setHideThinkingBlock?: unknown;
-  };
-  if (
-    typeof value?.setExpanded === "function" &&
-    typeof value.expanded === "boolean"
-  ) {
-    return "block";
-  }
+  if (isExpandable(child)) return "block";
+  const value = child as { setHideThinkingBlock?: unknown } | null | undefined;
   return typeof value?.setHideThinkingBlock === "function" ? "thinking" : null;
 }
 
@@ -767,8 +786,8 @@ export function visibleSlice(state: State): Slice {
 // Folding: the one stage that mutates pi's components.
 
 /**
- * Open, close or toggle what one chat block can fold: a tool output's body, or
- * an assistant message's thinking.
+ * Open, close or toggle what one chat block can fold: a tool output's body, a
+ * custom message, or an assistant message's thinking.
  *
  * @param block - The chat child under the cursor.
  * @param mode - What the key asks for.
@@ -781,13 +800,9 @@ export function foldBlock(
   hidden: boolean,
 ): FoldState | null {
   const kind = foldKind(block);
-  if (kind === "block") {
-    const target = block as {
-      readonly expanded: boolean;
-      setExpanded(value: boolean): void;
-    };
-    const next = mode === "toggle" ? !target.expanded : mode === "open";
-    target.setExpanded(next);
+  if (isExpandable(block)) {
+    const next = mode === "toggle" ? !isExpanded(block) : mode === "open";
+    block.setExpanded(next);
     return next ? "Expanded block" : "Collapsed block";
   }
   if (kind === "thinking") {

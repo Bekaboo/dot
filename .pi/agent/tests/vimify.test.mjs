@@ -4617,6 +4617,21 @@ describe("vimify", () => {
       return block;
     };
 
+    /**
+     * A block Pi expands through a state it keeps private, as the custom message
+     * and custom entry components an extension renders into do.
+     */
+    const privateExpandable = (row) => {
+      const block = {
+        _expanded: false,
+        setExpanded(next) {
+          block._expanded = next;
+        },
+        render: () => [row(block._expanded)],
+      };
+      return block;
+    };
+
     test("findChat takes the content of the chat's scroll view", () => {
       const content = container([text(["a"])]);
       assert.equal(
@@ -4872,6 +4887,25 @@ describe("vimify", () => {
       assert.equal(block.expanded, false);
       assert.equal(foldBlock(block, "toggle", false), "Expanded block");
       assert.equal(block.expanded, true);
+    });
+
+    test("an extension's custom message folds like a tool output", () => {
+      const message = privateExpandable((expanded) =>
+        expanded ? "long reminder" : "short reminder",
+      );
+      const transcript = readChat(container([text(["a"]), message]), 40);
+      const at = transcript.block[transcript.lines.length - 1];
+      assert.equal(
+        at,
+        message,
+        "its rows are its own block, not rows of the message before it",
+      );
+      assert.equal(foldBlock(at, "toggle", false), "Expanded block");
+      assert.equal(
+        foldBlock(at, "toggle", false),
+        "Collapsed block",
+        "toggling follows the state the component kept",
+      );
     });
 
     test("an assistant message folds its thinking, remembering the state it set", () => {

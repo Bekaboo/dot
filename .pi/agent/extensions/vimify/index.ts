@@ -97,8 +97,8 @@
  *   - `` g` `` and `g'` go to the same two places without changing the jump list
  *   - `/marks` picks a mark in a fuzzy finder
  * - Folds:
- *   - `za`, `zo` and `zc` toggle, open and close the tool output or the
- *     thinking of the block under the cursor
+ *   - `za`, `zo` and `zc` toggle, open and close what the block under the
+ *     cursor folds: tool output, an extension's custom message, or thinking
  *   - `zR` and `zM` open or close every block of the kind the cursor's own
  *     block folds
  * - Links and files:

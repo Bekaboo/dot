@@ -567,7 +567,7 @@ export class ReaderView implements Component {
     this.deps.paste(text, after, count, cursor);
   }
 
-  /** `za`, `zo` and `zc`: fold the thinking or tool output the cursor is in. */
+  /** `za`, `zo` and `zc`: fold what the block under the cursor offers. */
   private fold(mode: FoldMode): void {
     const row = this.state.cursor.row;
     const block = this.block[row];
@@ -578,7 +578,7 @@ export class ReaderView implements Component {
     this.deps.requestRender();
   }
 
-  /** `zR` and `zM`: fold every tool output, or every thinking block, the cursor's block folds. */
+  /** `zR` and `zM`: fold every block of the kind the cursor's own block folds. */
   private foldAll(mode: FoldAllMode): void {
     const row = this.state.cursor.row;
     const block = this.block[row];
