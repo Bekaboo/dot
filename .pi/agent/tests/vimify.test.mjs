@@ -57,6 +57,7 @@ import { MarksFinder } from "../extensions/vimify/marks.ts";
 import {
   borderPaint,
   enterInsert,
+  enterInsertAfter,
   installPromptEntry,
   pasteIntoPrompt,
   setPromptCursor,
@@ -117,7 +118,7 @@ const recordingEffects = () => {
   const calls = [];
   return {
     calls,
-    close: (insert) => void calls.push({ type: "close", insert }),
+    close: (entry) => void calls.push({ type: "close", entry }),
     interrupt: () => void calls.push({ type: "interrupt" }),
     leave: (request) => {
       calls.push(request);
@@ -133,7 +134,7 @@ const recordingEffects = () => {
   };
 };
 
-const closed = { type: "close", insert: false };
+const closed = { type: "close", entry: "normal" };
 
 /**
  * The next state, with non-enumerable views of what the action asked for:
@@ -1803,11 +1804,15 @@ describe("vimify", () => {
       });
     });
 
-    test("close leaves the reader, closeInsert leaves it into INSERT; cancel clears a selection first", () => {
+    test("close leaves the reader, closeInsert leaves it into INSERT, closeInsertAfter past the caret; cancel clears a selection first", () => {
       assert.deepEqual(act(open(), "close").effect, closed);
       assert.deepEqual(act(open(), "closeInsert").effect, {
         type: "close",
-        insert: true,
+        entry: "insert",
+      });
+      assert.deepEqual(act(open(), "closeInsertAfter").effect, {
+        type: "close",
+        entry: "append",
       });
       assert.deepEqual(act(open(), "cancel").effect, closed);
       const selected = runAll(open(), "select");
@@ -5427,7 +5432,7 @@ describe("vimify", () => {
         notify: () => {},
         style: MARK_STYLE,
         requestRender: () => {},
-        close: () => closed.push(true),
+        close: (entry) => closed.push(entry),
         interrupt: () => {},
         paste: () => {},
         readClipboard: async () => null,
@@ -5495,11 +5500,12 @@ describe("vimify", () => {
     test("close leaves the reader and closeInsert leaves it asking for INSERT", () => {
       const closed = [];
       const { view } = mount(["one"], {
-        close: (insert) => closed.push(insert),
+        close: (entry) => closed.push(entry),
       });
       view.perform("close");
       view.perform("closeInsert");
-      assert.deepEqual(closed, [false, true]);
+      view.perform("closeInsertAfter");
+      assert.deepEqual(closed, ["normal", "insert", "append"]);
     });
 
     test("putAfter and putBefore hand the system clipboard to the prompt", async () => {
@@ -6076,7 +6082,7 @@ describe("vimify", () => {
           scrolloff: 2,
           position: () => at,
           lastCursor: () => remembered,
-          close: (_insert, cursor) => {
+          close: (_entry, cursor) => {
             remembered = cursor;
           },
         });
@@ -7647,6 +7653,15 @@ describe("vimify", () => {
       enterInsert();
       at.type("!");
       assert.equal(at.text(), "alph!a");
+    });
+
+    test("enterInsertAfter puts a NORMAL prompt into INSERT past the caret", () => {
+      const at = open();
+      at.type("alpha");
+      at.leave();
+      enterInsertAfter();
+      at.type("!");
+      assert.equal(at.text(), "alpha!");
     });
 
     test("a put from the transcript lands in the prompt", () => {

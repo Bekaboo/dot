@@ -227,6 +227,16 @@ export function enterInsert(): void {
 }
 
 /**
+ * Put the prompt editor into INSERT past its caret, as its own `a` would.
+ *
+ * A plain editor is always typing already; a modal one is asked for INSERT only
+ * when it is not there.
+ */
+export function enterInsertAfter(): void {
+  promptEditor?.enterInsertAfter();
+}
+
+/**
  * The query's box, drawn as a non-capturing overlay on the rows above the
  * prompt bar: the rows are covered, not moved, and the keyboard stays on the
  * editor the query is typed into.
@@ -352,9 +362,21 @@ class PromptSession {
   /** Put the prompt in INSERT without moving its caret. */
   enterInsert(): void {
     if (this.state.mode === "insert") return;
+    this.startInsert("i");
+  }
+
+  /** Put the prompt in INSERT past its caret, as `a` does. */
+  enterInsertAfter(): void {
+    if (this.state.mode === "insert") return;
+    this.writeCursor(afterCursor(this.readState("insert")));
+    this.startInsert("a");
+  }
+
+  /** Start INSERT from the editor's caret, recording `key` for `.`. */
+  private startInsert(key: "i" | "a"): void {
     this.state = this.readState("insert");
     this.replaceOriginal = [];
-    this.insertRecord = this.replaying ? null : ["i"];
+    this.insertRecord = this.replaying ? null : [key];
     if (!this.replaying) this.redoStack = [];
     this.writeCursor(this.state.cursor);
   }

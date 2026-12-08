@@ -182,6 +182,7 @@ export const READER_KEYS = {
   // Unbound by default: `vimify.keys` can put `q` back on `close`.
   close: [],
   closeInsert: ["i"],
+  closeInsertAfter: ["a"],
   quit: ["ZZ"],
   quitForce: ["ZQ"],
   restart: ["ZR"],
@@ -331,12 +332,13 @@ const OBJECT_KINDS: Record<ObjectName, ObjectKindSpec> = {
 };
 
 /**
- * Reader actions the prompt leaves unbound: `q` has no meaning there, `i`
- * starts INSERT, `o`/`O` open lines, and a section is a transcript's block.
+ * Reader actions the prompt leaves unbound: `q` has no meaning there, `i` and
+ * `a` start INSERT, `o`/`O` open lines, and a section is a transcript's block.
  */
 const READER_ONLY: ReadonlySet<string> = new Set([
   "close",
   "closeInsert",
+  "closeInsertAfter",
   "sectionNext",
   "sectionPrev",
   "sectionEndNext",

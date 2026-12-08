@@ -327,15 +327,18 @@ export function runAction(
   }
   switch (action) {
     case "close":
-      effects.close(false, state.cursor);
+      effects.close("normal", state.cursor);
       return state;
     case "closeInsert":
-      effects.close(true, state.cursor);
+      effects.close("insert", state.cursor);
+      return state;
+    case "closeInsertAfter":
+      effects.close("append", state.cursor);
       return state;
     case "quit":
     case "quitForce":
       if (effects.leave({ type: "quit", force: action === "quitForce" })) {
-        effects.close(false, state.cursor);
+        effects.close("normal", state.cursor);
       }
       return state;
     case "restart": {
@@ -346,13 +349,13 @@ export function runAction(
         fresh: count !== undefined,
         force: count === 9,
       };
-      if (effects.leave(restart)) effects.close(false, state.cursor);
+      if (effects.leave(restart)) effects.close("normal", state.cursor);
       return state;
     }
     case "cancel":
       // The cancel keys leave a visual selection; outside one they close the reader.
       if (state.mode !== "normal") return leaveVisual(state);
-      effects.close(false, state.cursor);
+      effects.close("normal", state.cursor);
       return state;
     case "interrupt":
       // Pi's `app.interrupt`: abort the running response, tools included.

@@ -45,6 +45,7 @@ import type {
   FoldMode,
   Leave,
   OpenTarget,
+  PromptEntry,
   State,
 } from "./state.ts";
 import {
@@ -115,8 +116,8 @@ interface ReaderDeps {
   ): FoldState | null;
   notify(text: string, level: "info" | "warning" | "error"): void;
   requestRender(): void;
-  /** Leave the reader; `insert` asks the prompt to continue in INSERT. */
-  close(insert: boolean, cursor: Pos): void;
+  /** Leave the reader, leaving the prompt in `entry`. */
+  close(entry: PromptEntry, cursor: Pos): void;
   /** Abort the running response and its tools, as Pi's `app.interrupt`. */
   interrupt(): void;
   /** Leave the reader and put `text` in the prompt, as `p` or `P` would. */
@@ -197,7 +198,7 @@ export class ReaderView implements Component {
    * and Pi's own lifecycle. The view is the only layer that can do any of it.
    */
   private readonly effects: ActionEffects = {
-    close: (insert, cursor) => this.deps.close(insert, cursor),
+    close: (entry, cursor) => this.deps.close(entry, cursor),
     interrupt: () => this.deps.interrupt(),
     leave: (request) => this.deps.leave(request),
     notify: (text) => this.deps.notify(text, "warning"),

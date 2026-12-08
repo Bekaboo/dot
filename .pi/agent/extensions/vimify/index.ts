@@ -142,6 +142,7 @@ import {
 import {
   borderPaint,
   enterInsert,
+  enterInsertAfter,
   installPromptEntry,
   pasteIntoPrompt,
   setPromptCursor,
@@ -156,7 +157,7 @@ import {
   themed,
   transcriptScroll,
 } from "./rows.ts";
-import type { Leave } from "./state.ts";
+import type { Leave, PromptEntry } from "./state.ts";
 import type { Pos } from "./text.ts";
 import type { OverlayMount } from "./view.ts";
 import { ReaderView } from "./view.ts";
@@ -167,6 +168,13 @@ const OVERLAY: Record<string, unknown> = {
   maxHeight: "100%",
   margin: { top: 0, right: 0, bottom: 0, left: 0 },
   anchor: "top-left",
+};
+
+/** How a closing reader leaves the prompt: NORMAL, or INSERT as `i` or `a` would. */
+const PROMPT_ENTRY: Record<PromptEntry, () => void> = {
+  normal: () => {},
+  insert: enterInsert,
+  append: enterInsertAfter,
 };
 
 /** The reader across sessions: Pi's API, the settings, and the session to reopen on. */
@@ -490,9 +498,9 @@ class Vimify {
       requestRender: () => tui.requestRender(),
       keep: (record) => this.keep(record),
       leave: (request) => this.leave(ctx, request),
-      close: (insert, cursor) => {
+      close: (entry, cursor) => {
         this.returnToPrompt(tui, done, cursor);
-        if (insert) enterInsert();
+        PROMPT_ENTRY[entry]();
       },
       paste: (text, after, count, cursor) => {
         this.returnToPrompt(tui, done, cursor);

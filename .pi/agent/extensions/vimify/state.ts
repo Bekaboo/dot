@@ -88,14 +88,20 @@ export type Leave =
   | { type: "restart"; fresh: boolean; force: boolean };
 
 /**
+ * How the prompt takes the keyboard back when the reader closes: NORMAL, or
+ * INSERT before the caret as `i` leaves it, or past it as `a` does.
+ */
+export type PromptEntry = "normal" | "insert" | "append";
+
+/**
  * What an action asks the host to do: the reader's only door to Pi and the OS.
  *
  * Every method is synchronous, so an action runs to completion before the view
  * starts a promise or takes the overlay down; a failure is the view's to show.
  */
 export interface ActionEffects {
-  /** Take the overlay down; `insert` returns to the prompt in INSERT mode. */
-  close(insert: boolean, cursor: Pos): void;
+  /** Take the overlay down, leaving the prompt in `entry`. */
+  close(entry: PromptEntry, cursor: Pos): void;
   /** Abort the running response and its tools, as Pi's `app.interrupt`. */
   interrupt(): void;
   /** Quit or restart Pi; false when a running response blocks it. */
