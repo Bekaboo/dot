@@ -49,6 +49,7 @@ import {
   matchesOnRow,
   scopeHolds,
   searchCount,
+  typeSearchText,
 } from "./search.ts";
 import {
   copyRange,
@@ -796,6 +797,11 @@ class PromptSession {
   private inputNormal(data: string): void {
     this.syncFromEditor();
     const tokens = normalizeKey(data, KEY_OPTIONS);
+    // A chunk that names no key is still text: an IME commit or a paste
+    // arrives whole, and only the search prompt types it here.
+    if (tokens.length === 0 && this.state.mode === "search") {
+      this.state = typeSearchText(this.state, data);
+    }
     for (const token of tokens) {
       if (!this.replaying)
         this.pendingRecord.push(dataFor(tokens, data, token));

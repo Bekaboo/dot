@@ -6353,6 +6353,37 @@ describe("vimify", () => {
       );
     });
 
+    test("text that arrives in one chunk types into the query", () => {
+      /** The query line of a search opened on a fresh reader, after `chunks`. */
+      const query = (...chunks) => {
+        const { view } = mount(["你好 𠮷", "tail", "end", "more"]);
+        view.perform("fileStart");
+        view.perform("searchForward");
+        for (const chunk of chunks) view.handleInput(chunk);
+        return plain(view.render(20)[2]);
+      };
+      assert.match(
+        query("你好"),
+        /│\/你好/,
+        "an IME commit of several characters",
+      );
+      assert.match(
+        query("\x1b[200~你好\x1b[201~"),
+        /│\/你好/,
+        "a bracketed paste",
+      );
+      assert.match(
+        query("\ud842", "\udfb7"),
+        /│\/𠮷/,
+        "the halves of a character the terminal split",
+      );
+      assert.doesNotMatch(
+        query("\x1b[99X"),
+        /99X/,
+        "an escape sequence is a key",
+      );
+    });
+
     test("the live search counter updates when chat rows arrive mid-search", () => {
       const { view, chat } = mount(["alpha", "beta", "alpha", "tail"]);
       view.perform("fileStart");
@@ -7554,6 +7585,23 @@ describe("vimify", () => {
       assert.deepEqual(at.cursor(), { line: 0, col: 8 });
       at.press("searchNext");
       assert.deepEqual(at.cursor(), { line: 0, col: 0 }, "it wraps");
+    });
+
+    test("text that arrives in one chunk types into the search box", () => {
+      const at = open();
+      at.type("你好 𠮷");
+      at.leave();
+      at.press("fileStart");
+      at.press("searchForward");
+      at.wrapped.handleInput("\x1b[200~你好\x1b[201~");
+      const box = at.calls.overlays[0];
+      assert.match(
+        plain(box.component.render(box.options.width)[1]),
+        /│\/你好/,
+        "a bracketed paste types whole",
+      );
+      at.wrapped.handleInput("\r");
+      assert.deepEqual(at.cursor(), { line: 0, col: 0 });
     });
 
     test("the query is drawn in a box just above the prompt bar", () => {

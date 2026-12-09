@@ -6,6 +6,7 @@
  * so it takes a `State` and answers with the next one, like any other mode.
  */
 
+import { ESC } from "./cells.ts";
 import type { Keymap, PromptControl, PromptEdit } from "./config.ts";
 import { DEFAULT_OPTS, typedChar } from "./config.ts";
 import { jumped, jumpedFrom } from "./jumplist.ts";
@@ -24,6 +25,12 @@ import {
   selectionOnRow,
   wordAt,
 } from "./text.ts";
+
+/** A terminal's bracketed paste: the text it wraps, up to the end marker or the chunk's end. */
+const BRACKETED_PASTE = new RegExp(
+  `${ESC}\\[200~(.*?)(?:${ESC}\\[201~|$)`,
+  "s",
+);
 
 /** A query with an uppercase character is case-sensitive, vim's smartcase. */
 function isCaseSensitive(query: string): boolean {
@@ -395,17 +402,49 @@ export function handleSearchKey(
   }
   const next =
     edit === undefined ? typeInto(prompt, token) : searchEdit(prompt, edit);
-  if (next === null) return state;
+  return next === null ? state : edited(state, prompt, next);
+}
+
+/**
+ * Type the text of one chunk of terminal input that names no key: an IME
+ * commit or a paste arrives as several characters at once, which the keys of
+ * the chunk would each type alone.
+ *
+ * @param state - Reader state, with the prompt open.
+ * @param data - The chunk as the terminal sent it.
+ */
+export function typeSearchText(state: State, data: string): State {
+  const prompt = state.prompt;
+  const text = typedText(data);
+  if (prompt === null || text === "") return state;
+  return edited(state, prompt, insertAt(prompt, text));
+}
+
+/**
+ * The text a chunk of input types, or an empty string when it types none: the
+ * content of a bracketed paste, or a chunk that does not begin with a control
+ * character, which is how an IME commit of several characters arrives. An
+ * escape sequence stays a key, and a control character inside text is not part
+ * of it.
+ */
+function typedText(data: string): string {
+  const pasted = BRACKETED_PASTE.exec(data)?.[1];
+  const text = pasted ?? (/^\p{Cc}/u.test(data) ? "" : data);
+  return text.replace(/\p{Cc}/gu, "");
+}
+
+/** The prompt after one edit, with the query re-run when the text changed. */
+function edited(state: State, prompt: SearchPrompt, edit: SearchEdit): State {
   const updated: SearchPrompt = {
     ...prompt,
-    input: next.text,
-    cursor: clamp(next.cursor, 0, next.text.length),
-    kill: next.kill ?? prompt.kill,
+    input: edit.text,
+    cursor: clamp(edit.cursor, 0, edit.text.length),
+    kill: edit.kill ?? prompt.kill,
   };
   const typed: State = { ...state, prompt: updated };
   // Only text changes re-run the query; moving the cursor in the prompt must not
   // move the cursor in the transcript.
-  return next.text === prompt.input ? typed : applyQuery(typed, updated);
+  return edit.text === prompt.input ? typed : applyQuery(typed, updated);
 }
 
 /** What one editing key does to the query, as the prompt editor's keys do it. */
@@ -513,16 +552,19 @@ function searchEdit(prompt: SearchPrompt, edit: PromptEdit): SearchEdit | null {
   }
 }
 
+/** The query with `text` typed at the cursor. */
+function insertAt(prompt: SearchPrompt, text: string): SearchEdit {
+  const at = prompt.cursor;
+  return {
+    text: prompt.input.slice(0, at) + text + prompt.input.slice(at),
+    cursor: at + text.length,
+  };
+}
+
 /** The query with the character `token` types at the cursor; null for a key that types none. */
 function typeInto(prompt: SearchPrompt, token: string): SearchEdit | null {
   const char = typedChar(token);
-  if (char === null) return null;
-  const at = prompt.cursor;
-  const text = prompt.input;
-  return {
-    text: text.slice(0, at) + char + text.slice(at),
-    cursor: at + char.length,
-  };
+  return char === null ? null : insertAt(prompt, char);
 }
 
 /**

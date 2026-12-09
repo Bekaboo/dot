@@ -38,7 +38,12 @@ import {
   withCursorMarker,
 } from "./rows.ts";
 import type { SearchPrompt } from "./search.ts";
-import { compileSearch, findPosIndex, searchPositions } from "./search.ts";
+import {
+  compileSearch,
+  findPosIndex,
+  searchPositions,
+  typeSearchText,
+} from "./search.ts";
 import type {
   ActionEffects,
   Click,
@@ -239,7 +244,8 @@ export class ReaderView implements Component {
   };
 
   handleInput(data: string): void {
-    for (const token of this.deps.normalize(data)) {
+    const tokens = this.deps.normalize(data);
+    for (const token of tokens) {
       this.dispatch(
         handleKey(
           this.state,
@@ -249,6 +255,11 @@ export class ReaderView implements Component {
           this.styled,
         ),
       );
+    }
+    // A chunk that names no key is still text: an IME commit or a paste
+    // arrives whole, and only the search prompt types it.
+    if (tokens.length === 0 && this.state.mode === "search") {
+      this.dispatch(typeSearchText(this.state, data));
     }
     this.deps.requestRender();
   }
