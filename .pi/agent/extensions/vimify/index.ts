@@ -130,13 +130,8 @@ import type {
 import { openTarget } from "./actions.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Config, Settings } from "./config.ts";
-import {
-  compileConfig,
-  compileSearchKeys,
-  KEY_OPTIONS,
-  loadSettings,
-  normalizeKey,
-} from "./config.ts";
+import { compileConfig, loadSettings } from "./config.ts";
+import { compileSearchKeys, KEY_OPTIONS, normalizeKey } from "./keys.ts";
 import type { ReaderRecord } from "./marks.ts";
 import {
   MarksFinder,

@@ -14,9 +14,9 @@ import {
   SCREEN_EDGES,
   screenRow,
 } from "./actions.ts";
-import type { Action, Keymap, Resolution } from "./config.ts";
-import { resolveKeys, typedChar } from "./config.ts";
 import { jumped } from "./jumplist.ts";
+import type { Action, Keymap, Resolution } from "./keys.ts";
+import { resolveKeys, typedChar } from "./keys.ts";
 import { markChar, markPos, setMark } from "./marks.ts";
 import { handleSearchKey } from "./search.ts";
 import { charRange, copyRange, copyRows, linewiseRows } from "./selection.ts";

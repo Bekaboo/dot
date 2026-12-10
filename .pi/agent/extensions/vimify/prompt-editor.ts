@@ -20,17 +20,16 @@ import {
 import { runAction } from "./actions.ts";
 import { ESC, ESCAPE, GRAPHEMES } from "./cells.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
-import type { Action, Keymap, ModeOf } from "./config.ts";
+import { DEFAULT_OPTS, literalColor } from "./config.ts";
+import { handleKey, opensOperator, type ZoneRunner } from "./dispatch.ts";
+import type { Action, Keymap, ModeOf } from "./keys.ts";
 import {
-  DEFAULT_OPTS,
   KEY_OPTIONS,
-  literalColor,
   normalizeKey,
   promptKeymap,
   resolveKeys,
   typedChar,
-} from "./config.ts";
-import { handleKey, opensOperator, type ZoneRunner } from "./dispatch.ts";
+} from "./keys.ts";
 import { autowrapLine, reflowLines } from "./reflow.ts";
 import { keepRegister, lastRegister } from "./register.ts";
 import {

@@ -11,7 +11,8 @@ import { fuzzyFilter, Input, truncateToWidth } from "@earendil-works/pi-tui";
 
 import { listRow, padLeft } from "../utils/overlay.ts";
 import { PAGE_PADDING_X, windowStart } from "../utils/page.ts";
-import { isRecord, typedChar } from "./config.ts";
+import { isRecord } from "./config.ts";
+import { typedChar } from "./keys.ts";
 import type { ActionEffects, Mark, State } from "./state.ts";
 import { clampCol, lastRow } from "./state.ts";
 import type { Pos } from "./text.ts";

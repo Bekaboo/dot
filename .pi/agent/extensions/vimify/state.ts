@@ -7,7 +7,8 @@
  */
 
 import { cells, GRAPHEMES, PRINTABLE_ASCII } from "./cells.ts";
-import { type Action, DEFAULT_OPTS } from "./config.ts";
+import { DEFAULT_OPTS } from "./config.ts";
+import type { Action } from "./keys.ts";
 import type { SearchPrompt } from "./search.ts";
 import type { Bounds, CharMotion, Pos } from "./text.ts";
 import { clamp } from "./text.ts";

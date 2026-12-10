@@ -16,9 +16,9 @@ import type {
 } from "@earendil-works/pi-tui";
 
 import { runAction } from "./actions.ts";
-import type { Action, Keymap, ModeOf } from "./config.ts";
-import { transcriptKeymap } from "./config.ts";
 import { handleKey } from "./dispatch.ts";
+import type { Action, Keymap, ModeOf } from "./keys.ts";
+import { transcriptKeymap } from "./keys.ts";
 import type { ReaderRecord } from "./marks.ts";
 import { markPos, marksOf, recordChanged, recordOf } from "./marks.ts";
 import { lastRegister } from "./register.ts";

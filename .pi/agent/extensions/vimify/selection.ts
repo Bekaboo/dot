@@ -6,7 +6,7 @@
  * the host through `ActionEffects`, which the view passes in.
  */
 
-import type { Action } from "./config.ts";
+import type { Action } from "./keys.ts";
 import { keepRegister } from "./register.ts";
 import {
   type ActionEffects,

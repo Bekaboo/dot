@@ -12,8 +12,8 @@ import { isAbsolute, join, resolve } from "node:path";
 
 import type { TUI } from "@earendil-works/pi-tui";
 
-import type { Action } from "./config.ts";
 import { jumped, jumpTo, walkJumps } from "./jumplist.ts";
+import type { Action } from "./keys.ts";
 import {
   openSearch,
   repeatSearch,

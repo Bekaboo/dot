@@ -7,9 +7,10 @@
  */
 
 import { ESC } from "./cells.ts";
-import type { Keymap, PromptControl, PromptEdit } from "./config.ts";
-import { DEFAULT_OPTS, typedChar } from "./config.ts";
+import { DEFAULT_OPTS } from "./config.ts";
 import { jumped, jumpedFrom } from "./jumplist.ts";
+import type { Keymap, PromptControl, PromptEdit } from "./keys.ts";
+import { typedChar } from "./keys.ts";
 import { leaveVisual, selectedText, selectionBounds } from "./selection.ts";
 import type { ActionEffects, Mode, State } from "./state.ts";
 import { clusterStarts, move } from "./state.ts";

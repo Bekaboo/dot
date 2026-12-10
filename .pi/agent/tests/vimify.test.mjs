@@ -24,17 +24,19 @@ import {
   runCharSearch,
 } from "../extensions/vimify/actions.ts";
 import {
-  canonicalKeyId,
   compileEditorKeys,
   compileKeys,
   DEFAULT_KEYS,
   DEFAULT_OPTS,
   loadConfig,
+  readConfig,
+} from "../extensions/vimify/config.ts";
+import {
+  canonicalKeyId,
   normalizeKey,
   parseKeySpec,
-  readConfig,
   resolveKeys as resolveKeysOf,
-} from "../extensions/vimify/config.ts";
+} from "../extensions/vimify/keys.ts";
 
 /**
  * Resolve one key against a compiled table, by the name it completes: a keymap
