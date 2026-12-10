@@ -674,14 +674,24 @@ describe("vimify", () => {
       assert.equal(linkAt("see docs now", 0, 5), null, "a row with no link");
       const wide = `see ${hyperlink("https://x", "中文")} now`;
       assert.equal(
-        linkAt(wide, 0, 6),
+        linkAt(wide, 0, 4),
         "https://x",
-        "a wide label's second column",
+        "a wide label's first cell",
       );
-      assert.equal(linkAt(wide, 0, 8), null);
+      assert.equal(linkAt(wide, 0, 5), "https://x", "a wide label's last cell");
+      assert.equal(linkAt(wide, 0, 6), null, "the space after it");
+      const afterWide = `中文 ${hyperlink("https://x", "label")} now`;
+      assert.equal(linkAt(afterWide, 0, 2), null, "the space before it");
+      assert.equal(linkAt(afterWide, 0, 3), "https://x");
+      assert.equal(
+        linkAt(afterWide, 0, 7),
+        "https://x",
+        "the label's last cell",
+      );
+      assert.equal(linkAt(afterWide, 0, 8), null, "the space after it");
     });
 
-    test("a link's target is a column of the reader's own text, Pi's pad left out", () => {
+    test("a link's target is an offset of the reader's own text, Pi's pad left out", () => {
       const row = ` ${hyperlink("mailto:me@example.com", "me")}`;
       assert.equal(linkAt(row, 1, 0), "mailto:me@example.com");
       assert.equal(linkAt(row, 1, 2), null);

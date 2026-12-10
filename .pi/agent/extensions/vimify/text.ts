@@ -1459,7 +1459,7 @@ const HYPERLINK = new RegExp(
  *
  * @param styled - The chat's own rendering of the row, escapes and Pi's pad included.
  * @param pad - Columns Pi pads the row's text with, which the reader's text leaves out.
- * @param col - Column of the target, counted in the reader's own text.
+ * @param col - Offset in the reader's own text of the cell to test.
  */
 export function linkAt(
   styled: string,
@@ -1467,16 +1467,14 @@ export function linkAt(
   col: number,
 ): string | null {
   let url = "";
-  let used = 0;
   for (const item of items(styled)) {
     if ("esc" in item) {
       const match = HYPERLINK.exec(item.esc);
       if (match !== null) url = match[1];
       continue;
     }
-    const start = used - pad;
-    if (url !== "" && col >= start && col < start + item.width) return url;
-    used += item.width;
+    const start = item.offset - pad;
+    if (url !== "" && col >= start && col < start + item.units) return url;
   }
   return null;
 }
