@@ -1,5 +1,5 @@
 /**
- * Markdown-aware reflow for `gq` and `gw`.
+ * Markdown-aware reflow (`gq`/`gw`), INSERT autowrap, and smart indentation.
  *
  * The rows are wrapped to a column width, keeping the structure the text has as
  * Markdown: a list item hangs its continuation rows under the item's own text,
@@ -174,6 +174,98 @@ export function autowrapLine(
     row: row + 1,
     col: Math.max(hang.length, hang.length + col - at - 1 - dropped),
   };
+}
+
+/** Leading horizontal whitespace of a row. */
+export function leadingIndent(line: string): string {
+  return INDENT.exec(line)?.[0] ?? "";
+}
+
+/**
+ * Leading whitespace for `row` in `lines` when `vimify.opts.smartindent` is on.
+ *
+ * Inside a fenced code block the carried indent is kept without applying
+ * Markdown list rules. Immediately after a list item (unless `row` already
+ * begins with a list marker), continuation rows align under the item's text,
+ * including past a task-list checkbox. After a blank line following a list
+ * item, a deeper carried indent snaps to `listIndent + shiftwidth`.
+ *
+ * @param lines - Buffer rows, including `row` at its position.
+ * @param row - The row whose indent is computed.
+ * @param shiftwidth - Columns one indent step is, `vimify.opts.shiftwidth`.
+ * @param carried - Inherited leading whitespace before Markdown rules run.
+ */
+export function smartIndent(
+  lines: readonly string[],
+  row: number,
+  shiftwidth: number,
+  carried: string,
+): string {
+  const prevNonBlank = prevNonBlankRow(lines, row - 1);
+  if (prevNonBlank === -1) return carried;
+  if (inFence(lines, row - 1)) {
+    const prev = lines[row - 1] ?? "";
+    const item = listItemIndent(prev);
+    if (item !== null && fenceOpen(splitPrefix(prev)) !== null) {
+      return item.hang;
+    }
+    return carried;
+  }
+  const current = lines[row] ?? "";
+  if (prevNonBlank === row - 1 && listItemIndent(current) === null) {
+    const item = listItemIndent(lines[prevNonBlank] ?? "");
+    if (item !== null) return item.hang;
+    return carried;
+  }
+  if ((lines[row - 1] ?? "").trim() === "") {
+    const item = enclosingListItem(lines, prevNonBlank);
+    if (item !== null && carried.length > item.base.length) {
+      return item.base + " ".repeat(shiftwidth);
+    }
+  }
+  return carried;
+}
+
+/** The nearest non-blank row at or above `from`, or -1 when none exists. */
+function prevNonBlankRow(lines: readonly string[], from: number): number {
+  for (let at = from; at >= 0; at--) {
+    if ((lines[at] ?? "").trim() !== "") return at;
+  }
+  return -1;
+}
+
+/**
+ * Leading indent and continuation hang of a list item (outside a blockquote),
+ * or null when the row does not open a list item.
+ */
+function listItemIndent(
+  line: string,
+): { readonly base: string; readonly hang: string } | null {
+  const list = LIST.exec(line);
+  if (list === null) return null;
+  const base = list[1];
+  let marker = list[2] + list[3];
+  const body = line.slice(list[0].length);
+  const task = TASK.exec(body);
+  if (task !== null && !/\d/.test(list[2])) marker += task[0];
+  return { base, hang: base + " ".repeat(marker.length) };
+}
+
+/**
+ * The list item opening the block that `from` belongs to, walking back until a
+ * blank row, or null when that block is not a list item.
+ */
+function enclosingListItem(
+  lines: readonly string[],
+  from: number,
+): { readonly base: string; readonly hang: string } | null {
+  for (let at = from; at >= 0; at--) {
+    const line = lines[at] ?? "";
+    if (line.trim() === "") return null;
+    const item = listItemIndent(line);
+    if (item !== null && !inFence(lines, at)) return item;
+  }
+  return null;
 }
 
 /**

@@ -739,6 +739,8 @@ export interface Config {
   readonly textwidth: number;
   /** Whether INSERT wraps at `textwidth` as it types. */
   readonly autowrap: boolean;
+  /** Whether new lines and line changes preserve Markdown-aware indentation. */
+  readonly smartindent: boolean;
   /** Whether an uppercase character in the query makes a search case-sensitive. */
   readonly smartcase: boolean;
   /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
@@ -997,6 +999,8 @@ export interface Opts {
   readonly textwidth: number;
   /** Whether INSERT wraps at `textwidth` as it types, vim's `formatoptions` `t`. */
   readonly autowrap: boolean;
+  /** Whether new lines and line changes preserve Markdown-aware indentation. */
+  readonly smartindent: boolean;
   /**
    * Whether an uppercase character in the query makes a search case-sensitive,
    * vim's `smartcase` over its `ignorecase`. Without it a search is always
@@ -1019,6 +1023,7 @@ export const DEFAULT_OPTS: Opts = {
   shiftwidth: 2,
   textwidth: 79,
   autowrap: false,
+  smartindent: false,
   smartcase: true,
   insertBorder: { top: "thinkingMedium", bottom: "thinkingMedium" },
 };
@@ -1134,6 +1139,7 @@ export function compileConfig(settings: Settings): Config {
     shiftwidth: settings.opts.shiftwidth,
     textwidth: settings.opts.textwidth,
     autowrap: settings.opts.autowrap,
+    smartindent: settings.opts.smartindent,
     smartcase: settings.opts.smartcase,
     insertBorder: settings.opts.insertBorder,
     keys: {
@@ -1222,6 +1228,7 @@ function optsSetting(value: unknown): Opts {
     shiftwidth: countSetting("shiftwidth", opts.shiftwidth, 1, "columns"),
     textwidth: countSetting("textwidth", opts.textwidth, 1, "columns"),
     autowrap: booleanSetting("autowrap", opts.autowrap),
+    smartindent: booleanSetting("smartindent", opts.smartindent),
     smartcase: booleanSetting("smartcase", opts.smartcase),
     // Half a border is still a border: its two lines merge with their defaults
     // one by one, unlike the scalars a spread replaces whole.
@@ -1254,7 +1261,7 @@ function countSetting(
  * @throws Error naming the option when the value is anything else.
  */
 function booleanSetting(
-  name: "autowrap" | "smartcase",
+  name: "autowrap" | "smartindent" | "smartcase",
   value: unknown,
 ): boolean {
   if (typeof value !== "boolean") {

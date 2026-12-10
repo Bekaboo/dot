@@ -30,7 +30,12 @@ import {
   resolveKeys,
   typedChar,
 } from "./keys.ts";
-import { autowrapLine, reflowLines } from "./reflow.ts";
+import {
+  autowrapLine,
+  leadingIndent,
+  reflowLines,
+  smartIndent,
+} from "./reflow.ts";
 import {
   keepRegister,
   lastRegister,
@@ -115,6 +120,8 @@ export interface PromptOptions {
   readonly textwidth?: number;
   /** Whether INSERT wraps at `textwidth` as it types; `vimify.opts.autowrap`. */
   readonly autowrap?: boolean;
+  /** Whether new lines and line changes preserve Markdown-aware indentation; `vimify.opts.smartindent`. */
+  readonly smartindent?: boolean;
   /** Whether an uppercase character in the query makes a search case-sensitive; `vimify.opts.smartcase`. */
   readonly smartcase?: boolean;
   readonly readClipboard?: ClipboardReader;
@@ -310,6 +317,8 @@ class PromptSession {
   private replaceOriginal: readonly string[] = [];
   /** INSERT's keys held while a longer sequence may still complete. */
   private insertKeys: HeldKey[] = [];
+  /** Row whose whitespace was seeded by smartindent and not yet typed on. */
+  private autoIndentedRow: number | null = null;
   /** Raw keys typed since the last complete command, for `.`. */
   private pendingRecord: string[] = [];
   /** The keys of the change being typed, from its command through its text. */
@@ -353,6 +362,7 @@ class PromptSession {
       shiftwidth: options.shiftwidth ?? DEFAULT_OPTS.shiftwidth,
       textwidth: options.textwidth ?? DEFAULT_OPTS.textwidth,
       autowrap: options.autowrap ?? DEFAULT_OPTS.autowrap,
+      smartindent: options.smartindent ?? DEFAULT_OPTS.smartindent,
       smartcase: options.smartcase ?? DEFAULT_OPTS.smartcase,
       readClipboard: options.readClipboard ?? readClipboard,
       copy: options.copy ?? writeClipboard,
@@ -370,6 +380,10 @@ class PromptSession {
     const hooks: PromptHooks = {
       shiftwidth: this.options.shiftwidth,
       textwidth: this.options.textwidth,
+      smartindent: this.options.smartindent,
+      noteAutoIndent: (row) => {
+        this.autoIndentedRow = row;
+      },
       undo: () => this.undo(),
       redo: () => this.redo(),
       repeat: (_state, count) => this.repeatChange(count),
@@ -382,10 +396,7 @@ class PromptSession {
       historyStep: (direction) => this.historyStep(direction),
     };
     this.runner = promptRunner(hooks);
-    this.operator = promptOperator(
-      this.options.shiftwidth,
-      this.options.textwidth,
-    );
+    this.operator = promptOperator(hooks);
   }
 
   /** Whether this key leaves the prompt for the transcript. */
@@ -430,6 +441,7 @@ class PromptSession {
   private startInsert(key: "i" | "a"): void {
     this.state = this.readState("insert");
     this.insertKeys = [];
+    this.autoIndentedRow = null;
     this.replaceOriginal = [];
     this.insertRecord = this.replaying ? null : [key];
     if (!this.replaying) this.redoStack = [];
@@ -537,6 +549,7 @@ class PromptSession {
     this.syncInsert();
     // The dispatcher resolves the whole sequence, as the keymap just did.
     this.state = { ...this.state, pending: held };
+    this.autoIndentedRow = null;
     const before = this.editor.getText();
     const next = handleKey(this.state, this.effects, token, keymap, [], {
       run: this.runner,
@@ -564,7 +577,7 @@ class PromptSession {
     this.collapseBlockUndo();
   }
 
-  /** Type one INSERT key's text: Pi's editor gets it, and autowrap wraps it. */
+  /** Type one INSERT key's text: Pi's editor gets it, then smartindent or autowrap runs. */
   private typeInsert(data: string, tokens: readonly string[]): void {
     // Typing sets the column the caret is in, as it does in vim.
     this.state = { ...this.state, wantCol: null };
@@ -572,9 +585,91 @@ class PromptSession {
       this.replaceKey(data, tokens);
       return;
     }
+    const autoRow = this.autoIndentedRow;
+    this.autoIndentedRow = null;
+    const before = this.newlineBefore(tokens);
     this.recordInsert(data);
     this.forwardKey(data);
+    if (before !== null && this.applySmartIndent(before, autoRow)) return;
     this.autowrap(tokens);
+  }
+
+  /** Snapshot taken before forwarding a special INSERT key that may split a line. */
+  private newlineBefore(
+    tokens: readonly string[],
+  ): { readonly count: number; readonly row: number } | null {
+    if (!this.options.smartindent) return null;
+    if (this.editor.isShowingAutocomplete?.()) return null;
+    const token = tokens[0];
+    if (tokens.length !== 1 || token === undefined || !isSpecial(token)) {
+      return null;
+    }
+    const store = this.editor.state;
+    if (store === undefined) return null;
+    return { count: store.lines.length, row: store.cursorLine };
+  }
+
+  /**
+   * Apply Markdown-aware indentation when Pi's editor just split `before.row`
+   * into `before.row` and `before.row + 1`.
+   *
+   * @returns Whether a newline split was detected and handled.
+   */
+  private applySmartIndent(
+    before: { readonly count: number; readonly row: number },
+    autoRow: number | null,
+  ): boolean {
+    const store = this.editor.state;
+    if (store === undefined) return false;
+    const row = before.row + 1;
+    if (
+      store.lines.length !== before.count + 1 ||
+      store.cursorLine !== row ||
+      store.cursorCol !== 0
+    ) {
+      return false;
+    }
+    const lines = [...store.lines];
+    const head = lines[before.row] ?? "";
+    const tailRaw = lines[row] ?? "";
+    // Splitting inside leading whitespace before text keeps that line's full
+    // indent on the moved text and leaves the row above empty.
+    if (head.trim() === "" && tailRaw.trim() !== "") {
+      const indent = head + leadingIndent(tailRaw);
+      lines[before.row] = "";
+      lines[row] = indent + tailRaw.trimStart();
+      this.replaceLines(lines);
+      this.writeCursor({ row, col: indent.length });
+      return true;
+    }
+    let carried = leadingIndent(head);
+    if (autoRow === before.row && head.trim() === "" && tailRaw.trim() === "") {
+      carried = head;
+      lines[before.row] = "";
+    }
+    const tail = tailRaw.trimStart();
+    lines[row] = tail;
+    const indent = smartIndent(lines, row, this.options.shiftwidth, carried);
+    lines[row] = indent + tail;
+    this.replaceLines(lines);
+    this.writeCursor({ row, col: indent.length });
+    if (tail === "" && indent !== "") this.autoIndentedRow = row;
+    return true;
+  }
+
+  /** Strip untouched auto-inserted whitespace on the current blank row. */
+  private stripAutoIndent(): void {
+    const row = this.autoIndentedRow;
+    this.autoIndentedRow = null;
+    if (row === null) return;
+    const store = this.editor.state;
+    if (store === undefined || store.cursorLine !== row) return;
+    const line = store.lines[row] ?? "";
+    if (line === "" || line.trim() !== "") return;
+    const lines = [...store.lines];
+    lines[row] = "";
+    this.replaceLines(lines);
+    this.writeCursor({ row, col: 0 });
   }
 
   /** Type the keys held for a sequence that no later key completed. */
@@ -705,6 +800,7 @@ class PromptSession {
    */
   private endInsert(state: State): State {
     this.insertKeys = [];
+    this.autoIndentedRow = null;
     if (!this.replaying && this.insertRecord !== null) {
       this.lastChange = this.insertRecord;
     }
@@ -723,6 +819,7 @@ class PromptSession {
 
   /** Leave INSERT or REPLACE, moving the cursor onto the character before it. */
   private finishInsert(): void {
+    this.stripAutoIndent();
     const finished = this.endInsert(this.readState("normal"));
     const col = finished.cursor.col > 0 ? finished.cursor.col - 1 : 0;
     this.state = move(finished, {
@@ -825,6 +922,7 @@ class PromptSession {
         if (isSpecial(token)) this.forwardKey(data);
         break;
       }
+      this.autoIndentedRow = null;
       const before = this.editor.getText();
       const next = handleKey(
         this.state,
@@ -1603,6 +1701,10 @@ interface PromptHooks {
   readonly shiftwidth: number;
   /** Columns `gq` and `gw` wrap prose to. */
   readonly textwidth: number;
+  /** Whether new lines and line changes preserve Markdown-aware indentation. */
+  readonly smartindent: boolean;
+  /** Record a blank row whose whitespace was seeded by smartindent. */
+  noteAutoIndent(row: number): void;
   /** Take the editor back one change. */
   undo(): State;
   /** Put back the change the last undo took away. */
@@ -1695,20 +1797,14 @@ function promptRunner(hooks: PromptHooks): ZoneRunner {
 /**
  * The prompt's operator: yank, delete, change, shift or reformat the range it
  * found.
- *
- * @param shiftwidth - Columns a shift adds, `vimify.opts.shiftwidth`.
- * @param textwidth - Columns a reflow wraps to, `vimify.opts.textwidth`.
  */
-function promptOperator(
-  shiftwidth: number,
-  textwidth: number,
-): OperatorApplier {
+function promptOperator(hooks: PromptHooks): OperatorApplier {
   return (state, effects, action, range) => {
     if (range === null) {
       effects.notify(nothingTo(action));
       return clearOperator(state);
     }
-    return applyOperator(state, effects, action, range, shiftwidth, textwidth);
+    return applyOperator(state, effects, action, range, hooks);
   };
 }
 
@@ -1718,8 +1814,7 @@ function applyOperator(
   effects: ActionEffects,
   action: Action,
   range: OperatorRange,
-  shiftwidth: number,
-  textwidth: number,
+  hooks: PromptHooks,
 ): State {
   if (action === "yank") {
     return range.linewise
@@ -1734,14 +1829,14 @@ function applyOperator(
         : deleteChars(kept, range.start, range.end);
     }
     return range.linewise
-      ? changeRows(kept, range.start.row, range.end.row)
+      ? changeRows(kept, range.start.row, range.end.row, hooks)
       : changeChars(kept, range.start, range.end);
   }
   if (action === "lowerCase" || action === "upperCase") {
     return transformRange(state, range, action === "lowerCase");
   }
   if (action === "reflow" || action === "reflowKeep") {
-    return reflowRange(state, range, textwidth);
+    return reflowRange(state, range, hooks.textwidth);
   }
   // A shift takes whole rows, whatever motion or object found the range.
   if (action === "indentLine" || action === "outdentLine") {
@@ -1750,7 +1845,7 @@ function applyOperator(
       range.start.row,
       range.end.row,
       action === "indentLine" ? 1 : -1,
-      shiftwidth,
+      hooks.shiftwidth,
     );
   }
   return clearOperator(state);
@@ -1834,11 +1929,11 @@ function runEdit(
     case "openBelow":
       if (isVisualMode(state.mode))
         return runAction(state, "swapEnds", effects);
-      return openLine(state, state.cursor.row + 1);
+      return openLine(state, state.cursor.row + 1, hooks);
     case "openAbove":
       if (isVisualMode(state.mode))
         return runAction(state, "swapSides", effects);
-      return openLine(state, state.cursor.row);
+      return openLine(state, state.cursor.row, hooks);
     case "replaceMode":
       return { ...state, mode: "replace", cursor: state.cursor };
     case "delete":
@@ -1890,6 +1985,7 @@ function runEdit(
         rememberRows(state, effects, state.cursor.row, end),
         state.cursor.row,
         end,
+        hooks,
       );
     }
     case "changeToEnd":
@@ -2013,12 +2109,19 @@ function insertAt(state: State, at: Pos): State {
   return { ...state, mode: "insert", cursor: at, wantCol: null };
 }
 
-/** Open a new empty row at `row` and type on it. */
-function openLine(state: State, row: number): State {
-  const at = insertAt(state, { row, col: 0 });
+/** Open a new row at `row` and type on it, indenting when `smartindent` is on. */
+function openLine(state: State, row: number, hooks: PromptHooks): State {
   const lines = [...state.lines];
   lines.splice(row, 0, "");
-  return { ...at, lines, cursor: { row, col: 0 } };
+  let indent = "";
+  if (hooks.smartindent) {
+    const carried = leadingIndent(state.lines[state.cursor.row] ?? "");
+    indent = smartIndent(lines, row, hooks.shiftwidth, carried);
+    lines[row] = indent;
+    if (indent !== "") hooks.noteAutoIndent(row);
+  }
+  const at = insertAt(state, { row, col: indent.length });
+  return { ...at, lines, cursor: { row, col: indent.length } };
 }
 
 /** Remove `start` through `end` as characters, keeping the rows around them. */
@@ -2056,16 +2159,38 @@ function deleteRows(state: State, start: number, end: number): State {
   return place(state, lines, firstNonBlank({ ...state, lines }, row));
 }
 
-/** Clear whole rows into one empty row and start typing on it. */
-function changeRows(state: State, start: number, end: number): State {
+/** Clear whole rows into one row and start typing on it, preserving indent when `smartindent` is on. */
+function changeRows(
+  state: State,
+  start: number,
+  end: number,
+  hooks: PromptHooks,
+): State {
   const [from, to] = orderedRows(state, start, end);
+  const original = state.lines[from] ?? "";
   const lines = [...state.lines];
   lines.splice(from, to - from + 1, "");
+  let indent = "";
+  if (hooks.smartindent) {
+    if (original.trim() !== "") {
+      indent = leadingIndent(original);
+    } else {
+      const carried =
+        original !== ""
+          ? original
+          : from > 0
+            ? leadingIndent(lines[from - 1] ?? "")
+            : "";
+      indent = smartIndent(lines, from, hooks.shiftwidth, carried);
+    }
+    lines[from] = indent;
+    if (indent !== "") hooks.noteAutoIndent(from);
+  }
   return {
     ...state,
     lines,
     mode: "insert",
-    cursor: { row: from, col: 0 },
+    cursor: { row: from, col: indent.length },
     wantCol: null,
   };
 }
@@ -2089,7 +2214,7 @@ function changeSelection(state: State, hooks: PromptHooks): State {
   if (bounds.block) return hooks.changeBlock(state);
   const left = leaveVisual(state);
   if (bounds.linewise) {
-    return changeRows(left, bounds.start.row, bounds.end.row);
+    return changeRows(left, bounds.start.row, bounds.end.row, hooks);
   }
   return changeChars(left, bounds.start, bounds.end);
 }

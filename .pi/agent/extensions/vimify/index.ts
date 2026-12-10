@@ -232,6 +232,7 @@ class Vimify {
           shiftwidth: this.config.shiftwidth,
           textwidth: this.config.textwidth,
           autowrap: this.config.autowrap,
+          smartindent: this.config.smartindent,
           smartcase: this.config.smartcase,
           readClipboard,
           copy: writeClipboard,
