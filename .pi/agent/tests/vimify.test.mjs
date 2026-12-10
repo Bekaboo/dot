@@ -1814,10 +1814,13 @@ describe("vimify", () => {
         "the operator alone copies nothing yet",
       );
       const copied = hit(yanked.state, yank, keymap);
-      assert.equal(copied.state.register, "tail\n");
+      assert.deepEqual(copied.state.register, {
+        text: "tail\n",
+        shape: "line",
+      });
       assert.deepEqual(hit(copied.state, putAfter, keymap).effect, {
         type: "paste",
-        register: "tail\n",
+        register: { text: "tail\n", shape: "line" },
         after: true,
         count: 1,
       });
@@ -4803,7 +4806,7 @@ describe("vimify", () => {
         follow: false,
       });
       const yanked = runAction(state, "yankToEnd", recordingEffects());
-      assert.equal(yanked.register, source);
+      assert.deepEqual(yanked.register, { text: source, shape: "char" });
     });
 
     test("a leaf that only forwards rendering is followed to its text", () => {
@@ -5612,17 +5615,18 @@ describe("vimify", () => {
       const pasted = [];
       const { view } = mount(["alpha"], {
         readClipboard: async () => "copied elsewhere",
-        paste: (text, after, count, cursor) =>
-          pasted.push([text, after, count, cursor]),
+        paste: (register, after, count, cursor) =>
+          pasted.push([register, after, count, cursor]),
       });
       view.perform("putAfter");
       view.perform("putBefore");
       view.perform("putAfter", 100);
       await tick();
+      const elsewhere = { text: "copied elsewhere", shape: "char" };
       assert.deepEqual(pasted, [
-        ["copied elsewhere", true, 1, { row: 0, col: 0 }],
-        ["copied elsewhere", false, 1, { row: 0, col: 0 }],
-        ["copied elsewhere", true, 100, { row: 0, col: 0 }],
+        [elsewhere, true, 1, { row: 0, col: 0 }],
+        [elsewhere, false, 1, { row: 0, col: 0 }],
+        [elsewhere, true, 100, { row: 0, col: 0 }],
       ]);
     });
 
@@ -5639,8 +5643,8 @@ describe("vimify", () => {
           ready = true;
         },
         readClipboard: async () => (ready ? "alpha\n" : null),
-        paste: (text, after, count, cursor) =>
-          pasted.push([text, after, count, cursor]),
+        paste: (register, after, count, cursor) =>
+          pasted.push([register, after, count, cursor]),
       });
       view.perform("yankLine");
       view.perform("putAfter");
@@ -5648,7 +5652,9 @@ describe("vimify", () => {
       assert.deepEqual(pasted, [], "the read waits for the write");
       release();
       await tick();
-      assert.deepEqual(pasted, [["alpha\n", true, 1, { row: 0, col: 0 }]]);
+      assert.deepEqual(pasted, [
+        [{ text: "alpha\n", shape: "line" }, true, 1, { row: 0, col: 0 }],
+      ]);
     });
 
     test("a put with an empty clipboard says so and keeps the reader open", async () => {
@@ -5668,7 +5674,7 @@ describe("vimify", () => {
     });
 
     test("a put with no clipboard to read falls back to the last yank", async () => {
-      keepRegister("");
+      keepRegister("", "char");
       const pasted = [];
       const notices = [];
       const { view } = mount(["alpha"], {
@@ -5686,10 +5692,27 @@ describe("vimify", () => {
       view.perform("putAfter");
       view.perform("putBefore");
       await tick();
+      const rows = { text: "alpha\n", shape: "line" };
       assert.deepEqual(pasted, [
-        ["alpha\n", true, 1, { row: 0, col: 0 }],
-        ["alpha\n", false, 1, { row: 0, col: 0 }],
+        [rows, true, 1, { row: 0, col: 0 }],
+        [rows, false, 1, { row: 0, col: 0 }],
       ]);
+    });
+
+    test("a put hands the prompt the shape its yank had", async () => {
+      const pasted = [];
+      const { view } = mount(["one", "two"], {
+        readClipboard: async () => undefined,
+        paste: (register) => pasted.push(register),
+      });
+      view.perform("fileStart");
+      view.perform("selectBlock");
+      view.perform("down");
+      view.perform("right");
+      view.perform("yank");
+      view.perform("putAfter");
+      await tick();
+      assert.deepEqual(pasted, [{ text: "on\ntw", shape: "block" }]);
     });
 
     test("a clipboard read that fails is reported as a paste failure", async () => {
@@ -6612,7 +6635,7 @@ describe("vimify", () => {
      * it and the host's clipboard, copy and notices recorded.
      */
     function open(options = {}) {
-      keepRegister("");
+      keepRegister("", "char");
       const calls = {
         entered: 0,
         enteredAt: [],
@@ -7211,6 +7234,160 @@ describe("vimify", () => {
         "12\nad\neh\nijkl",
         "a register with rows lands once, at the rectangle's corner",
       );
+    });
+
+    test("a blockwise yank puts a row on each row from the cursor's column", async () => {
+      const put = async (action) => {
+        const copied = [];
+        const at = open({
+          readClipboard: async () => copied.at(-1),
+          copy: async (text) => {
+            copied.push(text);
+          },
+        });
+        at.type("- one: abcd\n- two: efgh\n\n- apple: foo\n- grape: bar");
+        at.leave();
+        at.press("fileStart");
+        at.press("right", 2);
+        at.press("selectBlock");
+        at.press("down");
+        at.press("right", 2);
+        at.press("yank");
+        at.press("down", 3);
+        at.press(action);
+        await tick();
+        return at.text();
+      };
+      assert.equal(
+        await put("putBefore"),
+        "- one: abcd\n- two: efgh\n\n- oneapple: foo\n- twogrape: bar",
+      );
+      assert.equal(
+        await put("putAfter"),
+        "- one: abcd\n- two: efgh\n\n- aonepple: foo\n- gtworape: bar",
+        "p puts the block after the cursor's character",
+      );
+    });
+
+    test("a blockwise delete leaves the block its put puts back", async () => {
+      const at = open({ clipboard: undefined });
+      at.type("abcd\nefgh\nijkl");
+      at.leave();
+      at.press("fileStart");
+      at.press("right");
+      at.press("selectBlock");
+      at.press("down");
+      at.press("right");
+      at.press("delete");
+      assert.equal(at.text(), "ad\neh\nijkl");
+      at.press("putBefore");
+      await tick();
+      assert.equal(at.text(), "abcd\nefgh\nijkl");
+    });
+
+    test("a blockwise put over a block selection replaces the rows it covers", async () => {
+      const put = async (rows) => {
+        const at = open({ clipboard: undefined });
+        at.type("one\ntwo\naaXXbb\nccXXdd");
+        at.leave();
+        at.press("fileStart");
+        at.press("selectBlock");
+        at.press("down");
+        at.press("right", 2);
+        at.press("yank");
+        at.press("down", 2);
+        at.press("right", 2);
+        at.press("selectBlock");
+        for (const action of rows) at.press(action);
+        at.press("putBefore");
+        await tick();
+        return at.text();
+      };
+      assert.equal(await put(["down", "right"]), "one\ntwo\naaonebb\ncctwodd");
+      assert.equal(
+        await put(["right"]),
+        "one\ntwo\naaonebb\ncctwoXXdd",
+        "a register taller than the rectangle carries on down the rows after it",
+      );
+    });
+
+    test("a counted blockwise put spreads the block across, its rows as wide as the block", async () => {
+      const at = open({ clipboard: undefined });
+      at.type("abcdef\nab\nabcdef");
+      at.leave();
+      at.press("fileStart");
+      at.press("selectBlock");
+      at.press("down", 2);
+      at.press("right", 2);
+      at.press("yank");
+      at.press("putBefore", 2);
+      await tick();
+      assert.equal(at.text(), "abcabcabcdef\nab ab ab\nabcabcabcdef");
+    });
+
+    test("a linewise selection takes a block's rows as whole rows", async () => {
+      const at = open({ clipboard: undefined });
+      at.type("12\n34\naaXXXXbb\nccXXXXdd");
+      at.leave();
+      at.press("fileStart");
+      at.press("selectBlock");
+      at.press("down");
+      at.press("right");
+      at.press("yank");
+      at.press("down", 2);
+      at.press("selectLine");
+      at.press("putBefore");
+      await tick();
+      assert.equal(at.text(), "12\n34\n12\n34\nccXXXXdd");
+    });
+
+    test("a blockwise put over a selection leaves the block it replaced for the next put", async () => {
+      const copied = [];
+      const at = open({
+        readClipboard: async () => copied.at(-1),
+        copy: async (text) => {
+          copied.push(text);
+        },
+      });
+      at.type("one\ntwo\naaXXbb\nccXXdd");
+      at.leave();
+      at.press("fileStart");
+      at.press("selectBlock");
+      at.press("down");
+      at.press("right", 2);
+      at.press("yank");
+      at.press("down", 2);
+      at.press("right", 2);
+      at.press("selectBlock");
+      at.press("down");
+      at.press("right");
+      at.press("putAfter");
+      await tick();
+      assert.equal(at.text(), "one\ntwo\naaonebb\ncctwodd");
+      at.press("fileStart");
+      at.press("putAfter");
+      await tick();
+      assert.equal(
+        at.text(),
+        "oXXne\ntXXwo\naaonebb\ncctwodd",
+        "the rectangle p replaced puts back as a block",
+      );
+    });
+
+    test("a block put pads the rows that fall short and adds the rows the buffer lacks", async () => {
+      const at = open({ clipboard: undefined });
+      at.type("abcdef\nghijkl\nmnopqr\nx");
+      at.leave();
+      at.press("fileStart");
+      at.press("selectBlock");
+      at.press("down", 2);
+      at.press("right");
+      at.press("yank");
+      at.press("down", 2);
+      at.press("right", 5);
+      at.press("putBefore");
+      await tick();
+      assert.equal(at.text(), "abcdef\nghijkl\nmnopqabr\nx    gh\n     mn");
     });
 
     test("a put prefers the system clipboard and falls back to the register", async () => {
@@ -8008,7 +8185,7 @@ describe("vimify", () => {
       const at = open();
       at.type("alpha");
       at.leave();
-      pasteIntoPrompt("one\ntwo\n", true);
+      pasteIntoPrompt({ text: "one\ntwo\n", shape: "line" }, true);
       assert.equal(at.text(), "alpha\none\ntwo");
     });
   });

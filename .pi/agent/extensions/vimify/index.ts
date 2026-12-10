@@ -528,9 +528,9 @@ class Vimify {
         this.returnToPrompt(tui, done, cursor);
         PROMPT_ENTRY[entry]();
       },
-      paste: (text, after, count, cursor) => {
+      paste: (register, after, count, cursor) => {
         this.returnToPrompt(tui, done, cursor);
-        pasteIntoPrompt(text, after, count);
+        pasteIntoPrompt(register, after, count);
       },
     });
     // A click on the prompt bar leaves the reader in whatever mode the bar was

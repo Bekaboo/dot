@@ -7,7 +7,7 @@
  */
 
 import type { Action } from "./keys.ts";
-import { keepRegister } from "./register.ts";
+import { keepRegister, type RegisterShape } from "./register.ts";
 import {
   type ActionEffects,
   clampCol,
@@ -116,20 +116,23 @@ export function linewiseRows(
  * system clipboard and stays as the reader's own register, which `p` and `P`
  * fall back to where there is no clipboard to read.
  *
- * A linewise yank carries its rows' final newline, as vim's registers do, which
- * is what tells a put of whole rows from a put of characters. A text whose last
- * row is empty already ends that way, so it gains nothing.
+ * A linewise yank carries its rows' final newline, as vim's registers do, and a
+ * blockwise one carries a row of its own for each row of the rectangle; the
+ * register remembers which, so a put puts it back the way it was copied. A
+ * linewise text whose last row is empty already ends that way, so it gains
+ * nothing.
  */
 export function yanked(
   next: State,
   effects: ActionEffects,
   text: string,
-  linewise: boolean,
+  shape: RegisterShape,
 ): State {
-  const copied = linewise ? `${text.replace(FINAL_NEWLINE, "")}\n` : text;
+  const copied =
+    shape === "line" ? `${text.replace(FINAL_NEWLINE, "")}\n` : text;
   effects.copy(copied);
-  keepRegister(copied);
-  return { ...next, register: copied };
+  keepRegister(copied, shape);
+  return { ...next, register: { text: copied, shape } };
 }
 
 /** Copy a character range and put the cursor on its first character. */
@@ -143,7 +146,7 @@ export function copyRange(
     move(clearOperator(state), start),
     effects,
     rangeText(state.lines, state.breaks, start, end),
-    false,
+    "char",
   );
 }
 
@@ -197,7 +200,7 @@ export function copyRows(
     }),
     effects,
     rowsText(state, low, high),
-    true,
+    "line",
   );
 }
 
@@ -424,11 +427,17 @@ export function selectionBounds(state: State): Bounds | null {
   };
 }
 
-/** The selection's characters, joined by the breaks the chat rendered, one run per row it covers. */
+/**
+ * The selection's characters, one run per row it covers. A block's rows stand
+ * on their own, as the rectangle's own rows; every other selection joins them
+ * by the breaks the chat rendered.
+ */
 function selectionText(state: State, bounds: Bounds): string {
   let text = "";
   for (let row = bounds.start.row; row <= bounds.end.row; row++) {
-    if (row > bounds.start.row) text += state.breaks[row - 1] ?? HARD_BREAK;
+    if (row > bounds.start.row) {
+      text += bounds.block ? HARD_BREAK : (state.breaks[row - 1] ?? HARD_BREAK);
+    }
     const line = state.lines[row] ?? "";
     const range = selectionOnRow(line, row, bounds);
     text += line.slice(range.start, range.end);
@@ -452,7 +461,8 @@ export function yankSelection(
   const cursor = wholeLines
     ? { row: lineAt(state.lines, state.breaks, bounds.start.row).start, col: 0 }
     : bounds.start;
-  return yanked(move(done, cursor), effects, text, wholeLines);
+  const shape = wholeLines ? "line" : bounds.block ? "block" : "char";
+  return yanked(move(done, cursor), effects, text, shape);
 }
 
 /**

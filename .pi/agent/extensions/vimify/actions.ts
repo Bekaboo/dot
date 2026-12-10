@@ -296,7 +296,7 @@ function counted(
         state,
         effects,
         rowsText(state, row, row + count - 1),
-        true,
+        "line",
       );
     }
   }
@@ -374,7 +374,7 @@ export function runAction(
         state,
         effects,
         rowsText(state, state.cursor.row, state.cursor.row),
-        true,
+        "line",
       );
     case "putAfter":
     case "putBefore":
@@ -384,7 +384,7 @@ export function runAction(
       // `Y` copies to the end of the line, except in a selection, where vim
       // copies the lines it covers.
       if (state.mode !== "normal") return yankSelection(state, effects, true);
-      return yanked(state, effects, toLineEnd(state), false);
+      return yanked(state, effects, toLineEnd(state), "char");
     case "swapEnds":
       return swapEnds(state);
     case "swapSides":

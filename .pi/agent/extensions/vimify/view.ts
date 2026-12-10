@@ -21,7 +21,7 @@ import type { Action, Keymap, ModeOf } from "./keys.ts";
 import { transcriptKeymap } from "./keys.ts";
 import type { ReaderRecord } from "./marks.ts";
 import { markPos, marksOf, recordChanged, recordOf } from "./marks.ts";
-import { lastRegister } from "./register.ts";
+import { lastRegister, type Register, registerOf } from "./register.ts";
 import type {
   ChatLike,
   ChatTranscript,
@@ -142,8 +142,8 @@ interface ReaderDeps {
   close(entry: PromptEntry, cursor: Pos): void;
   /** Abort the running response and its tools, as Pi's `app.interrupt`. */
   interrupt(): void;
-  /** Leave the reader and put `text` in the prompt, as `p` or `P` would. */
-  paste(text: string, after: boolean, count: number, cursor: Pos): void;
+  /** Leave the reader and put `register` in the prompt, as `p` or `P` would. */
+  paste(register: Register, after: boolean, count: number, cursor: Pos): void;
   /**
    * The system clipboard's text, whole rows marked with a final newline; null
    * when it holds none, and undefined where there is no clipboard to read, as
@@ -553,13 +553,12 @@ export class ReaderView implements Component {
    * the last yank takes its place. An empty one is not that case: it has nothing
    * to put, so the reader stays open and says so.
    *
-   * @param register - The reader's last yank, in the clipboard's shape; null
-   *   before the first one.
+   * @param register - The reader's last yank; null before the first one.
    * @param after - True for `p`, which puts below the rows or after the character.
    * @param count - How many times the put repeats, as `3p` asks.
    */
   private async put(
-    register: string | null,
+    register: Register | null,
     after: boolean,
     count: number,
   ): Promise<void> {
@@ -569,13 +568,13 @@ export class ReaderView implements Component {
     const cursor = this.state.cursor;
     await this.clipboardWrite;
     const clipboard = await this.deps.readClipboard();
-    const fallback = register ?? lastRegister();
-    const text = clipboard === undefined ? fallback : clipboard;
+    const kept = register ?? lastRegister();
+    const text = clipboard === undefined ? (kept?.text ?? null) : clipboard;
     if (text === null || text === "") {
       this.deps.notify("Nothing to paste", "warning");
       return;
     }
-    this.deps.paste(text, after, count, cursor);
+    this.deps.paste(registerOf(text, kept), after, count, cursor);
   }
 
   /** `za`, `zo` and `zc`: fold what the block under the cursor offers. */

@@ -31,7 +31,12 @@ import {
   typedChar,
 } from "./keys.ts";
 import { autowrapLine, reflowLines } from "./reflow.ts";
-import { keepRegister, lastRegister } from "./register.ts";
+import {
+  keepRegister,
+  lastRegister,
+  type Register,
+  registerOf,
+} from "./register.ts";
 import {
   type ChatLike,
   DEFAULT_STYLE,
@@ -1459,7 +1464,7 @@ class PromptSession {
 
   /** Where an asynchronous put puts its text, and how it gets there. */
   private async put(
-    register: string | null,
+    register: Register | null,
     after: boolean,
     count: number,
     at: Pos,
@@ -1468,16 +1473,17 @@ class PromptSession {
   ): Promise<void> {
     await this.clipboardWrite;
     const clipboard = await this.options.readClipboard();
-    const text = clipboard ?? lastRegister() ?? register;
+    const kept = lastRegister() ?? register;
+    const text = clipboard ?? kept?.text ?? null;
     if (text === null || text === "") {
       this.options.notify("Nothing to paste", "warning");
       return;
     }
-    this.putTextAt(text, after, count, at, source, keys);
+    this.putTextAt(registerOf(text, kept), after, count, at, source, keys);
   }
 
   /**
-   * Put `text` at `at` `count` times over, replacing the selection when a
+   * Put `register` at `at` `count` times over, replacing the selection when a
    * Visual mode is on.
    *
    * @param source - The state the put was asked for; an asynchronous read
@@ -1485,7 +1491,7 @@ class PromptSession {
    * @param keys - The put's keys for `.`, or null when it should not be repeated.
    */
   private putTextAt(
-    text: string,
+    register: Register,
     after: boolean,
     count: number,
     at: Pos,
@@ -1505,7 +1511,7 @@ class PromptSession {
     const bounds = selectionBounds(base);
     let next: State;
     if (bounds === null) {
-      next = putText(base, text, after, count);
+      next = putRegister(base, register, after, count);
     } else {
       const removed = selectedRegister(base, bounds);
       const left = leaveVisual(base);
@@ -1521,13 +1527,17 @@ class PromptSession {
       // the selection reached the end of the line; the start itself still says
       // where the text goes, so it keeps the space the selection followed.
       const target = { ...cleared, cursor: bounds.start };
+      const put = registerForSelection(register, bounds);
       next = bounds.block
-        ? putOnBlockRows(target, text, count, bounds)
-        : putText(target, text, false, count);
+        ? putOnBlockRows(target, put, count, bounds)
+        : putRegister(target, put, false, count);
       // Vim's Visual `p` leaves the text it replaced in the unnamed register,
-      // so a later put can reach it; Visual `P` leaves the register alone.
+      // so a later put can reach it; Visual `P` leaves the register alone. The
+      // clipboard is where a put reads that register from, so the text goes
+      // there too.
       if (after) {
-        keepRegister(removed);
+        keepRegister(removed.text, removed.shape);
+        this.effects.copy(removed.text);
         next = { ...next, register: removed };
       }
     }
@@ -1541,9 +1551,9 @@ class PromptSession {
   }
 
   /** A paste from the transcript lands where this prompt's cursor stands. */
-  paste(text: string, after: boolean, count: number): void {
+  paste(register: Register, after: boolean, count: number): void {
     const at = { row: this.state.cursor.row, col: this.state.cursor.col };
-    this.putTextAt(text, after, count, at);
+    this.putTextAt(register, after, count, at);
   }
 
   /** Take the put's keys for `.`; null while a replay records nothing. */
@@ -1560,7 +1570,6 @@ class PromptSession {
     leave: (request) => this.options.leave(request),
     notify: (text) => this.options.notify(text, "warning"),
     copy: (text) => {
-      keepRegister(text);
       this.clipboardWrite = this.clipboardWrite
         .then(() => this.options.copy(text))
         .catch(() => {
@@ -1646,10 +1655,10 @@ function rememberRows(
 function rememberSelection(state: State, effects: ActionEffects): State {
   const bounds = selectionBounds(state);
   if (bounds === null) return state;
-  const text = selectedRegister(state, bounds);
-  keepRegister(text);
-  effects.copy(text);
-  return { ...state, register: text };
+  const kept = selectedRegister(state, bounds);
+  keepRegister(kept.text, kept.shape);
+  effects.copy(kept.text);
+  return { ...state, register: kept };
 }
 
 /** Put the range on the prompt's register, as a delete or change does. */
@@ -1658,12 +1667,18 @@ function keepRange(
   effects: ActionEffects,
   range: OperatorRange,
 ): State {
-  const text = range.linewise
-    ? linewiseRegister(state, range.start.row, range.end.row)
-    : rangeText(state.lines, state.breaks, range.start, range.end);
-  keepRegister(text);
-  effects.copy(text);
-  return { ...state, register: text };
+  const kept: Register = range.linewise
+    ? {
+        text: linewiseRegister(state, range.start.row, range.end.row),
+        shape: "line",
+      }
+    : {
+        text: rangeText(state.lines, state.breaks, range.start, range.end),
+        shape: "char",
+      };
+  keepRegister(kept.text, kept.shape);
+  effects.copy(kept.text);
+  return { ...state, register: kept };
 }
 
 /** The text of whole rows, in the shape a linewise put reads. */
@@ -2383,37 +2398,62 @@ function replaceSelectedChars(state: State, char: string): State {
 }
 
 /**
- * Put text from `p` or `P` at the cursor, linewise when it ends with a newline;
- * `count` puts the register's text that many times over, as vim's counted put
- * does, so whole rows stack again and characters repeat.
+ * Put a register at the cursor, in the shape its yank gave it: whole rows stack
+ * above or below the cursor's row, a block takes a row each from the cursor's
+ * column down, and characters go before or after the cursor's own. `count` puts
+ * the text that many times over, as vim's counted put does, so whole rows stack
+ * again, a block spreads across and characters repeat.
  */
-function putText(
+function putRegister(
   state: State,
-  text: string,
+  register: Register,
   after: boolean,
   count: number,
 ): State {
-  const repeated = text.repeat(Math.max(1, count));
-  const rows = FINAL_NEWLINE.test(repeated);
-  const body = repeated.replace(FINAL_NEWLINE, "");
-  if (rows) return putRows(state, body, after);
-  return putChars(state, body, after);
+  const times = Math.max(1, count);
+  switch (register.shape) {
+    case "block":
+      return putBlock(state, register.text, after, times);
+    case "line":
+      return putRows(
+        state,
+        register.text.repeat(times).replace(FINAL_NEWLINE, ""),
+        after,
+      );
+    case "char":
+      return putChars(state, register.text.repeat(times), after);
+  }
 }
 
 /**
- * A block selection's put: vim puts a register without rows of its own into
- * every row of the rectangle, and one that has rows once, at its corner.
+ * The register a selection's put reads: a linewise selection takes a block's
+ * rows as whole rows of their own, and every other selection takes the register
+ * as its yank left it.
+ */
+function registerForSelection(register: Register, bounds: Bounds): Register {
+  if (!bounds.linewise || register.shape !== "block") return register;
+  return { text: `${register.text}\n`, shape: "line" };
+}
+
+/**
+ * A block selection's put: a blockwise register fills the rows the rectangle
+ * starts, one row each, and a characterwise text without rows of its own goes
+ * into every row of the rectangle; anything else lands once, at its corner.
  *
  * @param bounds - The rectangle, whose text has already been deleted.
  */
 function putOnBlockRows(
   state: State,
-  text: string,
+  register: Register,
   count: number,
   bounds: Bounds,
 ): State {
-  if (text.includes("\n")) return putText(state, text, false, count);
-  const body = text.repeat(Math.max(1, count));
+  // A blockwise register, and any text with rows of its own, land once where
+  // the rectangle began.
+  if (register.shape === "block" || register.text.includes("\n")) {
+    return putRegister(state, register, false, count);
+  }
+  const body = register.text.repeat(Math.max(1, count));
   let at = state;
   for (let row = bounds.start.row; row <= bounds.end.row; row++) {
     at = putChars(
@@ -2423,6 +2463,40 @@ function putOnBlockRows(
     );
   }
   return at;
+}
+
+/**
+ * A blockwise put: one register row on each row from the cursor's down, at the
+ * cursor's column or the one after it, the whole block `count` times across.
+ *
+ * Every row of the register is as wide as the block, so the copies beside it
+ * line up; a row that ends where the block lands takes none of that padding. A
+ * row shorter than the column, and a row the buffer does not have yet, takes
+ * the spaces that reach it.
+ */
+function putBlock(
+  state: State,
+  text: string,
+  after: boolean,
+  count: number,
+): State {
+  const rows = text.split("\n");
+  const width = Math.max(...rows.map((row) => row.length));
+  const lines = [...state.lines];
+  const row = state.cursor.row;
+  const col = Math.min(
+    (lines[row] ?? "").length,
+    state.cursor.col + (after ? 1 : 0),
+  );
+  for (let index = 0; index < rows.length; index++) {
+    const line = lines[row + index] ?? "";
+    const tail = line.slice(col);
+    const cell = rows[index].padEnd(width).repeat(count);
+    const drop = tail === "" ? width - rows[index].length : 0;
+    lines[row + index] =
+      line.slice(0, col).padEnd(col) + cell.slice(0, cell.length - drop) + tail;
+  }
+  return place(state, lines, { row, col });
 }
 
 function putRows(state: State, body: string, after: boolean): State {
@@ -2511,10 +2585,13 @@ function applyBlockInsert(
   return { ...state, lines };
 }
 
-/** The text a Visual operation replaced, in a register's linewise shape. */
-function selectedRegister(state: State, bounds: Bounds): string {
+/** The text a Visual operation replaced, in the shape its register puts back. */
+function selectedRegister(state: State, bounds: Bounds): Register {
   if (bounds.linewise) {
-    return linewiseRegister(state, bounds.start.row, bounds.end.row);
+    return {
+      text: linewiseRegister(state, bounds.start.row, bounds.end.row),
+      shape: "line",
+    };
   }
   if (bounds.block) {
     const rows: string[] = [];
@@ -2523,21 +2600,28 @@ function selectedRegister(state: State, bounds: Bounds): string {
       const { start, end } = blockSlice(line, bounds);
       rows.push(line.slice(start, end));
     }
-    return `${rows.join("\n")}\n`;
+    return { text: rows.join("\n"), shape: "block" };
   }
-  return rangeText(state.lines, state.breaks, bounds.start, bounds.end);
+  return {
+    text: rangeText(state.lines, state.breaks, bounds.start, bounds.end),
+    shape: "char",
+  };
 }
 
 /**
  * Put the system clipboard into the prompt where vim's `p` or `P` would, and
  * leave the prompt in the mode it had while the reader had the keyboard.
  *
- * @param text - The clipboard's text, whose final newline marks whole rows.
+ * @param register - The clipboard's text with the shape it puts back in.
  * @param after - True for `p`, which puts below the rows or after the character.
  * @param count - How many times the put repeats, as `3p` asks.
  */
-export function pasteIntoPrompt(text: string, after: boolean, count = 1): void {
-  promptEditor?.paste(text, after, count);
+export function pasteIntoPrompt(
+  register: Register,
+  after: boolean,
+  count = 1,
+): void {
+  promptEditor?.paste(register, after, count);
 }
 
 /**

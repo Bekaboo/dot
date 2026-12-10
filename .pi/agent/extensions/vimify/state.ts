@@ -9,6 +9,7 @@
 import { cells, GRAPHEMES, PRINTABLE_ASCII } from "./cells.ts";
 import { DEFAULT_OPTS } from "./config.ts";
 import type { Action } from "./keys.ts";
+import type { Register } from "./register.ts";
 import type { SearchPrompt } from "./search.ts";
 import type { Bounds, CharMotion, Pos } from "./text.ts";
 import { clamp } from "./text.ts";
@@ -113,7 +114,7 @@ export interface ActionEffects {
    * Put the clipboard at the cursor, `count` times over as vim's counted put
    * does; `after` is `p`, which puts below the rows or after the character.
    */
-  paste(register: string | null, after: boolean, count: number): void;
+  paste(register: Register | null, after: boolean, count: number): void;
   open(target: OpenTarget): void;
   fold(mode: FoldMode): void;
   foldAll(mode: FoldAllMode): void;
@@ -187,11 +188,11 @@ export interface State {
    */
   readonly objectKeys: readonly string[];
   /**
-   * The last yank, in the shape the clipboard takes: whole rows end with a
-   * newline. `p` and `P` put it where there is no clipboard to read; null
-   * before the first yank.
+   * The last yank, with the shape the clipboard takes: whole rows end with a
+   * newline and a block's rows are its own. `p` and `P` put it where there is
+   * no clipboard to read; null before the first yank.
    */
-  readonly register: string | null;
+  readonly register: Register | null;
   /** Keys held back while a longer key sequence is still possible. */
   readonly pending: readonly string[];
   /** `y` waiting for the motion or the object it copies; null outside one. */
