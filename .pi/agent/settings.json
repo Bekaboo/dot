@@ -8,7 +8,8 @@
   },
   "vimify": {
     "opts": {
-      "scrolloff": 2
+      "scrolloff": 2,
+      "smartindent": true
     },
     "keys": {
       "prompt": {
