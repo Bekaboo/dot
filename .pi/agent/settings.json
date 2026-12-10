@@ -9,6 +9,13 @@
   "vimify": {
     "opts": {
       "scrolloff": 2
+    },
+    "keys": {
+      "prompt": {
+        "i": {
+          "ctrl+c": null
+        }
+      }
     }
   },
   "packages": [
