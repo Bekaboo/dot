@@ -158,7 +158,7 @@ import {
   themed,
   transcriptScroll,
 } from "./rows.ts";
-import type { Leave, PromptEntry } from "./state.ts";
+import type { Click, Leave, PromptEntry } from "./state.ts";
 import type { Pos } from "./text.ts";
 import type { OverlayMount } from "./view.ts";
 import { ReaderView } from "./view.ts";
@@ -186,6 +186,10 @@ class Vimify {
   private compiled: Config | undefined;
   /** Where the cursor was when the reader last closed, so reopening returns there. */
   private cursor: Pos | undefined;
+  /** The screen cell a click on the transcript landed on; undefined when none did. */
+  private click: Click | undefined;
+  /** Takes the reader down and hands the keyboard back to the prompt; unset while it is closed. */
+  private leaveReader: (() => void) | undefined;
   /** What the open reader asked Pi to do; read once its overlay has closed. */
   private pendingLeave: Leave | null = null;
   /**
@@ -342,7 +346,7 @@ class Vimify {
 
   /** Open the reader through that command, on the cell a click landed on. */
   requestOpen(at?: Click): void {
-    this.click = at ?? null;
+    this.click = at;
     this.runCommand();
   }
 
@@ -356,12 +360,12 @@ class Vimify {
     const asked = this.pendingLeave;
     const clicked = this.click;
     this.pendingLeave = null;
-    this.click = null;
+    this.click = undefined;
     if (asked !== null) {
       await this.performLeave(ctx, asked);
       return;
     }
-    const leave = await this.open(ctx, startMark, clicked ?? undefined);
+    const leave = await this.open(ctx, startMark, clicked);
     if (leave !== null) await this.performLeave(ctx, leave);
   }
 
@@ -389,7 +393,6 @@ class Vimify {
   ): Promise<Leave | null> {
     if (ctx.mode !== "tui") return null;
     this.pendingLeave = null;
-    this.click = null;
     const stops: Array<() => void> = [];
     // pi-tui keeps this object by reference and re-resolves it every frame, so
     // the factory can shrink it to the chat region in place.
@@ -573,7 +576,8 @@ class Vimify {
    * @param tui - The TUI the overlay drew on.
    * @param done - Ends the overlay.
    * @param cursor - Where the reader left the cursor.
-   */ private returnToPrompt(
+   */
+  private returnToPrompt(
     tui: TUI,
     done: (result: undefined) => void,
     cursor: Pos,

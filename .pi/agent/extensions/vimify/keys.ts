@@ -144,8 +144,8 @@ export const READER_ACTIONS = [
   "interrupt",
 ] as const;
 /**
- * The prompt editor's edits, by name. The reader never dispatches them: its
- * transcript has nothing to edit.
+ * The prompt editor's own actions, by name. The reader never dispatches them:
+ * its transcript has nothing to edit or submit.
  */
 export const PROMPT_ACTIONS = [
   "insertBefore",
@@ -179,6 +179,8 @@ export const PROMPT_ACTIONS = [
   "repeatChange",
   "changeOlder",
   "changeNewer",
+  "submit",
+  "followUp",
 ] as const;
 
 /** Everything the reader can do. */

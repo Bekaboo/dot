@@ -9,10 +9,12 @@ import {
   CURSOR_MARKER,
   decodeKittyPrintable,
   Editor,
+  getKeybindings,
   KeybindingsManager,
   Markdown,
   parseKey,
   renderFakeCursor,
+  setKeybindings,
   TUI_KEYBINDINGS,
   visibleWidth,
   wrapTextWithAnsi,
@@ -1029,6 +1031,7 @@ describe("vimify", () => {
 
     test("vimify.opts.autowrap is a boolean, off unless set", () => {
       assert.equal(readConfig({}).autowrap, DEFAULT_OPTS.autowrap);
+      assert.equal(readConfig({ vimify: { opts: {} } }).autowrap, false);
       assert.equal(
         readConfig({ vimify: { opts: { autowrap: true } } }).autowrap,
         true,
@@ -1037,6 +1040,25 @@ describe("vimify", () => {
         assert.throws(
           () => readConfig({ vimify: { opts: { autowrap: bad } } }),
           /vimify\.opts\.autowrap/,
+          JSON.stringify(bad),
+        );
+      }
+    });
+
+    test("vimify.opts.smartindent parses boolean overrides and rejects non-booleans", () => {
+      assert.equal(readConfig({}).smartindent, DEFAULT_OPTS.smartindent);
+      assert.equal(
+        readConfig({ vimify: { opts: { smartindent: true } } }).smartindent,
+        true,
+      );
+      assert.equal(
+        readConfig({ vimify: { opts: { smartindent: false } } }).smartindent,
+        false,
+      );
+      for (const bad of [1, "true", null]) {
+        assert.throws(
+          () => readConfig({ vimify: { opts: { smartindent: bad } } }),
+          /vimify\.opts\.smartindent/,
           JSON.stringify(bad),
         );
       }
@@ -1311,6 +1333,36 @@ describe("vimify", () => {
             vimify: { keys: { transcript: { n: { i2: "innerWord" } } } },
           }),
         /vimify\.keys\.transcript\.n\.i2: holds a count digit/,
+      );
+      assert.throws(
+        () =>
+          readConfig({
+            vimify: { keys: { transcript: { n: { enter: "submit" } } } },
+          }),
+        /vimify\.keys\.transcript\.n\.enter: "submit" is not an action or a text object/,
+      );
+      assert.throws(
+        () =>
+          readConfig({
+            vimify: {
+              keys: { transcript: { n: { "alt+enter": "followUp" } } },
+            },
+          }),
+        /vimify\.keys\.transcript\.n\.alt\+enter: "followUp" is not an action or a text object/,
+      );
+      const bound = readConfig({
+        vimify: {
+          keys: {
+            prompt: {
+              n: { enter: "submit", "alt+enter": "followUp" },
+            },
+          },
+        },
+      });
+      assert.equal(bound.keys.prompt.n.actions.get("enter")?.name, "submit");
+      assert.equal(
+        bound.keys.prompt.n.actions.get("alt+enter")?.name,
+        "followUp",
       );
     });
 
@@ -2759,6 +2811,67 @@ describe("vimify", () => {
       const found = runAll(selected, "searchWordForward");
       assert.equal(found.searchQuery, "gamma");
       assert.equal(found.searchWholeWord, true);
+    });
+
+    test("searchPartialWordForward searches the word under the cursor, partial matches allowed", () => {
+      const buffer = ["cat concatenate cat"];
+      const start = createState(buffer, { height: 2, follow: false });
+      const found = runAll(start, "searchPartialWordForward");
+      assert.equal(found.searchQuery, "cat");
+      assert.equal(found.searchWholeWord, false);
+      assert.deepEqual(visibleSlice(found).rows[0].matches, [
+        { start: 0, end: 3 },
+        { start: 7, end: 10 },
+        { start: 16, end: 19 },
+      ]);
+      assert.deepEqual(
+        found.cursor,
+        { row: 0, col: 7 },
+        "lands on the match inside the longer word",
+      );
+      assert.deepEqual(
+        runAll(found, "searchPrev").cursor,
+        { row: 0, col: 0 },
+        "searchPrev keeps matching partial words",
+      );
+    });
+
+    test("searchPartialWordBackward wraps to the last partial match", () => {
+      const found = runAll(
+        createState(["cat concatenate cat"], { height: 2, follow: false }),
+        "searchPartialWordBackward",
+      );
+      assert.equal(found.searchQuery, "cat");
+      assert.equal(found.searchWholeWord, false);
+      assert.deepEqual(found.cursor, { row: 0, col: 16 });
+      assert.deepEqual(
+        runAll(found, "searchNext").cursor,
+        { row: 0, col: 7 },
+        "searchNext keeps matching partial words",
+      );
+    });
+
+    test("the partial word searches run from their keys in NORMAL and Visual mode", () => {
+      const forward = tokensOf("searchPartialWordForward");
+      const backward = tokensOf("searchPartialWordBackward");
+      const start = createState(["cat concatenate"], {
+        height: 2,
+        follow: false,
+      });
+      const found = press(keymap, start, ...forward);
+      assert.equal(found.searchQuery, "cat");
+      assert.equal(found.searchWholeWord, false);
+      assert.deepEqual(found.cursor, { row: 0, col: 7 });
+      const back = press(keymap, start, ...backward);
+      assert.equal(back.searchQuery, "cat");
+      assert.equal(back.searchWholeWord, false);
+      assert.deepEqual(back.cursor, { row: 0, col: 7 });
+      const selected = runAll(start, "select", "right", "right");
+      const visual = press(keymap, selected, ...forward);
+      assert.equal(visual.searchQuery, "cat");
+      assert.equal(visual.searchWholeWord, false);
+      assert.equal(visual.mode, "normal");
+      assert.deepEqual(visual.cursor, { row: 0, col: 7 });
     });
 
     test("a typed search is literal again after searchWordForward", () => {
@@ -6614,6 +6727,7 @@ describe("vimify", () => {
       if (token === "space") return " ";
       if (token === "escape") return "\x1b";
       if (token === "enter") return "\r";
+      if (token === "shift+enter") return "\x1b[13;2u";
       if (token === "tab") return "\t";
       if (token === "backspace") return "\x7f";
       if (token === "delete") return "\x1b[3~";
@@ -6668,6 +6782,8 @@ describe("vimify", () => {
           keys,
           shiftwidth: options.shiftwidth,
           textwidth: options.textwidth,
+          autowrap: options.autowrap,
+          smartindent: options.smartindent,
           borderTop: options.borderTop,
           borderBottom: options.borderBottom,
           readClipboard: options.readClipboard ?? (async () => calls.clipboard),
@@ -6711,6 +6827,8 @@ describe("vimify", () => {
           wrapped.handleInput(bytes(token));
         }
       };
+      /** Press one key token, as one key of `action`'s sequence. */
+      const tap = (token) => wrapped.handleInput(bytes(token));
       const press = (action, count) => {
         if (count !== undefined) {
           for (const digit of String(count)) wrapped.handleInput(digit);
@@ -6718,9 +6836,11 @@ describe("vimify", () => {
         pressIn([keys.n, keys.x], action);
       };
       const piPress = (binding) => {
-        for (const key of keybindings.getKeys(binding)) {
-          wrapped.handleInput(bytes(key));
+        const [key] = keybindings.getKeys(binding);
+        if (key === undefined) {
+          throw new Error(`no Pi key is bound to ${binding}`);
         }
+        wrapped.handleInput(bytes(key));
       };
       return {
         editor,
@@ -6731,6 +6851,7 @@ describe("vimify", () => {
         piPress,
         tokensFor,
         pressIn,
+        tap,
         type: (text) => {
           for (const char of text) wrapped.handleInput(char);
         },
@@ -6852,6 +6973,224 @@ describe("vimify", () => {
       assert.equal(at.text(), "alpha");
     });
 
+    /** INSERT's keys with `overrides` alone on each action they name. */
+    const insertOn = (overrides) =>
+      compileEditorKeys(
+        { i: byKey(defaultsByName("prompt", "i"), overrides) },
+        keybindings,
+      ).i;
+
+    test("a sequence bound in INSERT runs its action", () => {
+      const keys = readConfig({
+        vimify: {
+          keys: {
+            prompt: {
+              i: byKey(defaultsByName("prompt", "i"), {
+                cancel: "fd",
+                toTranscript: "gj",
+              }),
+            },
+          },
+        },
+      }).keys.prompt;
+      const at = open({ keys });
+      at.type("alpha");
+      const [first, second] = at.tokensFor("cancel", [at.keys.i]);
+      at.tap(first);
+      assert.equal(at.text(), "alpha", "the sequence's first key is held");
+      at.tap(second);
+      assert.equal(at.text(), "alpha", "a sequence types nothing");
+      assert.deepEqual(
+        at.cursor(),
+        { line: 0, col: 4 },
+        "leaving steps back onto the previous character",
+      );
+      at.press("insertBefore");
+      at.pressIn([at.keys.i], "toTranscript");
+      assert.equal(at.calls.entered, 1, "the other sequence opened the reader");
+      assert.equal(at.text(), "alpha", "opening the reader typed nothing");
+    });
+
+    test("keys held for a sequence type in INSERT mode unless one completes it", () => {
+      const keys = compilePrompt();
+      const at = open({ keys: { ...keys, i: insertOn({ cancel: "fgd" }) } });
+      const tokens = at.tokensFor("cancel", [at.keys.i]);
+      at.type("a");
+      at.tap(tokens[0]);
+      at.tap(tokens[1]);
+      assert.equal(at.text(), "a", "the keys held so far never type");
+      at.tap("3");
+      assert.equal(at.text(), "afg3", "the held keys were text after all");
+      at.wrapped.handleInput(tokens.map(bytes).join(""));
+      assert.equal(at.text(), "afg3", "a chunk completes the sequence");
+      at.press("fileStart");
+      assert.deepEqual(
+        at.cursor(),
+        { line: 0, col: 0 },
+        "the sequence left INSERT",
+      );
+    });
+
+    test("an unmapped key still types past a held key", () => {
+      const keys = compilePrompt();
+      const at = open({ keys: { ...keys, i: insertOn({ cancel: "fd" }) } });
+      const [first] = at.tokensFor("cancel", [at.keys.i]);
+      at.type("a");
+      at.tap(first);
+      at.wrapped.handleInput("\x1b[200~hello\x1b[201~");
+      assert.equal(at.text(), "afhello", "the held key typed before the paste");
+    });
+
+    test("a command key runs its command without leaving INSERT", () => {
+      const keys = compilePrompt();
+      const at = open({
+        keys: {
+          ...keys,
+          i: insertOn({
+            lineStart: "<home>",
+            delete: "d",
+            fileStart: "dw",
+          }),
+        },
+      });
+      at.type("one two");
+      at.pressIn([at.keys.i], "lineStart");
+      assert.equal(at.text(), "one two", "the motion typed nothing");
+      at.pressIn([at.keys.i], "delete");
+      at.press("wordNext");
+      assert.equal(
+        at.text(),
+        "two",
+        "the motion after the operator came from NORMAL",
+      );
+      at.type("2");
+      assert.equal(at.text(), "2two", "INSERT typed on, and a digit is text");
+    });
+
+    test("a command's character argument is the key after it", () => {
+      const keys = compilePrompt();
+      const at = open({
+        keys: {
+          ...keys,
+          i: insertOn({
+            lineStart: "<home>",
+            charNext: "<end>",
+            replaceChar: "<delete>",
+          }),
+        },
+      });
+      at.type("abc");
+      at.pressIn([at.keys.i], "lineStart");
+      at.pressIn([at.keys.i], "charNext");
+      at.type("c");
+      assert.equal(at.text(), "abc", "a character argument never types");
+      at.pressIn([at.keys.i], "replaceChar");
+      at.type("X");
+      assert.equal(
+        at.text(),
+        "abX",
+        "the character replaced the one under the caret",
+      );
+    });
+
+    test("an operator's doubled key comes from the INSERT table", () => {
+      const keys = compilePrompt();
+      const at = open({
+        keys: { ...keys, i: insertOn({ delete: "<delete>" }) },
+      });
+      at.type("one\ntwo");
+      const [key] = at.tokensFor("delete", [at.keys.i]);
+      at.tap(key);
+      at.tap(key);
+      assert.equal(at.text(), "one", "the doubled operator covered its row");
+      at.type("X");
+      assert.equal(at.text(), "Xone", "INSERT went on at the row it left");
+    });
+
+    test("a command that leaves INSERT hands the keys to its mode", async () => {
+      const keys = compilePrompt();
+      const at = open({ keys: { ...keys, i: insertOn({ select: "<home>" }) } });
+      at.type("alpha");
+      at.pressIn([at.keys.i], "select");
+      assert.deepEqual(
+        at.cursor(),
+        { line: 0, col: 4 },
+        "the caret named a character again",
+      );
+      at.press("lineEnd");
+      at.press("yank");
+      await tick();
+      assert.deepEqual(
+        at.calls.copied,
+        ["a"],
+        "the selection's keys ran as NORMAL's",
+      );
+    });
+
+    test("the repeat action bound in INSERT replays the last change once", () => {
+      const keys = compilePrompt();
+      const at = open({
+        keys: { ...keys, i: insertOn({ repeatChange: "<home>" }) },
+      });
+      at.type("one");
+      at.pressIn([at.keys.i], "cancel");
+      at.press("fileStart");
+      at.press("insertBefore");
+      at.type("ab");
+      at.pressIn([at.keys.i], "cancel");
+      at.press("fileStart");
+      at.press("insertBefore");
+      at.pressIn([at.keys.i], "repeatChange");
+      assert.equal(at.text(), "ababone", "the change replayed once");
+      at.type("X");
+      assert.equal(at.text(), "aXbabone", "INSERT typed on after the repeat");
+    });
+
+    test("a command that leaves INSERT keeps the insert for the repeat action", () => {
+      const keys = compilePrompt();
+      const at = open({ keys: { ...keys, i: insertOn({ select: "<home>" }) } });
+      at.type("one");
+      at.pressIn([at.keys.i], "cancel");
+      at.press("insertLineEnd");
+      at.type("XY");
+      at.pressIn([at.keys.i], "select");
+      at.press("cancel");
+      assert.deepEqual(
+        at.cursor(),
+        { line: 0, col: 4 },
+        "the caret is on the last typed character",
+      );
+      at.press("repeatChange");
+      assert.equal(
+        at.text(),
+        "oneXYXY",
+        "the insert the command ended repeats",
+      );
+    });
+
+    test("a search started in INSERT keeps the change the repeat action repeats", () => {
+      const keys = compilePrompt();
+      const at = open({
+        keys: { ...keys, i: insertOn({ searchForward: "<home>" }) },
+      });
+      at.type("foo bar foo");
+      at.pressIn([at.keys.i], "cancel");
+      at.press("insertLineEnd");
+      at.pressIn([at.keys.i], "searchForward");
+      at.type("bar");
+      at.piPress("tui.input.submit");
+      at.type("X");
+      at.pressIn([at.keys.i], "cancel");
+      assert.equal(at.text(), "foo Xbar foo");
+      at.press("fileStart");
+      at.press("repeatChange");
+      assert.equal(
+        at.text(),
+        "foo Xbar fooX",
+        "the repeat typed the insert, not the search",
+      );
+    });
+
     test("the interrupt key aborts in NORMAL and leaves a prompt selection instead", () => {
       const keys = readConfig({}).keys.prompt;
       const at = open({ keys });
@@ -6957,6 +7296,111 @@ describe("vimify", () => {
       at.press("fileStart");
       assert.deepEqual(at.cursor(), { line: 0, col: 0 });
       assert.equal(at.text(), "draft");
+    });
+
+    test("submit submits in NORMAL while INSERT keeps Pi's tui.input.newLine", () => {
+      const custom = new KeybindingsManager(TUI_KEYBINDINGS, {
+        "tui.input.newLine": "enter",
+        "tui.input.submit": [],
+      });
+      const previous = getKeybindings();
+      setKeybindings(custom);
+      try {
+        const keys = compileEditorKeys({ n: { enter: "submit" } }, custom);
+        const at = open({ keys });
+        const submitted = [];
+        at.editor.onSubmit = (text) => submitted.push(text);
+
+        at.type("one");
+        at.pressIn([keys.n], "submit");
+        at.type("two");
+        assert.equal(
+          at.text(),
+          "one\ntwo",
+          "INSERT forwards the key to Pi's tui.input.newLine",
+        );
+        assert.deepEqual(submitted, []);
+
+        at.leave();
+        at.press("deleteChar");
+        at.press("submit");
+        assert.deepEqual(submitted, ["one\ntw"]);
+        assert.equal(at.text(), "");
+        assert.deepEqual(at.cursor(), { line: 0, col: 0 });
+
+        // Still in NORMAL, and repeatChange keeps the edit rather than submit.
+        at.editor.setText("abc");
+        at.press("repeatChange");
+        assert.equal(at.text(), "ab");
+        assert.deepEqual(submitted, ["one\ntw"]);
+
+        at.editor.disableSubmit = true;
+        at.press("submit");
+        assert.equal(at.text(), "ab", "disableSubmit blocks submission");
+        assert.deepEqual(submitted, ["one\ntw"]);
+
+        at.press("insertLineEnd");
+        at.type("Z");
+        assert.equal(at.text(), "abZ");
+      } finally {
+        setKeybindings(previous);
+      }
+    });
+
+    test("followUp runs Pi's app.message.followUp handler across prompt modes", () => {
+      const keys = compileEditorKeys(
+        {
+          i: { "ctrl+q": "submit", "alt+enter": "followUp" },
+          n: { "alt+enter": "followUp" },
+          x: { "alt+enter": "followUp" },
+        },
+        keybindings,
+      );
+      const at = open({ keys });
+      const submitted = [];
+      const followUps = [];
+      at.editor.onSubmit = (text) => submitted.push(text);
+      at.editor.actionHandlers = new Map([
+        [
+          "app.message.followUp",
+          () => {
+            const text = at.editor.getText().trim();
+            if (text === "") return;
+            followUps.push(text);
+            at.editor.setText("");
+          },
+        ],
+      ]);
+
+      // In NORMAL, followUp invokes the handler, clears the bar and stays NORMAL.
+      at.type("first");
+      at.leave();
+      at.press("followUp");
+      assert.deepEqual(followUps, ["first"]);
+      assert.equal(at.text(), "");
+      at.press("insertBefore");
+
+      // In INSERT, followUp and submit both keep INSERT active.
+      at.type("second");
+      at.pressIn([keys.i], "followUp");
+      assert.deepEqual(followUps, ["first", "second"]);
+      assert.equal(at.text(), "");
+      at.type("third");
+      at.pressIn([keys.i], "submit");
+      assert.deepEqual(submitted, ["third"]);
+      assert.equal(at.text(), "");
+      at.type("fourth");
+      assert.equal(at.text(), "fourth", "still typing in INSERT");
+
+      // In Visual, followUp leaves Visual for NORMAL.
+      at.leave();
+      at.press("select");
+      at.pressIn([keys.x], "followUp");
+      assert.deepEqual(followUps, ["first", "second", "fourth"]);
+      assert.equal(at.text(), "");
+      at.press("insertBefore");
+      at.type("fifth");
+      assert.equal(at.text(), "fifth");
     });
 
     test("operators delete, change and yank with motions and objects", async () => {
@@ -7578,6 +8022,273 @@ describe("vimify", () => {
       assert.equal(rows.join(" "), `${"word ".repeat(30)}end`.trim());
     });
 
+    test("reflow hangs a list item's continuation rows under its text", () => {
+      const at = open({ textwidth: 24 });
+      at.type("- one two three four five six seven");
+      at.leave();
+      at.press("fileStart");
+      at.press("reflow");
+      at.press("lineEnd");
+      assert.equal(at.text(), "- one two three four\n  five six seven");
+    });
+
+    test("reflow keeps an ordered list's marker and a task's checkbox", () => {
+      const at = open({ textwidth: 30 });
+      at.type("1. ordered item with a long body that wraps\n2. second item");
+      at.leave();
+      at.press("fileStart");
+      at.press("reflow");
+      at.press("fileEnd");
+      assert.equal(
+        at.text(),
+        "1. ordered item with a long\n   body that wraps\n2. second item",
+      );
+
+      const task = open({ textwidth: 30 });
+      task.type(
+        "- [ ] task with a long body that should keep the checkbox aligned",
+      );
+      task.leave();
+      task.press("fileStart");
+      task.press("reflow");
+      task.press("lineEnd");
+      assert.equal(
+        task.text(),
+        "- [ ] task with a long body\n      that should keep the\n      checkbox aligned",
+      );
+    });
+
+    test("reflow repeats a blockquote marker on every row", () => {
+      const at = open({ textwidth: 30 });
+      at.type(
+        "> quoted words that wrap and keep the marker on each row of the quote",
+      );
+      at.leave();
+      at.press("fileStart");
+      at.press("reflow");
+      at.press("lineEnd");
+      assert.equal(
+        at.text(),
+        "> quoted words that wrap and\n> keep the marker on each row\n> of the quote",
+      );
+    });
+
+    test("reflow never splits inline code, a link or a path with spaces", () => {
+      const at = open({ textwidth: 30 });
+      at.type(
+        "- run `npm install --save some package` and read [the docs](https://example.com/a?b=c) about ./my notes file.md now",
+      );
+      at.leave();
+      at.press("fileStart");
+      at.press("reflow");
+      at.press("lineEnd");
+      assert.equal(
+        at.text(),
+        [
+          "- run",
+          "  `npm install --save some package`",
+          "  and read",
+          "  [the docs](https://example.com/a?b=c)",
+          "  about ./my notes file.md now",
+        ].join("\n"),
+      );
+    });
+
+    test("reflow leaves headings, tables and fenced code blocks alone", () => {
+      const at = open({ textwidth: 30 });
+      at.type(
+        "# A heading that is far too long to fit inside the configured width\nbody words here\n\n```js\nconst x = 1; // a line that is deliberately much longer than the width\n```\n| a | b |\n|---|---|",
+      );
+      at.leave();
+      at.press("fileStart");
+      at.press("reflow");
+      at.press("fileEnd");
+      assert.equal(
+        at.text(),
+        [
+          "# A heading that is far too long to fit inside the configured width",
+          "body words here",
+          "",
+          "```js",
+          "const x = 1; // a line that is deliberately much longer than the width",
+          "```",
+          "| a | b |",
+          "|---|---|",
+        ].join("\n"),
+      );
+    });
+
+    test("autowrap breaks INSERT rows at textwidth", () => {
+      const at = open({ textwidth: 20, autowrap: true });
+      at.type("one two three four five six");
+      assert.equal(at.text(), "one two three four\nfive six");
+    });
+
+    test("autowrap keeps a list's hang and a quote's marker", () => {
+      const list = open({ textwidth: 20, autowrap: true });
+      list.type("- one two three four five six");
+      assert.equal(list.text(), "- one two three four\n  five six");
+
+      const quote = open({ textwidth: 20, autowrap: true });
+      quote.type("> one two three four five six");
+      assert.equal(quote.text(), "> one two three four\n> five six");
+    });
+
+    test("autowrap never splits inline code, a path or leaves a fence", () => {
+      const code = open({ textwidth: 20, autowrap: true });
+      code.type("run `one two three four five` now please");
+      assert.equal(code.text(), "run\n`one two three four five`\nnow please");
+
+      const file = open({ textwidth: 20, autowrap: true });
+      file.type("open ./my notes file.md now please");
+      assert.equal(file.text(), "open\n./my notes file.md\nnow please");
+
+      const fence = open({ textwidth: 20, autowrap: true });
+      const source =
+        "```js\nconst x = 1; // this line is much longer than width\n```";
+      fence.type(source);
+      assert.equal(fence.text(), source);
+    });
+
+    test("smartindent aligns INSERT newlines under list, ordered and task items", () => {
+      const unordered = open({ smartindent: true });
+      unordered.type("  - item");
+      unordered.piPress("tui.input.newLine");
+      unordered.type("more");
+      unordered.piPress("tui.input.newLine");
+      unordered.type("again");
+      assert.equal(unordered.text(), "  - item\n    more\n    again");
+
+      const ordered = open({ smartindent: true });
+      ordered.type("1234. first");
+      ordered.piPress("tui.input.newLine");
+      ordered.type("aligned");
+      assert.equal(ordered.text(), "1234. first\n      aligned");
+
+      const task = open({ smartindent: true });
+      task.type("- [ ] todo");
+      task.piPress("tui.input.newLine");
+      task.type("detail");
+      assert.equal(task.text(), "- [ ] todo\n      detail");
+    });
+
+    test("smartindent handles mid-line splits and leading-whitespace splits", () => {
+      const mid = open({ smartindent: true });
+      mid.type("- alpha beta");
+      mid.leave();
+      mid.press("fileStart");
+      mid.press("wordNext");
+      mid.press("wordEnd");
+      mid.press("insertAfter");
+      mid.piPress("tui.input.newLine");
+      assert.equal(mid.text(), "- alpha\n  beta");
+      assert.deepEqual(mid.cursor(), { line: 1, col: 2 });
+
+      const lead = open({ smartindent: true });
+      lead.type("    indented");
+      lead.leave();
+      lead.press("lineStart");
+      lead.press("insertBefore");
+      lead.piPress("tui.input.newLine");
+      assert.equal(lead.text(), "\n    indented");
+      assert.deepEqual(lead.cursor(), { line: 1, col: 4 });
+    });
+
+    test("smartindent snaps a blank line after a list to shiftwidth and strips untouched indent", () => {
+      const at = open({ smartindent: true, shiftwidth: 4 });
+      at.type("1234. ddd");
+      at.piPress("tui.input.newLine");
+      assert.equal(at.text(), "1234. ddd\n      ");
+      at.piPress("tui.input.newLine");
+      assert.equal(at.text(), "1234. ddd\n\n    ");
+      at.type("eee");
+      assert.equal(at.text(), "1234. ddd\n\n    eee");
+
+      const stripped = open({ smartindent: true });
+      stripped.type("- item");
+      stripped.piPress("tui.input.newLine");
+      stripped.leave();
+      assert.equal(stripped.text(), "- item\n");
+      assert.deepEqual(stripped.cursor(), { line: 1, col: 0 });
+      stripped.press("undo");
+      assert.equal(stripped.text(), "- item");
+    });
+
+    test("smartindent keeps plain indent in fences, skips blockquote markers, and ignores paste", () => {
+      const fence = open({ smartindent: true });
+      fence.type("  ```ts");
+      fence.piPress("tui.input.newLine");
+      fence.type("- not a list");
+      fence.piPress("tui.input.newLine");
+      fence.type("next");
+      assert.equal(fence.text(), "  ```ts\n  - not a list\n  next");
+
+      const quote = open({ smartindent: true });
+      quote.type("> - quoted");
+      quote.piPress("tui.input.newLine");
+      quote.type("after");
+      assert.equal(quote.text(), "> - quoted\nafter");
+
+      const pasted = open({ smartindent: true });
+      pasted.wrapped.handleInput("\x1b[200~- item\nraw\x1b[201~");
+      assert.equal(pasted.text(), "- item\nraw");
+    });
+
+    test("smartindent applies to openBelow, openAbove, substituteLine, linewise change and repeat", () => {
+      const at = open({ smartindent: true });
+      at.type("- first");
+      at.leave();
+      at.press("openBelow");
+      at.type("cont");
+      at.leave();
+      assert.equal(at.text(), "- first\n  cont");
+
+      at.press("openBelow");
+      at.leave();
+      assert.equal(at.text(), "- first\n  cont\n");
+
+      at.press("up");
+      at.press("substituteLine");
+      at.type("replaced");
+      at.leave();
+      assert.equal(at.text(), "- first\n  replaced\n");
+
+      at.press("openAbove");
+      at.type("between");
+      at.leave();
+      assert.equal(at.text(), "- first\n  between\n  replaced\n");
+
+      const cc = open({ smartindent: true });
+      cc.type("  - child");
+      cc.leave();
+      cc.press("change");
+      cc.press("change");
+      cc.type("updated");
+      cc.leave();
+      assert.equal(cc.text(), "  updated");
+
+      const repeat = open({ smartindent: true });
+      repeat.wrapped.insertTextAtCursor("- a\n12. b");
+      repeat.leave();
+      repeat.press("fileStart");
+      repeat.press("openBelow");
+      repeat.type("x");
+      repeat.leave();
+      repeat.press("down");
+      repeat.press("repeatChange");
+      assert.equal(repeat.text(), "- a\n  x\n12. b\n    x");
+
+      const off = open({ smartindent: false });
+      off.type("- item");
+      off.piPress("tui.input.newLine");
+      off.type("plain");
+      off.leave();
+      off.press("openBelow");
+      off.type("plain2");
+      off.leave();
+      assert.equal(off.text(), "- item\nplain\nplain2");
+    });
+
     test("the repeat action replays the last change and its typed text", () => {
       const at = open();
       at.type("one two three");
@@ -8055,7 +8766,7 @@ describe("vimify", () => {
       );
     });
 
-    test("a click on the chat opens the reader on the cell it hit", () => {
+    test("the prompt hands the reader the screen cell a click hit", () => {
       const chat = { children: [] };
       const at = open({ chat });
       at.editor.focused = true;

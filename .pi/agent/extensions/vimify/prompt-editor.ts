@@ -185,6 +185,12 @@ interface EditorLike {
   undo?(): void;
   isShowingAutocomplete?(): boolean;
   cancelAutocomplete?(): void;
+  /** Whether Pi has disabled submission on this editor. */
+  disableSubmit?: boolean;
+  /** Submit the prompt through Pi's editor: clear it and invoke `onSubmit`. */
+  submitValue?(): void;
+  /** Pi's `CustomEditor` app-level action handlers, including `app.message.followUp`. */
+  actionHandlers?: ReadonlyMap<string, () => void>;
   onChange?: (text: string) => void;
   renderedVisibleLineCount?: number;
   scrollOffset?: number;
@@ -394,6 +400,8 @@ class PromptSession {
       displayMove: (state, action, count) =>
         this.displayMove(state, action, count),
       historyStep: (direction) => this.historyStep(direction),
+      submit: (state) => this.submit(state),
+      followUp: (state) => this.followUp(state),
     };
     this.runner = promptRunner(hooks);
     this.operator = promptOperator(hooks);
@@ -522,8 +530,14 @@ class PromptSession {
 
   /** Record what an INSERT command changed, for the change list. */
   private noteInsertChange(before: string): void {
-    if (this.replaying || this.editor.getText() === before) return;
-    this.recordChange(this.state.cursor);
+    if (this.replaying) return;
+    if (this.suppressRecord) {
+      this.suppressRecord = false;
+      return;
+    }
+    if (this.editor.getText() !== before) {
+      this.recordChange(this.state.cursor);
+    }
   }
 
   /**
@@ -1407,6 +1421,7 @@ class PromptSession {
       breaks: [],
       cursor: at,
       mode,
+      anchor: null,
       wantCol: null,
       count: null,
       pending: [],
@@ -1441,6 +1456,39 @@ class PromptSession {
     // step and the change list keeps the edits it had.
     this.suppressRecord = true;
     return this.readState("normal");
+  }
+
+  /** Submit the prompt through Pi's editor, respecting `disableSubmit`. */
+  private submit(state: State): State {
+    if (this.editor.disableSubmit) return state;
+    this.editor.submitValue?.();
+    return this.afterSubmit(state);
+  }
+
+  /** Queue the prompt as a follow-up through Pi's `app.message.followUp` handler. */
+  private followUp(state: State): State {
+    const handler = this.editor.actionHandlers?.get("app.message.followUp");
+    if (handler === undefined) return state;
+    handler();
+    return this.afterSubmit(state);
+  }
+
+  /**
+   * Re-read the editor after Pi submits or queues it: stay in INSERT or
+   * REPLACE when invoked there, otherwise return to NORMAL, and never record
+   * the submission as a repeatable edit.
+   */
+  private afterSubmit(state: State): State {
+    this.redoStack = [];
+    this.blockInsert = null;
+    this.blockUndoKeep = null;
+    this.insertRecord = null;
+    this.suppressRecord = true;
+    const mode =
+      state.mode === "insert" || state.mode === "replace"
+        ? state.mode
+        : "normal";
+    return this.readState(mode);
   }
 
   /** `gj`/`gk` and `g0`/`g$`: move by screen row, not logical line. */
@@ -1727,6 +1775,10 @@ interface PromptHooks {
   ): State | null;
   /** Pi's previous (-1) or next (1) prompt, when the cursor is at that edge. */
   historyStep(direction: 1 | -1): State;
+  /** Submit the prompt through Pi's editor. */
+  submit(state: State): State;
+  /** Queue the prompt as a follow-up through Pi's `app.message.followUp` handler. */
+  followUp(state: State): State;
 }
 
 /** Remember the characters a plain edit takes, before taking them. */
@@ -2063,6 +2115,10 @@ function runEdit(
       return hooks.changeJump(state, -1, count);
     case "changeNewer":
       return hooks.changeJump(state, 1, count);
+    case "submit":
+      return hooks.submit(state);
+    case "followUp":
+      return hooks.followUp(state);
     case "cancel":
       return isVisualMode(state.mode)
         ? leaveVisual(state)
