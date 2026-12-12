@@ -8,8 +8,6 @@ import {
   TUI_KEYBINDINGS,
 } from "@earendil-works/pi-tui";
 import stanza from "../extensions/stanza.ts";
-import { compileEditorKeys } from "../extensions/vimify/config.ts";
-import { installPromptEntry } from "../extensions/vimify/prompt-editor.ts";
 
 const identity = (text) => text;
 const theme = {
@@ -120,41 +118,6 @@ describe("stanza", () => {
     editor.handleInput("tail\x1b[201~");
     assert.equal(editor.getExpandedText(), "first\nsecond\ntail");
     assert.deepEqual(submitted, []);
-  });
-
-  test("vimify forwards multiline submission in both Insert and Normal mode", () => {
-    for (const normal of [false, true]) {
-      const { editor, submitted } = setup("first\nsecond", undefined, (ui) => {
-        installPromptEntry(ui, () => {}, {
-          keys: compileEditorKeys({}, keybindings),
-          smartindent: true,
-          readClipboard: async () => "",
-          copy: async () => {},
-          notify() {},
-          interrupt() {},
-          leave: () => true,
-          toPrompt() {},
-        });
-      });
-      if (normal) editor.handleInput("\x1b");
-      submit(editor);
-      assert.deepEqual(submitted, []);
-      const prompt = editor.getText();
-      assert.equal(prompt.split("\n").length, 3);
-
-      if (normal) {
-        editor.handleInput("G");
-        editor.handleInput("A");
-        submit(editor);
-        editor.handleInput("\x1b");
-      }
-      submit(editor);
-      assert.deepEqual(submitted, []);
-      assert.ok(editor.getText().endsWith("\n\n"));
-      submit(editor);
-      assert.deepEqual(submitted, [prompt.trim()]);
-      assert.equal(editor.getText(), "");
-    }
   });
 
   test("the existing editor and its app shortcuts are preserved", () => {

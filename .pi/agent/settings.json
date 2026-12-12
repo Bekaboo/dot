@@ -25,6 +25,7 @@
     }
   },
   "packages": [
+    "npm:pi-vimify@^0.8.0",
     "npm:pi-intercom@^0.18.1",
     "npm:pi-agent-browser-native@^0.9.46",
     "npm:speak-like-you-eat@^1.6.1",
