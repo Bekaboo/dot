@@ -36,11 +36,16 @@ const SETTINGS_KEY = "vimify";
 
 const SETTINGS_FILE = "settings.json";
 
-export type CursorShape = "vertical" | "horizontal" | "block";
-/** Every mode `vimify.opts.cursor` names, in vim's own letter. */
+/** Every shape `vimify.opts.cursor` accepts, in the order its message lists them. */
+const CURSOR_SHAPES = ["block", "vertical", "horizontal", "default"] as const;
+export type CursorShape = (typeof CURSOR_SHAPES)[number];
+
+/** Every mode `vimify.opts.cursor` may name, in vim's own letter. */
 const CURSOR_MODES = ["n", "x", "r", "i", "f"] as const;
 type CursorMode = (typeof CURSOR_MODES)[number];
-export type CursorShapes = Readonly<Record<CursorMode, CursorShape>>;
+
+/** The shapes `vimify.opts.cursor` names; a mode it leaves out keeps the terminal's. */
+export type CursorShapes = Readonly<Partial<Record<CursorMode, CursorShape>>>;
 
 /** Colours the prompt bar's upper and lower border lines in INSERT mode. */
 export interface InsertBorder {
@@ -999,8 +1004,9 @@ function addPrefixes(prefixes: Set<string>, tokens: readonly string[]): void {
 /** The scalar settings under `vimify.opts`. */
 export interface Opts {
   /**
-   * Per-mode shapes, or undefined to leave the terminal cursor alone. Named,
-   * it carries one for every mode: there is no shape vimify assumes.
+   * Per-mode shapes, or undefined to leave the terminal cursor alone. A mode
+   * left out keeps the shape the terminal gives it: there is no shape vimify
+   * assumes.
    */
   readonly cursor: CursorShapes | undefined;
   /** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
@@ -1286,32 +1292,36 @@ function booleanSetting(
 }
 
 /**
- * `vimify.opts.cursor`: the shape of every mode, as the settings file names
- * them, with none filled in from a default.
+ * `vimify.opts.cursor`: the shape of each mode the settings file names, as it
+ * names it. A mode left out is not filled in from a default.
  */
 function cursorSetting(value: unknown): CursorShapes | undefined {
   if (value === undefined) return undefined;
   const path = `${SETTINGS_KEY}.opts.cursor`;
   if (!isRecord(value)) throw new Error(`${path} must be an object`);
-  for (const mode of Object.keys(value)) {
-    if (!CURSOR_MODES.some((known) => known === mode)) {
+  const shapes: Partial<Record<CursorMode, CursorShape>> = {};
+  for (const [mode, shape] of Object.entries(value)) {
+    if (!isCursorMode(mode)) {
       throw new Error(`${path}.${mode}: not a cursor mode`);
     }
-  }
-  const shapes = {} as Record<CursorMode, CursorShape>;
-  for (const mode of CURSOR_MODES) {
-    const shape = value[mode];
-    if (shape === undefined) {
+    if (!isCursorShape(shape)) {
       throw new Error(
-        `${path}.${mode}: every mode needs a shape (${CURSOR_MODES.join(", ")})`,
+        `${path}.${mode}: not a cursor shape (${CURSOR_SHAPES.join(", ")})`,
       );
-    }
-    if (shape !== "vertical" && shape !== "horizontal" && shape !== "block") {
-      throw new Error(`${path}.${mode} must be vertical, horizontal or block`);
     }
     shapes[mode] = shape;
   }
   return shapes;
+}
+
+/** Whether `mode` is one `vimify.opts.cursor` may name. */
+function isCursorMode(mode: string): mode is CursorMode {
+  return CURSOR_MODES.some((known) => known === mode);
+}
+
+/** Whether `shape` is one `vimify.opts.cursor` accepts. */
+function isCursorShape(shape: unknown): shape is CursorShape {
+  return CURSOR_SHAPES.some((known) => known === shape);
 }
 
 /** `vimify.opts.insertBorder`: the prompt bar's two border colours in INSERT. */

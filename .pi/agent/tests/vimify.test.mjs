@@ -31,6 +31,7 @@ import {
   loadConfig,
   readConfig,
 } from "../extensions/vimify/config.ts";
+import { cursorWidget } from "../extensions/vimify/cursor.ts";
 import {
   canonicalKeyId,
   normalizeKey,
@@ -1089,7 +1090,7 @@ describe("vimify", () => {
       }
     });
 
-    test("vimify.opts.cursor takes the shapes it is given, or none", () => {
+    test("vimify.opts.cursor takes the shapes it is given, for any subset of modes", () => {
       const parse = (cursor) =>
         readConfig({ vimify: { opts: { cursor } } }).cursor;
       const shapes = {
@@ -1109,12 +1110,22 @@ describe("vimify", () => {
         shapes,
         "the shapes are taken as written",
       );
+      assert.deepEqual(
+        parse({ n: "block" }),
+        { n: "block" },
+        "a mode may name its shape alone",
+      );
+      assert.deepEqual(parse({}), {}, "no modes leave the terminal alone");
+      assert.deepEqual(
+        parse({ i: "default" }),
+        { i: "default" },
+        "default hands a mode back to the terminal",
+      );
       for (const bad of [
         null,
         "vertical",
-        { n: "block" },
-        { ...shapes, v: "block" },
-        { ...shapes, i: "default" },
+        { n: "block", v: "block" },
+        { ...shapes, i: "bar" },
       ]) {
         assert.throws(
           () => parse(bad),
@@ -1371,6 +1382,27 @@ describe("vimify", () => {
         () => loadConfig("/agent", () => "{ nope"),
         /settings\.json is not valid JSON/,
       );
+    });
+  });
+
+  describe("cursor", () => {
+    test("a mode without a shape takes the terminal's own cursor", () => {
+      const render = (shapes) => {
+        const written = [];
+        const widget = cursorWidget(
+          {
+            terminal: { write: (text) => written.push(text) },
+            getShowHardwareCursor: () => true,
+          },
+          shapes,
+          () => "insert",
+        );
+        widget.render();
+        return written;
+      };
+      assert.deepEqual(render({ i: "vertical" }), ["\x1b[6 q"]);
+      assert.deepEqual(render({ i: "default" }), ["\x1b[0 q"]);
+      assert.deepEqual(render({ n: "block" }), ["\x1b[0 q"]);
     });
   });
 
