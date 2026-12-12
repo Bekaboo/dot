@@ -13,9 +13,7 @@
       "cursor": {
         "n": "block",
         "x": "block",
-        "r": "horizontal",
-        "i": "block",
-        "f": "block"
+        "r": "horizontal"
       }
     },
     "keys": {
