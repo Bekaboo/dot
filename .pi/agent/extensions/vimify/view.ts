@@ -179,6 +179,13 @@ export interface OverlayMount {
 
 /** The overlay component: the reader state, the chat it reads and the effects it runs. */
 export class ReaderView implements Component {
+  focused = false;
+
+  /** A capturing overlay above the reader owns the cursor until it closes. */
+  cursorMode(): State["mode"] | undefined {
+    return this.focused ? this.state.mode : undefined;
+  }
+
   /** Wheel events come here instead of scrolling the chat underneath. */
   readonly capturesViewportInput = true;
   private state: State;

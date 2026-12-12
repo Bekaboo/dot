@@ -131,6 +131,7 @@ import { openTarget } from "./actions.ts";
 import { readClipboard, writeClipboard } from "./clipboard.ts";
 import type { Config, Settings } from "./config.ts";
 import { compileConfig, loadSettings } from "./config.ts";
+import { cursorWidget } from "./cursor.ts";
 import { compileSearchKeys, KEY_OPTIONS, normalizeKey } from "./keys.ts";
 import type { ReaderRecord } from "./marks.ts";
 import {
@@ -145,6 +146,7 @@ import {
   enterInsertAfter,
   installPromptEntry,
   pasteIntoPrompt,
+  promptCursorMode,
   setPromptCursor,
 } from "./prompt-editor.ts";
 import {
@@ -184,6 +186,7 @@ class Vimify {
   private readonly settings: Settings;
   /** The bindings, compiled once on first use. */
   private compiled: Config | undefined;
+  private reader: ReaderView | undefined;
   /** Where the cursor was when the reader last closed, so reopening returns there. */
   private cursor: Pos | undefined;
   /** The screen cell a click on the transcript landed on; null when none did. */
@@ -216,6 +219,16 @@ class Vimify {
   remember(ctx: ExtensionContext): void {
     this.record = readReaderRecord(ctx.sessionManager.getBranch());
     if (ctx.mode !== "tui") return;
+    const shapes = this.config.cursor;
+    if (shapes) {
+      ctx.ui.setWidget("vimify:cursor", (tui) =>
+        cursorWidget(
+          tui,
+          shapes,
+          () => this.reader?.cursorMode() ?? promptCursorMode() ?? "insert",
+        ),
+      );
+    }
     const theme = ctx.ui.theme;
     // Resolve the colours now, so a token the theme does not know is reported
     // as a session error rather than thrown from the deferred install.
@@ -541,6 +554,10 @@ class Vimify {
     // A click on the prompt bar leaves the reader in whatever mode the bar was
     // in: only the keyboard moves back, not the mode.
     this.leaveReader = () => this.returnToPrompt(tui, done, reader.cursor());
+    this.reader = reader;
+    stops.push(() => {
+      this.reader = undefined;
+    });
     return reader;
   }
 
@@ -603,6 +620,10 @@ export default function vimify(pi: ExtensionAPI): void {
   const vim = new Vimify(pi, settings);
 
   pi.on("session_start", (_event, ctx) => vim.remember(ctx));
+  pi.on("session_shutdown", (_event, ctx) => {
+    if (settings.opts.cursor && ctx.mode === "tui")
+      ctx.ui.setWidget("vimify:cursor", undefined);
+  });
   pi.on("session_tree", (_event, ctx) => vim.followBranch(ctx));
 
   pi.registerCommand("vimify", {

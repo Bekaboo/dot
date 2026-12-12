@@ -36,6 +36,12 @@ const SETTINGS_KEY = "vimify";
 
 const SETTINGS_FILE = "settings.json";
 
+export type CursorShape = "vertical" | "horizontal" | "block";
+/** Every mode `vimify.opts.cursor` names, in vim's own letter. */
+const CURSOR_MODES = ["n", "x", "r", "i", "f"] as const;
+type CursorMode = (typeof CURSOR_MODES)[number];
+export type CursorShapes = Readonly<Record<CursorMode, CursorShape>>;
+
 /** Colours the prompt bar's upper and lower border lines in INSERT mode. */
 export interface InsertBorder {
   /**
@@ -745,6 +751,7 @@ export interface Config {
   readonly smartcase: boolean;
   /** Columns Pi pads every transcript row with, from its `outputPad` setting. */
   readonly pad: number;
+  readonly cursor: CursorShapes | undefined;
   /** The prompt bar's upper and lower border colours in INSERT mode. */
   readonly insertBorder: InsertBorder;
   /** Keys each zone and mode dispatches: the transcript reader and the prompt editor. */
@@ -991,6 +998,11 @@ function addPrefixes(prefixes: Set<string>, tokens: readonly string[]): void {
 
 /** The scalar settings under `vimify.opts`. */
 export interface Opts {
+  /**
+   * Per-mode shapes, or undefined to leave the terminal cursor alone. Named,
+   * it carries one for every mode: there is no shape vimify assumes.
+   */
+  readonly cursor: CursorShapes | undefined;
   /** Rows kept above and below the cursor when the viewport scrolls, vim's `scrolloff`. */
   readonly scrolloff: number;
   /** Columns `>` and `<` shift a row by, vim's `shiftwidth`. */
@@ -1019,6 +1031,7 @@ export interface Opts {
  * settings file that names none of them gets.
  */
 export const DEFAULT_OPTS: Opts = {
+  cursor: undefined,
   scrolloff: 0,
   shiftwidth: 2,
   textwidth: 79,
@@ -1141,6 +1154,7 @@ export function compileConfig(settings: Settings): Config {
     autowrap: settings.opts.autowrap,
     smartindent: settings.opts.smartindent,
     smartcase: settings.opts.smartcase,
+    cursor: settings.opts.cursor,
     insertBorder: settings.opts.insertBorder,
     keys: {
       transcript: compileKeys(settings.keys.transcript),
@@ -1230,8 +1244,7 @@ function optsSetting(value: unknown): Opts {
     autowrap: booleanSetting("autowrap", opts.autowrap),
     smartindent: booleanSetting("smartindent", opts.smartindent),
     smartcase: booleanSetting("smartcase", opts.smartcase),
-    // Half a border is still a border: its two lines merge with their defaults
-    // one by one, unlike the scalars a spread replaces whole.
+    cursor: cursorSetting(raw.cursor),
     insertBorder: insertBorderSetting(raw.insertBorder),
   };
 }
@@ -1270,6 +1283,35 @@ function booleanSetting(
     );
   }
   return value;
+}
+
+/**
+ * `vimify.opts.cursor`: the shape of every mode, as the settings file names
+ * them, with none filled in from a default.
+ */
+function cursorSetting(value: unknown): CursorShapes | undefined {
+  if (value === undefined) return undefined;
+  const path = `${SETTINGS_KEY}.opts.cursor`;
+  if (!isRecord(value)) throw new Error(`${path} must be an object`);
+  for (const mode of Object.keys(value)) {
+    if (!CURSOR_MODES.some((known) => known === mode)) {
+      throw new Error(`${path}.${mode}: not a cursor mode`);
+    }
+  }
+  const shapes = {} as Record<CursorMode, CursorShape>;
+  for (const mode of CURSOR_MODES) {
+    const shape = value[mode];
+    if (shape === undefined) {
+      throw new Error(
+        `${path}.${mode}: every mode needs a shape (${CURSOR_MODES.join(", ")})`,
+      );
+    }
+    if (shape !== "vertical" && shape !== "horizontal" && shape !== "block") {
+      throw new Error(`${path}.${mode} must be vertical, horizontal or block`);
+    }
+    shapes[mode] = shape;
+  }
+  return shapes;
 }
 
 /** `vimify.opts.insertBorder`: the prompt bar's two border colours in INSERT. */

@@ -1089,6 +1089,41 @@ describe("vimify", () => {
       }
     });
 
+    test("vimify.opts.cursor takes the shapes it is given, or none", () => {
+      const parse = (cursor) =>
+        readConfig({ vimify: { opts: { cursor } } }).cursor;
+      const shapes = {
+        n: "block",
+        x: "block",
+        r: "horizontal",
+        i: "vertical",
+        f: "vertical",
+      };
+      assert.equal(
+        parse(undefined),
+        undefined,
+        "naming no cursor leaves the terminal alone",
+      );
+      assert.deepEqual(
+        parse(shapes),
+        shapes,
+        "the shapes are taken as written",
+      );
+      for (const bad of [
+        null,
+        "vertical",
+        { n: "block" },
+        { ...shapes, v: "block" },
+        { ...shapes, i: "default" },
+      ]) {
+        assert.throws(
+          () => parse(bad),
+          /vimify\.opts\.cursor/,
+          JSON.stringify(bad),
+        );
+      }
+    });
+
     test("thinking starts folded only when Pi's setting says so", () => {
       assert.equal(readConfig({}).thinkingHidden, false);
       assert.equal(

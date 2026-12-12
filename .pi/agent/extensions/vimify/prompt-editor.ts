@@ -51,6 +51,7 @@ import {
   type SearchBoxFrame,
   searchBox,
   searchBoxFrame,
+  withCursorMarker,
 } from "./rows.ts";
 import type { SearchMatcher, SearchPrompt } from "./search.ts";
 import {
@@ -196,6 +197,7 @@ interface EditorLike {
   tui?: {
     terminal?: { rows?: number; columns?: number };
     requestRender?(): void;
+    getShowHardwareCursor?(): boolean;
     /** Pi's last layout frame, which its fullscreen renderer keeps. */
     currentLayout?: unknown;
     /** The transcript's scroll view, whose child is the chat the mouse lands on. */
@@ -232,6 +234,11 @@ function editorUndo(editor: EditorLike): UndoStackLike | undefined {
 
 /** The prompt editor the wrapper below last built, when it built one. */
 let promptEditor: PromptSession | undefined;
+
+/** The prompt only owns the terminal cursor while its editor has focus. */
+export function promptCursorMode(): State["mode"] | undefined {
+  return promptEditor?.cursorMode();
+}
 
 /** True while the reader covers the chat: the prompt then draws no cursor. */
 let reading = false;
@@ -454,6 +461,10 @@ class PromptSession {
       return;
     }
     this.inputNormal(data);
+  }
+
+  cursorMode(): State["mode"] | undefined {
+    return this.editor.focused ? this.state.mode : undefined;
   }
 
   /** The text the bar holds, which a quit would throw away. */
@@ -954,10 +965,13 @@ class PromptSession {
     const painted = this.paintMarks(lines, width);
     const prompt = this.state.prompt;
     if (prompt === null) return painted;
+    const background = this.queryOwnsCursor()
+      ? painted.map((line) => line.replace(PI_MARKER, ""))
+      : painted;
     if (this.searchOverlay === null)
-      return this.paintQuery(painted, width, prompt);
+      return this.paintQuery(background, width, prompt);
     this.placeSearchBox();
-    return painted;
+    return background;
   }
 
   /** Paint the search matches and, in a Visual mode, the selected cells. */
@@ -1057,7 +1071,7 @@ class PromptSession {
       width,
       this.queryLine(prompt),
       1 + prompt.cursor,
-      this.style,
+      this.queryStyle(),
       this.result(prompt),
       "flush",
     );
@@ -1118,9 +1132,19 @@ class PromptSession {
       columns,
       this.queryLine(prompt),
       1 + prompt.cursor,
-      this.style,
+      this.queryStyle(),
       this.result(prompt),
     );
+  }
+
+  private queryOwnsCursor(): boolean {
+    return !!(
+      this.editor.focused && this.editor.tui?.getShowHardwareCursor?.()
+    );
+  }
+
+  private queryStyle(): PaintStyle {
+    return this.queryOwnsCursor() ? withCursorMarker(this.style) : this.style;
   }
 
   /** The query as vim's command line spells it, `/` or `?` first. */
