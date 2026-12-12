@@ -12,3 +12,7 @@ fix:
 .PHONY: test
 test:
 	npm run --silent test
+
+.PHONY: sync-packages
+sync-packages:
+	npm ci --prefix npm --legacy-peer-deps --no-audit --no-fund
