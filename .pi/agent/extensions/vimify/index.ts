@@ -158,7 +158,7 @@ import {
   themed,
   transcriptScroll,
 } from "./rows.ts";
-import type { Leave, PromptEntry } from "./state.ts";
+import type { Click, Leave, PromptEntry } from "./state.ts";
 import type { Pos } from "./text.ts";
 import type { OverlayMount } from "./view.ts";
 import { ReaderView } from "./view.ts";
@@ -186,6 +186,10 @@ class Vimify {
   private compiled: Config | undefined;
   /** Where the cursor was when the reader last closed, so reopening returns there. */
   private cursor: Pos | undefined;
+  /** The screen cell a click on the transcript landed on; null when none did. */
+  private click: Click | null = null;
+  /** Takes the reader down and hands the keyboard back to the prompt; unset while it is closed. */
+  private leaveReader: (() => void) | undefined;
   /** What the open reader asked Pi to do; read once its overlay has closed. */
   private pendingLeave: Leave | null = null;
   /**
