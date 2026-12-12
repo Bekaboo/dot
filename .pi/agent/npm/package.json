@@ -4,8 +4,8 @@
   "dependencies": {
     "pi-agent-browser-native": "0.9.78",
     "pi-free": "2.9.0",
-    "pi-intercom": "0.18.1",
-    "pi-vimify": "0.8.0",
+    "pi-intercom": "0.19.0",
+    "pi-vimify": "0.8.1",
     "speak-like-you-eat": "1.6.1"
   }
 }
