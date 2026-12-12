@@ -9,7 +9,14 @@
   "vimify": {
     "opts": {
       "scrolloff": 2,
-      "smartindent": true
+      "smartindent": true,
+      "cursor": {
+        "n": "block",
+        "x": "block",
+        "r": "horizontal",
+        "i": "block",
+        "f": "block"
+      }
     },
     "keys": {
       "prompt": {
