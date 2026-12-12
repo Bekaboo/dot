@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.7.0",
+  "lastChangelogVersion": "1.9.1",
   "fullscreenScrollbar": "hidden",
   "showHardwareCursor": true,
   "vimEditor": {
@@ -31,5 +31,6 @@
     "npm:pi-agent-browser-native@^0.9.46",
     "npm:speak-like-you-eat@^1.6.1",
     "npm:pi-free@^2.9.0"
-  ]
+  ],
+  "radiusIntroShown": true
 }
