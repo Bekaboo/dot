@@ -176,6 +176,18 @@ describe("im", () => {
     }
   });
 
+  test("re-entering an input mode quickly restores typing", async (t) => {
+    const box = sandbox(t);
+    for (const backend of BACKENDS) {
+      box.stub(backend.command, backend.typing);
+      const pi = box.install();
+
+      pi.mode("normal", "insert");
+      pi.mode("insert", "normal");
+      await expectLog(box, [backend.read, backend.off, backend.on]);
+    }
+  });
+
   test("entering a non-input mode always turns the input method off", async (t) => {
     const box = sandbox(t);
     for (const backend of BACKENDS) {

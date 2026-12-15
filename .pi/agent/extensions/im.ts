@@ -29,16 +29,18 @@ const TYPING_MODES: ReadonlySet<Mode> = new Set<Mode>([
 /** What the extension drives: the input method of the machine Pi runs on. */
 interface Backend {
   /** Put the input method back into its CJK, typing state. */
-  on(): void;
+  on(): Promise<void>;
   /** Take the input method back to ASCII. */
-  off(): void;
+  off(): Promise<void>;
   /** Whether the input method types CJK now; undefined when it cannot say. */
   active(): Promise<boolean | undefined>;
 }
 
 /** Run a command for its effect, keeping a failure quiet: no backend is fatal. */
-function run(command: string, args: readonly string[]): void {
-  execFile(command, [...args], () => {});
+function run(command: string, args: readonly string[]): Promise<void> {
+  return new Promise((resolve) => {
+    execFile(command, [...args], () => resolve());
+  });
 }
 
 /** Run a command and read its output, or undefined when it fails. */
@@ -98,8 +100,8 @@ function sourceBackend(
   // The typing source, learnt from the first status read that saw one.
   let typing: string | undefined;
   return {
-    on: () => {
-      if (typing !== undefined) run(command, setArgs(typing));
+    on: async () => {
+      if (typing !== undefined) await run(command, setArgs(typing));
     },
     off: () => run(command, setArgs(ascii)),
     active: async () => {
@@ -136,6 +138,8 @@ class InputMethod {
   private readonly backend: Backend;
   /** Whether the input method typed CJK when a typing mode was last left. */
   private typing = false;
+  /** Serializes mode changes so status reads settle before mode commands. */
+  private pending: Promise<void> = Promise.resolve();
 
   constructor(backend: Backend) {
     this.backend = backend;
@@ -144,24 +148,31 @@ class InputMethod {
   /** Follow a mode change, saving or restoring the input method as it goes. */
   handle(mode: Mode, previous: Mode): void {
     const typing = TYPING_MODES.has(mode);
-    if (TYPING_MODES.has(previous) && !typing) this.save();
-    if (!typing) {
-      this.backend.off();
+    if (TYPING_MODES.has(previous) && !typing) {
+      this.enqueue(async () => {
+        const active = await this.backend.active();
+        if (active !== undefined) this.typing = active;
+        await this.backend.off();
+      });
       return;
     }
-    if (this.typing) this.backend.on();
+    if (!typing) {
+      this.enqueue(() => this.backend.off());
+      return;
+    }
+    this.enqueue(async () => {
+      if (this.typing) await this.backend.on();
+    });
   }
 
   /** Take the input method back to ASCII, as leaving Pi does. */
   off(): void {
-    this.backend.off();
+    void this.backend.off();
   }
 
-  /** Remember whether the input method was typing, for the next typing mode. */
-  private save(): void {
-    void this.backend.active().then((active) => {
-      if (active !== undefined) this.typing = active;
-    });
+  /** Queue a mode change after earlier transitions settle. */
+  private enqueue(step: () => void | Promise<void>): void {
+    this.pending = this.pending.then(step);
   }
 }
 
