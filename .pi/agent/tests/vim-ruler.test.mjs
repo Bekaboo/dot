@@ -6,7 +6,7 @@ import vimRuler from "../extensions/vim-ruler.ts";
 const plainTheme = { fg: (_color, text) => text };
 
 /**
- * Install the footer and return it.
+ * Install the footer and return it with its mock TUI.
  *
  * @param scroll - Transcript scroll state, or undefined for no scroll view.
  * @param options - Footer inputs: TUI mode, git branch, extension statuses.
@@ -36,7 +36,8 @@ function setupFooter(
     getExtensionStatuses: () => new Map(statuses),
     onBranchChange: () => () => {},
   };
-  return factory(tui, plainTheme, footerData);
+  const footer = factory(tui, plainTheme, footerData);
+  return { footer, tui };
 }
 
 /** Render one footer frame as trimmed lines. */
@@ -46,7 +47,8 @@ function render(footer, width = 60) {
 
 /** Return the ruler at the end of the footer's first line. */
 function ruler(scroll) {
-  return render(setupFooter(scroll))[0].split(" ").at(-1);
+  const { footer } = setupFooter(scroll);
+  return render(footer)[0].split(" ").at(-1);
 }
 
 const scroll = (scrollTop, isFollowingEnd = false) => ({
@@ -75,13 +77,67 @@ describe("vim-ruler", () => {
   });
 
   test("the footer hides the ruler outside fullscreen mode", () => {
-    const footer = setupFooter(scroll(100), { mode: "inline" });
+    const { footer } = setupFooter(scroll(100), { mode: "inline" });
 
     assert.match(render(footer)[0], /model-x$/);
   });
 
+  test("scrolling updates the ruler without re-rendering the transcript", async () => {
+    const transcript = scroll(0);
+    const { footer, tui } = setupFooter(transcript);
+    const footerContainer = { children: [footer] };
+    const document = {
+      renders: 0,
+      render() {
+        this.renders++;
+        return ["transcript"];
+      },
+    };
+    let contentChanged = true;
+
+    tui.currentLayout = { renderCache: new Map() };
+    tui.getPrimaryScrollView = () => transcript;
+    tui.requestRender = () => {
+      contentChanged = true;
+    };
+    tui.requestViewRender = () => {};
+    transcript.requestRenderCallback = () => tui.requestViewRender();
+
+    const renderFrame = () => {
+      const reusable = contentChanged
+        ? undefined
+        : tui.currentLayout?.renderCache;
+      contentChanged = false;
+      const renderCache = new Map();
+      const renderCached = (component) => {
+        let lines = reusable?.get(component)?.get(60);
+        if (!lines) {
+          lines =
+            component === document
+              ? document.render()
+              : component.children[0].render(60).map((line) => line.trimEnd());
+        }
+        renderCache.set(component, new Map([[60, lines]]));
+        return lines;
+      };
+      renderCached(document);
+      const footerLines = renderCached(footerContainer);
+      tui.currentLayout = { renderCache };
+      return footerLines;
+    };
+
+    assert.equal(renderFrame()[0].split(" ").at(-1), "Top");
+    await Promise.resolve();
+
+    transcript.scrollTop = 100;
+    transcript.requestRenderCallback();
+
+    assert.equal(renderFrame()[0].split(" ").at(-1), "50%");
+    assert.equal(document.renders, 1);
+  });
+
   test("every footer line fits the terminal width", () => {
-    const footer = setupFooter(scroll(100), {
+    const { footer } = setupFooter(scroll(100), {
       branch: "a-very-long-branch-name",
       statuses: [["a", "x".repeat(100)]],
     });

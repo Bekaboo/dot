@@ -33,6 +33,15 @@ type ScrollViewLike = {
   readonly isFollowingEnd: boolean;
 };
 
+/** Runtime-only TuiAltScreen members used to keep the footer cached output fresh. */
+type RuntimeTui = TUI & {
+  getPrimaryScrollView?: () => ScrollViewLike;
+  requestViewRender?: () => void;
+  currentLayout?: {
+    renderCache?: Map<object, unknown>;
+  };
+};
+
 /** Footer component contract expected by ctx.ui.setFooter(). */
 type FooterComponent = {
   /** Release the branch-change subscription. */
@@ -58,9 +67,7 @@ type FooterComponent = {
  * @returns The transcript scroll view, or undefined when unavailable.
  */
 function getTranscriptScroll(tui: TUI): ScrollViewLike | undefined {
-  const runtimeTui = tui as TUI & {
-    getPrimaryScrollView?: () => ScrollViewLike;
-  };
+  const runtimeTui = tui as RuntimeTui;
   return typeof runtimeTui.getPrimaryScrollView === "function"
     ? runtimeTui.getPrimaryScrollView()
     : undefined;
@@ -69,12 +76,11 @@ function getTranscriptScroll(tui: TUI): ScrollViewLike | undefined {
 /**
  * Format the transcript scroll offset as a Vim-style ruler.
  *
- * @param tui - Active TUI instance passed to the footer factory.
+ * @param scrollView - Transcript scroll view, or undefined when unavailable.
  * @returns `All` when everything fits, `Top` at the top, `Bot` at the end,
  *   `N%` in between, or an empty string when no scroll view is available.
  */
-function formatScrollPosition(tui: TUI): string {
-  const scrollView = getTranscriptScroll(tui);
+function formatScrollPosition(scrollView: ScrollViewLike | undefined): string {
   if (!scrollView) return "";
 
   const maxScrollTop = Math.max(
@@ -115,24 +121,24 @@ function renderStatusLine(
  * Build every footer line for the current frame.
  *
  * @param ctx - Session context with the working directory and live model.
- * @param tui - Active TUI instance.
  * @param theme - Active footer theme.
  * @param footerData - Provides git branch and extension statuses.
  * @param width - Available terminal columns.
+ * @param scrollView - Transcript scroll view in fullscreen mode.
  * @returns The footer lines, main line first, status line second if present.
  */
 function renderFooterLines(
   ctx: ExtensionContext,
-  tui: TUI,
   theme: Theme,
   footerData: ReadonlyFooterDataProvider,
   width: number,
+  scrollView: ScrollViewLike | undefined,
 ): string[] {
   const branch = footerData.getGitBranch();
   const cwd = branch ? `${ctx.cwd} (${branch})` : ctx.cwd;
   const left = theme.fg("dim", cwd);
 
-  const ruler = tui.mode === "fullscreen" ? formatScrollPosition(tui) : "";
+  const ruler = formatScrollPosition(scrollView);
   const model = theme.fg("dim", ctx.model?.id ?? "no-model");
   const right = ruler ? `${model}  ${theme.fg("accent", ruler)}` : model;
 
@@ -142,6 +148,24 @@ function renderFooterLines(
   const statusLine = renderStatusLine(theme, footerData, width);
   if (statusLine) lines.push(statusLine);
   return lines;
+}
+
+/**
+ * Find the cached container that wraps the custom footer.
+ *
+ * @param cache - Layout render cache keyed by component.
+ * @param footer - Footer component installed in the container.
+ * @returns The container key, or undefined when the footer is not cached.
+ */
+function findFooterContainer(
+  cache: Map<object, unknown>,
+  footer: FooterComponent,
+): object | undefined {
+  for (const component of cache.keys()) {
+    const children = (component as { children?: unknown }).children;
+    if (Array.isArray(children) && children.includes(footer)) return component;
+  }
+  return undefined;
 }
 
 /**
@@ -159,13 +183,56 @@ function createFooter(
   theme: Theme,
   footerData: ReadonlyFooterDataProvider,
 ): FooterComponent {
+  const runtimeTui = tui as RuntimeTui;
   const unsubscribe = footerData.onBranchChange(() => tui.requestRender());
 
-  return {
-    dispose: unsubscribe,
-    invalidate() {},
-    render: (width) => renderFooterLines(ctx, tui, theme, footerData, width),
+  let footerContainer: object | undefined;
+  let evictionQueued = false;
+  let needsLayoutRefresh = false;
+  let disposed = false;
+
+  const evictFooterCache = () => {
+    evictionQueued = false;
+    const shouldRefresh = needsLayoutRefresh;
+    needsLayoutRefresh = false;
+    if (disposed || tui.mode !== "fullscreen") return;
+
+    const cache = runtimeTui.currentLayout?.renderCache;
+    if (cache) {
+      if (!(footerContainer && cache.delete(footerContainer))) {
+        footerContainer = findFooterContainer(cache, footer);
+        if (footerContainer) cache.delete(footerContainer);
+      }
+    }
+    if (shouldRefresh && runtimeTui.currentLayout) {
+      runtimeTui.requestViewRender?.();
+    }
   };
+
+  const footer: FooterComponent = {
+    dispose() {
+      disposed = true;
+      unsubscribe();
+    },
+    invalidate() {},
+    render: (width) => {
+      const fullscreen = tui.mode === "fullscreen";
+      const scrollView = fullscreen ? getTranscriptScroll(tui) : undefined;
+      if (fullscreen) {
+        // Scrolling only redraws the viewport, so the layout cache reuses the
+        // previous footer output. Evict just the footer container after the
+        // frame completes to repaint the ruler without re-rendering the
+        // transcript.
+        if (!runtimeTui.currentLayout) needsLayoutRefresh = true;
+        if (!evictionQueued) {
+          evictionQueued = true;
+          queueMicrotask(evictFooterCache);
+        }
+      }
+      return renderFooterLines(ctx, theme, footerData, width, scrollView);
+    },
+  };
+  return footer;
 }
 
 /**
