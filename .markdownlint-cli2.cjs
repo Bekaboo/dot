@@ -2,7 +2,10 @@ const noNumberedHeadings = require("./.config/markdownlint/no-numbered-headings.
 const tightLists = require("./.config/markdownlint/tight-lists.cjs");
 const noNbsp = require("./.config/markdownlint/no-nbsp.cjs");
 const alignedTables = require("./.config/markdownlint/aligned-tables.cjs");
-const hardWrap = require("./.config/markdownlint/hard-wrap.cjs");
+const reflow = require("./.config/markdownlint/reflow.cjs");
+
+const formatting = process.argv.includes("--format") || process.argv.includes("--fix");
+const lineLength = 79;
 
 module.exports = {
   config: {
@@ -10,6 +13,14 @@ module.exports = {
     MD009: {
       br_spaces: 0,
       code_blocks: true,
+    },
+    MD013: !formatting && {
+      severity: "warning",
+      line_length: lineLength,
+      code_blocks: false,
+      tables: false,
+      headings: false,
+      stern: true,
     },
     MD022: true,
     MD030: {
@@ -32,10 +43,9 @@ module.exports = {
     "aligned-tables": {
       severity: "warning",
     },
-    "hard-wrap": {
-      severity: "warning",
-      line_length: 79,
+    reflow: formatting && {
+      line_length: lineLength,
     },
   },
-  customRules: [noNumberedHeadings, tightLists, noNbsp, alignedTables, hardWrap],
+  customRules: [noNumberedHeadings, tightLists, noNbsp, alignedTables, reflow],
 };
