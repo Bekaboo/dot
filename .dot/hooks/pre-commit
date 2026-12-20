@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs a sub-project's own check when a commit stages files under it, so each
+# Runs a sub-project's own check when a commit stages its files, so each
 # project keeps its own tooling instead of one global rule set.
 #
 # Check-only: the hook never writes to the work tree or the index. Fix, stage,
@@ -8,10 +8,15 @@ set -eu
 
 root=$(git rev-parse --show-toplevel)
 
+# Succeed if any supplied path has a staged addition, copy, modification, or
+# rename. A project's config can live outside the directory its check runs in.
+staged() {
+  [ -n "$(git diff --cached --name-only --diff-filter=ACMR -- "$@")" ]
+}
+
 check() {
   prefix=$1
   shift
-  [ -n "$(git diff --cached --name-only --diff-filter=ACMR -- "$prefix/")" ] || return 0
   printf 'pre-commit: %s (in %s)\n' "$*" "$prefix"
   ( cd "$root/$prefix" && "$@" ) || {
     printf 'pre-commit: %s failed in %s\n' "$*" "$prefix" >&2
@@ -19,6 +24,18 @@ check() {
   }
 }
 
-check .pi/agent make -s
-check .config/opencode biome check
-check .config/nvim make -s
+if staged .pi/agent/; then
+  check .pi/agent make -s
+fi
+
+if staged .config/opencode/; then
+  check .config/opencode biome check
+fi
+
+if staged .config/nvim/; then
+  check .config/nvim make -s
+fi
+
+if staged .config/markdownlint/ .markdownlint-cli2.cjs; then
+  check .config/markdownlint make -s test
+fi
