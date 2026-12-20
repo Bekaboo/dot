@@ -17,8 +17,8 @@
   special cases; if one is unavoidable, comment why it exists and when it can
   go.
 - Delete dead code, unused parameters, debug prints, commented-out blocks.
-- Prefer early returns; no `else` after a branch that unconditionally
-  returns; prefer a map/table or `switch` over repeated `if`-`else` chains.
+- Prefer early returns; no `else` after a branch that unconditionally returns;
+  prefer a map/table or `switch` over repeated `if`-`else` chains.
 - Imports at the top of the file; no lazy, inline, or conditional imports
   unless genuinely required.
 - Let unexpected errors crash: no defensive `try`-`catch`, fallbacks, or
@@ -51,22 +51,21 @@
 - Keep tests few and general: cover vital behavior, real bugs, and regressions
   rather than minor variants. Skipping tests for trivial or already-covered
   paths is expected, e.g. default config values.
-- Assert outcomes, not routes: return values, on-disk state, outgoing
-  requests -- not intermediates that refactor away or pass while the
-  outcome is wrong.
+- Assert outcomes, not routes: return values, on-disk state, outgoing requests
+  -- not intermediates that refactor away or pass while the outcome is wrong.
 - Read results as a consumer would, not by current wording, layout, or
   ordering. Pin only real contracts (documented syntax, wire format, stored
   schema), never incidental representation.
-- Test shared logic where it lives, once, in the owning module's test. A
-  caller stubs what the shared code touches, but never re-asserts its output.
+- Test shared logic where it lives, once, in the owning module's test. A caller
+  stubs what the shared code touches, but never re-asserts its output.
 
 ## Shell
 
 - Use normal, reproducible install/build commands; keep default cache and
   dependency locations (`PYTHONPATH`, `GOPATH`, `GOCACHE`).
 - To write to `$HOME` or change system packages, request approval to run
-  outside the sandbox; never redirect caches or installs to `/tmp` to
-  work around sandbox limits.
+  outside the sandbox; never redirect caches or installs to `/tmp` to work
+  around sandbox limits.
 
 ## Evidence
 
