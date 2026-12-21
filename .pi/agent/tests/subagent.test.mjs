@@ -3148,6 +3148,32 @@ describe("subagent", () => {
       assert.equal(pi.sent.length, 1, "the warning is sent once");
     });
 
+    test("a child deadline warning cannot outlive its session", async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const schedule = globalThis.setTimeout;
+      let queuedWarning;
+      let fired = false;
+      t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+        queuedWarning = callback;
+        return schedule(() => {
+          fired = true;
+          callback(...args);
+        }, delay);
+      });
+      const pi = childSetup(t, { timeout: "60" });
+      const closing = pi.hooks.get("session_shutdown")({ reason: "reload" });
+      t.mock.timers.tick(60_000);
+      assert.equal(
+        fired,
+        false,
+        "shutdown cancels the warning before yielding",
+      );
+      // A callback already queued before shutdown must not use the old API.
+      queuedWarning();
+      assert.deepEqual(pi.sent, []);
+      await closing;
+    });
+
     test("a child with no timeout is not warned", async (t) => {
       const pi = childSetup(t);
       await new Promise((resolve) => setTimeout(resolve, 150));

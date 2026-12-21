@@ -3033,8 +3033,12 @@ function killTool(runner: SubagentRunner): ToolDefinition<typeof KillParams> {
  *
  * @param pi - Extension API of the child process.
  * @param runner - Session state telling whether the child already finished.
+ * @returns Cancels the session's warning, or undefined without a deadline.
  */
-function warnBeforeDeadline(pi: ExtensionAPI, runner: SubagentRunner): void {
+function warnBeforeDeadline(
+  pi: ExtensionAPI,
+  runner: SubagentRunner,
+): (() => void) | undefined {
   // The parent counts the deadline from the spawn, which this load follows
   // closely enough for a warning that leads by seconds.
   const startedAt = Date.now();
@@ -3046,10 +3050,10 @@ function warnBeforeDeadline(pi: ExtensionAPI, runner: SubagentRunner): void {
     timeoutSec / 2,
     Math.max(MIN_TIMEOUT_WARN_LEAD_SEC, timeoutSec * (1 - TIMEOUT_WARN_THRESH)),
   );
+  let active = true;
   const warning = setTimeout(
     () => {
-      // A child that already asked to finish needs no warning.
-      if (runner.finishRequested()) return;
+      if (!active || runner.finishRequested()) return;
       // Said from the clock, not the lead: a timer that fires late still
       // reports the time actually left.
       const leftSec = Math.max(
@@ -3067,9 +3071,12 @@ function warnBeforeDeadline(pi: ExtensionAPI, runner: SubagentRunner): void {
     },
     Math.max(0, startedAt + (timeoutSec - leadSec) * 1000 - Date.now()),
   );
-  // The warning must not be the reason the child stays alive, and process exit
-  // cancels it: no shutdown hook is needed for it.
+  // The warning must not be the reason the child stays alive.
   warning.unref();
+  return () => {
+    active = false;
+    clearTimeout(warning);
+  };
 }
 
 /**
@@ -3222,6 +3229,7 @@ function endChildWhenDone(pi: ExtensionAPI, runner: SubagentRunner): void {
  */
 export default function subagent(pi: ExtensionAPI) {
   const runner = new SubagentRunner(pi);
+  let cancelDeadlineWarning: (() => void) | undefined;
 
   pi.registerTool(subagentTool(runner));
   pi.registerTool(statusTool(runner));
@@ -3230,6 +3238,7 @@ export default function subagent(pi: ExtensionAPI) {
   // A run outlives the pi process that started it only as a record: every
   // shutdown pauses it, and the next open of this session resumes it.
   pi.on("session_shutdown", async () => {
+    cancelDeadlineWarning?.();
     await runner.shutdown();
   });
   pi.on("session_start", (event, ctx) => {
@@ -3249,6 +3258,6 @@ export default function subagent(pi: ExtensionAPI) {
     pi.registerTool(finishTool(runner));
     endChildWhenDone(pi, runner);
     remindMissingFinish(pi, runner);
-    warnBeforeDeadline(pi, runner);
+    cancelDeadlineWarning = warnBeforeDeadline(pi, runner);
   }
 }
