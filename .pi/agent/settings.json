@@ -10,6 +10,10 @@
     "opts": {
       "scrolloff": 2,
       "smartindent": true,
+      "insertBorder": {
+        "top": "warning",
+        "bottom": "warning"
+      },
       "cursor": {
         "n": "block",
         "x": "block",
