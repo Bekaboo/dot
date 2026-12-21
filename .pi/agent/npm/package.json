@@ -2,7 +2,7 @@
   "name": "pi-extensions",
   "private": true,
   "dependencies": {
-    "pi-agent-browser-native": "0.9.86",
+    "pi-agent-browser-native": "0.9.92",
     "pi-free": "2.10.0",
     "pi-intercom": "0.19.0",
     "pi-vimify": "0.10.0",
