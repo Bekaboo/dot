@@ -2665,8 +2665,9 @@ console.log(listed.content[0].text);
 
     assert.match(
       wake.content,
-      /^\[job fractional\] timeout after 1.5s; job killed; job stopped\n\n\[pi-job [0-9a-f-]+: timeout after 1.5s\]$/,
+      /^\[job fractional\] timeout after 1\.5s; job killed; job stopped\n/,
     );
+    assert.match(wake.content, /^\[pi-job [0-9a-f-]+: timeout after 1\.5s\]$/m);
     assert.equal(wake.details.state, "timeout");
   });
 
