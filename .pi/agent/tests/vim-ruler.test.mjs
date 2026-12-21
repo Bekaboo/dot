@@ -73,6 +73,26 @@ describe("vim-ruler", () => {
     assert.equal(ruler(scroll(200)), "Bot");
   });
 
+  test("the ruler keeps the model aligned across labels and percentages", () => {
+    const states = [
+      [{ scrollTop: 0, contentHeight: 50, viewportHeight: 100 }, "All"],
+      [scroll(0), "Top"],
+      [scroll(2), " 1%"],
+      [scroll(100), "50%"],
+      [scroll(199), "99%"],
+      [scroll(200), "Bot"],
+    ];
+    let modelColumn;
+
+    for (const [state, field] of states) {
+      const { footer } = setupFooter(state);
+      const line = render(footer)[0];
+      modelColumn ??= line.indexOf("model-x");
+      assert.equal(line.indexOf("model-x"), modelColumn);
+      assert.ok(line.endsWith(`model-x  ${field}`), line);
+    }
+  });
+
   test("the ruler shows Bot while following new output", () => {
     assert.equal(ruler(scroll(150, true)), "Bot");
   });

@@ -21,6 +21,9 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 
+/** Fixed column width for the scroll ruler's labels and percentages. */
+const SCROLL_RULER_WIDTH = 3;
+
 /** Runtime shape of the transcript ScrollView used by the ruler. */
 type ScrollViewLike = {
   /** Number of lines scrolled past the top. */
@@ -140,7 +143,9 @@ function renderFooterLines(
 
   const ruler = formatScrollPosition(scrollView);
   const model = theme.fg("dim", ctx.model?.id ?? "no-model");
-  const right = ruler ? `${model}  ${theme.fg("accent", ruler)}` : model;
+  const right = ruler
+    ? `${model}  ${theme.fg("accent", ruler.padStart(SCROLL_RULER_WIDTH))}`
+    : model;
 
   const padding = Math.max(1, width - visibleWidth(left) - visibleWidth(right));
   const lines = [truncateToWidth(left + " ".repeat(padding) + right, width)];
