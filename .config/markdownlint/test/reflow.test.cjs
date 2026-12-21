@@ -10,11 +10,12 @@ const { lint } = cliRequire("markdownlint/sync");
 
 /** One fix pass must produce the expected Markdown and leave no violations. */
 function assertReflow(input, expected, config = {}) {
-  const check = (text) => lint({
-    strings: { text },
-    customRules: [reflow],
-    config: { default: false, reflow: config },
-  }).text;
+  const check = (text) =>
+    lint({
+      strings: { text },
+      customRules: [reflow],
+      config: { default: false, reflow: config },
+    }).text;
   const fixed = applyFixes(input, check(input));
   assert.equal(fixed, expected);
   assert.deepEqual(check(fixed), []);

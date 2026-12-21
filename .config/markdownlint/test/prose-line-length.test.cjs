@@ -45,19 +45,24 @@ describe("prose-line-length", () => {
 
   it("preserves exclusions for headings, code, tables, definitions and unbreakable text", () => {
     const long = "unbreakable".repeat(10);
-    assert.deepEqual(check([
-      `# ${long} heading`,
-      "",
-      "```",
-      `${long} code`,
-      "```",
-      "",
-      `| ${long} | table |`,
-      "| --- | --- |",
-      "",
-      `[reference]: https://example.com/${long}`,
-      "",
-      `> ${long}`,
-    ].join("\n")), []);
+    assert.deepEqual(
+      check(
+        [
+          `# ${long} heading`,
+          "",
+          "```",
+          `${long} code`,
+          "```",
+          "",
+          `| ${long} | table |`,
+          "| --- | --- |",
+          "",
+          `[reference]: https://example.com/${long}`,
+          "",
+          `> ${long}`,
+        ].join("\n"),
+      ),
+      [],
+    );
   });
 });

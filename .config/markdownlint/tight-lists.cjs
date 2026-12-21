@@ -26,7 +26,8 @@ module.exports = {
     for (const token of params.parsers.markdownit.tokens) {
       if (listOpenTypes.has(token.type)) {
         const parentItem = items.at(-1);
-        const isDirectChild = parentItem && token.level === parentItem.token.level + 1;
+        const isDirectChild =
+          parentItem && token.level === parentItem.token.level + 1;
         if (
           isDirectChild &&
           parentItem.directParagraphs === 1 &&
@@ -64,7 +65,8 @@ module.exports = {
         if (isPrimaryParagraph) continue;
 
         const paragraphStart = token.map[0];
-        if (paragraphStart === 0 || params.lines[paragraphStart - 1].trim()) continue;
+        if (paragraphStart === 0 || params.lines[paragraphStart - 1].trim())
+          continue;
 
         for (const ancestorItem of items) {
           ancestorItem.hasSeparatedParagraph = true;

@@ -1,13 +1,21 @@
 const protectedTokenTypes = new Set([
-  "link", "image", "autolink", "literalAutolink", "codeText", "htmlText",
-  "characterEscape", "characterReference", "mathText",
+  "link",
+  "image",
+  "autolink",
+  "literalAutolink",
+  "codeText",
+  "htmlText",
+  "characterEscape",
+  "characterReference",
+  "mathText",
 ]);
 const extensionPatterns = [
   /(?<!\\)\[\[(?:\\[\s\S]|(?!\]\])[\s\S])*\]\]/g,
   /(?<!\\)(\${1,2})(?!\$)(?:\\[\s\S]|[^$])*?\1(?!\$)/g,
 ];
 const continuationPattern = /^[ \t>]*/;
-const blockStartPattern = /^(?:#{1,6}(?:\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|(?:[-*_][ \t]*){3,}$|=+[ \t]*$)/;
+const blockStartPattern =
+  /^(?:#{1,6}(?:\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|(?:[-*_][ \t]*){3,}$|=+[ \t]*$)/;
 
 function* walkTokens(tokens) {
   for (const token of tokens) {
@@ -20,10 +28,14 @@ function* walkTokens(tokens) {
 function protectedOffsets(paragraph, text, starts) {
   const protectedText = new Uint8Array(text.length);
   for (const token of walkTokens(paragraph.children)) {
-    const start = starts[token.startLine - paragraph.startLine] + token.startColumn - 1;
+    const start =
+      starts[token.startLine - paragraph.startLine] + token.startColumn - 1;
     const end = start + token.text.length;
     if (protectedTokenTypes.has(token.type)) protectedText.fill(1, start, end);
-    if (token.type === "hardBreakTrailing" || token.type === "hardBreakEscape") {
+    if (
+      token.type === "hardBreakTrailing" ||
+      token.type === "hardBreakEscape"
+    ) {
       protectedText[end] = 1;
     }
   }
@@ -86,7 +98,11 @@ function reflow(text, prefix, protectedText, limit, report) {
   const tailStart = firstLength - prefix.length;
   let cursor = tailStart;
   let tail = "";
-  for (const { start, end } of chooseBreaks(content, breaks, limit - prefix.length)) {
+  for (const { start, end } of chooseBreaks(
+    content,
+    breaks,
+    limit - prefix.length,
+  )) {
     if (start < tailStart) {
       report(0, {
         editColumn: prefix.length + start + 1,
@@ -103,9 +119,11 @@ function reflow(text, prefix, protectedText, limit, report) {
   tail += content.slice(cursor) + suffix;
   if (tail === text.slice(firstLength)) return;
   const trailing = lines[0].length - firstLength;
-  if (trailing) report(0, { editColumn: firstLength + 1, deleteCount: trailing });
+  if (trailing)
+    report(0, { editColumn: firstLength + 1, deleteCount: trailing });
   report(0, { editColumn: lines[0].length + 1, insertText: tail });
-  for (let index = 1; index < lines.length; index += 1) report(index, { deleteCount: -1 });
+  for (let index = 1; index < lines.length; index += 1)
+    report(index, { deleteCount: -1 });
 }
 
 /** Hard breaks and protected newlines separate independently fillable runs. */
@@ -127,14 +145,20 @@ function reflowParagraph(paragraph, prefix, limit, onError) {
     const run = text.slice(start, end);
     const lineNumber = paragraph.startLine + first;
     if (first > 0) prefix = run.match(continuationPattern)[0];
-    reflow(run, prefix, protectedText.subarray(start, end), limit, (offset, fixInfo) => {
-      // Inline lint directives must enable or suppress all edits in the run together.
-      onError({
-        lineNumber,
-        detail: `Reflow paragraph at ${limit} characters`,
-        fixInfo: { lineNumber: lineNumber + offset, ...fixInfo },
-      });
-    });
+    reflow(
+      run,
+      prefix,
+      protectedText.subarray(start, end),
+      limit,
+      (offset, fixInfo) => {
+        // Inline lint directives must enable or suppress all edits in the run together.
+        onError({
+          lineNumber,
+          detail: `Reflow paragraph at ${limit} characters`,
+          fixInfo: { lineNumber: lineNumber + offset, ...fixInfo },
+        });
+      },
+    );
     first = line + 1;
   }
 }
@@ -149,7 +173,10 @@ module.exports = {
     for (const paragraph of walkTokens(params.parsers.micromark.tokens)) {
       if (paragraph.type !== "paragraph") continue;
       // Micromark retains inline comments that markdownlint masks in params.lines.
-      const prefix = params.lines[paragraph.startLine - 1].slice(0, paragraph.startColumn - 1);
+      const prefix = params.lines[paragraph.startLine - 1].slice(
+        0,
+        paragraph.startColumn - 1,
+      );
       reflowParagraph(paragraph, prefix, limit, onError);
     }
   },
