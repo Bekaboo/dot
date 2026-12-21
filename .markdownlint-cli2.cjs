@@ -3,8 +3,10 @@ const tightLists = require("./.config/markdownlint/tight-lists.cjs");
 const noNbsp = require("./.config/markdownlint/no-nbsp.cjs");
 const alignedTables = require("./.config/markdownlint/aligned-tables.cjs");
 const reflow = require("./.config/markdownlint/reflow.cjs");
+const proseLineLength = require("./.config/markdownlint/prose-line-length.cjs");
 
-const formatting = process.argv.includes("--format") || process.argv.includes("--fix");
+const formatting =
+  process.argv.includes("--format") || process.argv.includes("--fix");
 const lineLength = 79;
 
 module.exports = {
@@ -14,14 +16,7 @@ module.exports = {
       br_spaces: 0,
       code_blocks: true,
     },
-    MD013: !formatting && {
-      severity: "warning",
-      line_length: lineLength,
-      code_blocks: false,
-      tables: false,
-      headings: false,
-      stern: true,
-    },
+    MD013: false,
     MD022: true,
     MD030: {
       severity: "warning",
@@ -43,9 +38,20 @@ module.exports = {
     "aligned-tables": {
       severity: "warning",
     },
+    "prose-line-length": !formatting && {
+      severity: "warning",
+      line_length: lineLength,
+    },
     reflow: formatting && {
       line_length: lineLength,
     },
   },
-  customRules: [noNumberedHeadings, tightLists, noNbsp, alignedTables, reflow],
+  customRules: [
+    noNumberedHeadings,
+    tightLists,
+    noNbsp,
+    alignedTables,
+    reflow,
+    proseLineLength,
+  ],
 };
