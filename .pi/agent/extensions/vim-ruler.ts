@@ -92,7 +92,7 @@ function formatScrollPosition(scrollView: ScrollViewLike | undefined): string {
   if (scrollView.isFollowingEnd || scrollView.scrollTop >= maxScrollTop) {
     return "Bot";
   }
-  return `${Math.round((scrollView.scrollTop / maxScrollTop) * 100)}%`;
+  return `${Math.min(99, Math.round((scrollView.scrollTop / maxScrollTop) * 100))}%`;
 }
 
 /**

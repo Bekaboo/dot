@@ -69,6 +69,7 @@ describe("vim-ruler", () => {
   test("the ruler shows Top, a percentage, and Bot while scrolling", () => {
     assert.equal(ruler(scroll(0)), "Top");
     assert.equal(ruler(scroll(100)), "50%");
+    assert.equal(ruler(scroll(199)), "99%");
     assert.equal(ruler(scroll(200)), "Bot");
   });
 
