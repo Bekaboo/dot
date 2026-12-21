@@ -37,5 +37,5 @@ if staged .config/nvim/; then
 fi
 
 if staged .config/markdownlint/ .markdownlint-cli2.cjs; then
-  check .config/markdownlint make -s test
+  check .config/markdownlint make -s
 fi
