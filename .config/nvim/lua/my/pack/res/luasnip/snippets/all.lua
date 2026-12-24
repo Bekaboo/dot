@@ -8,8 +8,8 @@ local c = ls.choice_node
 M.snippets = {
   us.ms(
     {
-      { trig = 'now' },
-      { trig = 'Now' },
+      { trig = 'dt' },
+      { trig = 'Dt' },
       common = {
         desc = 'Current date and time',
         condition = conds.in_ft({ '', 'text' })
