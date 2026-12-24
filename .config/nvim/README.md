@@ -17,7 +17,7 @@ are welcome.
 Currently only tested on Linux (X11/Wayland/TTY) and Android (Termux).
 
 <center>
-    <img src="https://github.com/Bekaboo/nvim/assets/76579810/299137e7-9438-489b-b98b-7211a62678ae" width=46%>  
+    <img src="https://github.com/Bekaboo/nvim/assets/76579810/299137e7-9438-489b-b98b-7211a62678ae" width=46%>
     <img src="https://github.com/Bekaboo/nvim/assets/76579810/9e546e33-7678-47e2-8a80-368d7c59534a" width=46%>
 </center>
 
@@ -169,7 +169,7 @@ favorite package manager:
 - VimL: [VimLS](https://github.com/iamcco/vim-language-server)
 - Markdown: [Marksman](https://github.com/artempyanykh/marksman)
 - Go: [Gopls](https://github.com/golang/tools/tree/master/gopls)
-- Typescript: [Typescript Language Server](https://github.com/typescript-language-server/typescript-language-server) and [Biome](https://biomejs.dev/) 
+- Typescript: [Typescript Language Server](https://github.com/typescript-language-server/typescript-language-server) and [Biome](https://biomejs.dev/)
 - General-purpose language server: [EFM Language Server](https://github.com/mattn/efm-langserver)
     - Already configured for
         - [Black](https://github.com/psf/black) (formatter)
@@ -292,7 +292,7 @@ or continue a debug session.
     git clone https://github.com/Bekaboo/dot.git bkb_dot && cp -r bkb_dot/.config/nvim ~/.config/nvim.macro
     ```
 
-4. Open neovim using 
+4. Open neovim using
 
     ```sh
     NVIM_APPNAME=nvim.macro nvim
