@@ -52,6 +52,7 @@ local M = setmetatable({}, {
 M.in_mathzone = utils.ctx.in_mathzone
 M.in_codeblock = utils.ctx.in_codeblock
 M.in_normalzone = utils.ctx.in_normalzone
+M.in_frontmatter = utils.ctx.in_frontmatter
 
 ---Returns whether current cursor is in the given types of treesitter node
 ---@param type string|string[]

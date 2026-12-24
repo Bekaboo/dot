@@ -13,7 +13,7 @@ M.snippets = {
       common = {
         desc = 'Current date and time',
         condition = conds.in_ft({ '', 'text' })
-          + conds.in_ft('markdown') * conds.in_normalzone
+          + conds.in_ft('markdown') * (conds.in_normalzone + conds.in_frontmatter)
           + conds.in_syngroup('Comment')
           + conds.in_tsnode(
             { 'source', 'comment', 'curly_group' },

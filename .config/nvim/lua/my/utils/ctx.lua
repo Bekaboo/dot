@@ -39,6 +39,12 @@ function M.in_codeblock()
   return false
 end
 
+---Returns whether the cursor is in markdown frontmatter
+---@return boolean
+function M.in_frontmatter()
+  return ts.find_node({ 'minus_metadata', 'plus_metadata' }) ~= nil
+end
+
 ---Returns whether the cursor is in a normal zone
 ---@return boolean
 function M.in_normalzone()
