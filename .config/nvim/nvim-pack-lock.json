@@ -70,7 +70,7 @@
       "src": "https://github.com/kylechui/nvim-surround"
     },
     "nvim-treesitter": {
-      "rev": "f40d9147cd1bc8cc52f3595d386b0004076b751a",
+      "rev": "e5761b293d91875585ff3d96b60fb9d7d778d30a",
       "src": "https://github.com/nvim-treesitter/nvim-treesitter",
       "version": "'main'"
     },
@@ -83,7 +83,7 @@
       "src": "https://github.com/shushtain/nvim-treesitter-incremental-selection"
     },
     "nvim-treesitter-textobjects": {
-      "rev": "5c7b0263797dfd1bd6202f2b219f3b53a80b2187",
+      "rev": "34c0fd669f59b4e4f3d5d0e35989007cce9d7a4c",
       "src": "https://github.com/nvim-treesitter/nvim-treesitter-textobjects",
       "version": "'main'"
     },
@@ -160,11 +160,11 @@
       "src": "https://github.com/dhruvasagar/vim-table-mode"
     },
     "vim-test": {
-      "rev": "82e34ba2dcd367c647bf3e03d2c010f6a57d6b2b",
+      "rev": "5228f530e4dbc65e85c218d52010fa6d318ab8be",
       "src": "https://github.com/vim-test/vim-test"
     },
     "vimtex": {
-      "rev": "b5096134ab115db8e8b3ca7dc99c9a42ed483c61",
+      "rev": "c89139506868a121ef86757b3087970a0af4fa8c",
       "src": "https://github.com/lervag/vimtex"
     },
     "which-key.nvim": {
