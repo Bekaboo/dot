@@ -29,4 +29,6 @@ function fish_greeting
     else
         script -q /dev/null $fetch
     end
+
+    echo
 end
