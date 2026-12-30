@@ -5,6 +5,7 @@
       "**/*.ts",
       "**/*.mjs",
       "**/*.json",
+      "!cache",
       "!sessions",
       "!missions",
       "!npm",
